@@ -37,6 +37,6 @@ Ideas and objections are welcome as GitHub issues. Changes to the manifesto and,
 
 ## Licence
 
-The manifesto and the specification are licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](LICENSE). Reference code, when published, will be licensed under MIT or Apache 2.0.
+The manifesto and the specification are licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](LICENSE). Reference code (`reference/`, `apps/`, `bin/`, `tests/`) is licensed under the [MIT licence](LICENSE-CODE).
 
 *Named after Professor Falken, creator of the AI in WarGames (1983).*

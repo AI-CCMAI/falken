@@ -1,0 +1,5 @@
+{
+  "name": "notes",
+  "description": "The user's notes, as Markdown files in ~/Notes",
+  "command": ["python3", "{dir}/notes/notes_app.py"]
+}
