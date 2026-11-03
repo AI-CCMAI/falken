@@ -101,7 +101,7 @@ def page(lang):
 <main id="manifesto">
 {body}
 </main>
-<div class="term-foot"><span>{e(L['foot'])} · <a href="https://ccmai.org/">CCMAI</a> · <a href="/aios/">aios</a> · <a href="/kai/">kai</a> · <a href="/miuzika/">miuzika</a></span><span>Professor Falken · WarGames (1983)</span></div>
+<div class="term-foot"><span>{e(L['foot'])} · <a href="https://ccmai.org/">CCMAI</a> · <a href="/osyr/">osyr</a> · <a href="/kai/">kai</a> · <a href="/miuzika/">miuzika</a></span><span>Professor Falken · WarGames (1983)</span></div>
 </div>
 <script type="module">
 if (document.querySelector('pre.mermaid')) {{
