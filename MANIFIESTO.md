@@ -2,9 +2,9 @@
 
 *Borrador · octubre de 2026 · Carlos Carrillo · [English version](MANIFESTO.md)*
 
-Borrador. En un sistema operativo con un agente de IA, las aplicaciones dejan de ser pantallas llenas de botones y pasan a ser capacidades que el agente usa en nombre del usuario. Este manifiesto fija los principios de esas aplicaciones, para AIOS y newos y para cualquier sistema que quiera adoptarlos.
+Borrador. En un sistema operativo con un agente de IA, las aplicaciones dejan de ser pantallas llenas de botones y pasan a ser capacidades que el agente usa en nombre del usuario. Este manifiesto fija los principios de esas aplicaciones, para OSYR y newos y para cualquier sistema que quiera adoptarlos.
 
-El estándar se llama **Falken**, por el profesor Falken, creador de la IA de *WarGames* (1983), la película que inspira la estética de AIOS. Subtítulo: *el perfil de las aplicaciones nativas de agente*.
+El estándar se llama **Falken**, por el profesor Falken, creador de la IA de *WarGames* (1983), la película que inspira la estética de OSYR. Subtítulo: *el perfil de las aplicaciones nativas de agente*.
 
 ## El cambio: de abrir aplicaciones a pedir resultados
 
@@ -86,17 +86,17 @@ Este estándar no es un protocolo nuevo: se construye sobre MCP como un perfil, 
 Para que otros sistemas lo adopten, el estándar tiene que ser abierto de verdad y demostrar que funciona antes de pedir que lo usen.
 
 - **Licencia abierta:** especificación con licencia CC BY 4.0 y código de referencia con licencia MIT o Apache 2.0, de forma que cualquiera pueda implementarlo, también en productos comerciales.
-- **Implementación de referencia:** AIOS y newos son los primeros sistemas que lo cumplen. Sus aplicaciones son el ejemplo de cómo hacerlo, y su agente, el ejemplo de cómo usarlo.
-- **Herramientas para desarrolladores:** un validador que comprueba si una aplicación cumple el perfil y una batería de pruebas de conformidad, reutilizando los verificadores del benchmark de AIOS.
+- **Implementación de referencia:** OSYR y newos son los primeros sistemas que lo cumplen. Sus aplicaciones son el ejemplo de cómo hacerlo, y su agente, el ejemplo de cómo usarlo.
+- **Herramientas para desarrolladores:** un validador que comprueba si una aplicación cumple el perfil y una batería de pruebas de conformidad, reutilizando los verificadores del benchmark de OSYR.
 - **Especificación extraída de la práctica:** la v0.1 se escribe a partir de aplicaciones reales que funcionan, no al revés.
 - **Gobernanza abierta:** cambios por propuesta pública y discusión en el repositorio. Si gana tracción, se propone a la comunidad de MCP como extensión oficial, para que su gobernanza quede en la Agentic AI Foundation y no dependa de un solo proyecto.
 
 ## Próximos pasos
 
-El estándar avanza como un hilo paralelo y ligero, sin retrasar los hitos de AIOS ni el uso de los créditos de Lambda.
+El estándar avanza como un hilo paralelo y ligero, sin retrasar los hitos de OSYR ni el uso de los créditos de Lambda.
 
 1. **Ahora:** revisar y cerrar este manifiesto; publicarlo en un repositorio propio.
-2. **Hitos 1–2 de AIOS:** construir 3 o 4 aplicaciones siguiendo los principios (documentos, notas, multimedia, ajustes del sistema) y anotar qué funciona y qué no.
+2. **Hitos 1–2 de OSYR:** construir 3 o 4 aplicaciones siguiendo los principios (documentos, notas, multimedia, ajustes del sistema) y anotar qué funciona y qué no.
 3. **Después del hito 2:** escribir la especificación v0.1 a partir de esas aplicaciones, con el validador y las pruebas de conformidad.
 4. **Con la v0.1 publicada:** darla a conocer y buscar un segundo sistema o agente que la implemente; con tracción, proponerla a la comunidad de MCP.
 

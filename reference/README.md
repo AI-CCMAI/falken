@@ -1,13 +1,13 @@
 # Implementación de referencia (Python)
 
-Código para escribir aplicaciones Falken y para el anfitrión que las usa en nombre del agente. Solo biblioteca estándar de Python, para que quepa en la imagen de Buildroot de AIOS. Licencia MIT ([LICENSE-CODE](../LICENSE-CODE)).
+Código para escribir aplicaciones Falken y para el anfitrión que las usa en nombre del agente. Solo biblioteca estándar de Python, para que quepa en la imagen de Buildroot de OSYR. Licencia MIT ([LICENSE-CODE](../LICENSE-CODE)).
 
 ```
 reference/python/falken/
   app.py      ayudante para escribir una aplicación (servidor MCP por stdio)
   host.py     anfitrión: permisos por riesgo, confirmación, verificación, auditoría
   mcp.py      JSON-RPC por stdio, escrito a mano (sin el SDK de MCP)
-  result.py   respuesta corta: el contrato de `aios --json` + say + undo
+  result.py   respuesta corta: el contrato de `osyr --json` + say + undo
 apps/
   notes.json            manifiesto: nombre y orden para arrancar la aplicación
   notes/notes_app.py    Notas: ficheros Markdown en ~/Notes
@@ -36,7 +36,7 @@ python3 -m unittest discover -s tests
 | `falken/network` | necesita red o saca datos del equipo |
 | `falken/secrets` | parámetros que nunca se escriben en el registro |
 
-**La seguridad la pone el anfitrión, no la aplicación ni el modelo.** El anfitrión pide confirmación para `delete`, `send`, `spend` y para cualquier capacidad sin riesgo declarado. Antes de pedirla, llama a la capacidad con `_meta["falken/dry_run"]` para obtener una vista previa ("Move the note 'Compra' to the trash"). El token es de un solo uso, caduca a los 5 minutos y solo vale para esa capacidad con esos mismos argumentos. Es la misma convención que ya usa `aios update` (`CONFIRM_REQUIRED` + `confirm`).
+**La seguridad la pone el anfitrión, no la aplicación ni el modelo.** El anfitrión pide confirmación para `delete`, `send`, `spend` y para cualquier capacidad sin riesgo declarado. Antes de pedirla, llama a la capacidad con `_meta["falken/dry_run"]` para obtener una vista previa ("Move the note 'Compra' to the trash"). El token es de un solo uso, caduca a los 5 minutos y solo vale para esa capacidad con esos mismos argumentos. Es la misma convención que ya usa `osyr update` (`CONFIRM_REQUIRED` + `confirm`).
 
 **Postcondiciones que comprueba un programa** (pregunta abierta del manifiesto). Una postcondición es una llamada a una capacidad de lectura y el resultado que se espera de ella:
 
@@ -57,7 +57,7 @@ python3 -m unittest discover -s tests
 - Las anotaciones de MCP no bastan para separar `modify` de `delete`: las dos son `destructiveHint`. Por eso hace falta `falken/risk`.
 - `modify` no pide confirmación, pero `update` sobrescribe el texto entero y no tiene `undo`. Hay dos opciones: guardar versiones para poder deshacer, o pedir confirmación cuando una acción `modify` no ofrece `undo`. **Pendiente de decidir.**
 - El identificador es el nombre del fichero. Así las notas creadas a mano también aparecen, pero el identificador cambia si el usuario renombra el fichero.
-- `say` y `hint` en inglés, como en la CLI `aios`. Queda por decidir cómo se localiza lo que se dice por voz (principio 9).
+- `say` y `hint` en inglés, como en la CLI `osyr`. Queda por decidir cómo se localiza lo que se dice por voz (principio 9).
 
 ## Pendiente
 
@@ -65,4 +65,4 @@ python3 -m unittest discover -s tests
 - Exportar el registro a OCSF y OpenTelemetry.
 - Pedir permiso la primera vez que se usa una capacidad con `falken/network`.
 - Vistas bajo demanda (MCP Apps) y la equivalencia vista ↔ capacidad.
-- Conexión con AIOS: copiar la biblioteca y las aplicaciones en la imagen y exponer el anfitrión en la CLI (`aios app call …`, o un espacio nuevo, porque `aios app` ya lanza aplicaciones gráficas).
+- Conexión con OSYR: copiar la biblioteca y las aplicaciones en la imagen y exponer el anfitrión en la CLI (`osyr app call …`, o un espacio nuevo, porque `osyr app` ya lanza aplicaciones gráficas).

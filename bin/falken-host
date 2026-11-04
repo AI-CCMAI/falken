@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lanzador del anfitrión Falken desde el repositorio (en AIOS irá en /usr/bin)."""
+"""Lanzador del anfitrión Falken desde el repositorio (en OSYR irá en /usr/bin)."""
 import os
 import sys
 

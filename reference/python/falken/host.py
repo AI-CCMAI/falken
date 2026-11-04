@@ -16,7 +16,7 @@ Qué hace por cada llamada:
    capacidad de lectura (principio 5).
 4. Escribe una línea en el registro de auditoría del usuario (principio 6).
 
-Siempre responde con el contrato de `aios --json`: {ok, code, data, hint,
+Siempre responde con el contrato de `osyr --json`: {ok, code, data, hint,
 confirm}, más `say` (resumen para voz), `verified` y `undo` cuando los hay.
 """
 import argparse

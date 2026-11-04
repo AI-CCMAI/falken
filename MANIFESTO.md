@@ -2,9 +2,9 @@
 
 *Draft · October 2026 · Carlos Carrillo · [Versión en español](MANIFIESTO.md)*
 
-Draft. In an operating system with an AI agent, applications stop being screens full of buttons and become capabilities the agent uses on the user’s behalf. This manifesto sets out the principles of those applications, for AIOS and newos and for any system that wants to adopt them.
+Draft. In an operating system with an AI agent, applications stop being screens full of buttons and become capabilities the agent uses on the user’s behalf. This manifesto sets out the principles of those applications, for OSYR and newos and for any system that wants to adopt them.
 
-The standard is called **Falken**, after Professor Falken, creator of the AI in *WarGames* (1983), the film that inspires the look of AIOS. Subtitle: *the agent-native application profile*.
+The standard is called **Falken**, after Professor Falken, creator of the AI in *WarGames* (1983), the film that inspires the look of OSYR. Subtitle: *the agent-native application profile*.
 
 ## The shift: from opening applications to asking for results
 
@@ -86,17 +86,17 @@ This standard is not a new protocol: it is built on MCP as a profile, an extensi
 For other systems to adopt it, the standard has to be truly open and prove it works before asking anyone to use it.
 
 - **Open licence:** the specification under CC BY 4.0 and the reference code under MIT or Apache 2.0, so anyone can implement it, including in commercial products.
-- **Reference implementation:** AIOS and newos are the first systems to follow it. Their applications show how to build for it, and their agent shows how to use it.
-- **Developer tools:** a validator that checks whether an application follows the profile and a conformance test suite, reusing the verifiers from the AIOS benchmark.
+- **Reference implementation:** OSYR and newos are the first systems to follow it. Their applications show how to build for it, and their agent shows how to use it.
+- **Developer tools:** a validator that checks whether an application follows the profile and a conformance test suite, reusing the verifiers from the OSYR benchmark.
 - **A specification drawn from practice:** v0.1 is written from real applications that work, not the other way round.
 - **Open governance:** changes by public proposal and discussion in the repository. If it gains traction, it is proposed to the MCP community as an official extension, so that its governance sits with the Agentic AI Foundation and does not depend on a single project.
 
 ## Next steps
 
-The standard moves forward as a light, parallel thread, without delaying the AIOS milestones or the use of the Lambda credits.
+The standard moves forward as a light, parallel thread, without delaying the OSYR milestones or the use of the Lambda credits.
 
 1. **Now:** review and close this manifesto; publish it in its own repository.
-2. **AIOS milestones 1–2:** build 3 or 4 applications following the principles (documents, notes, media, system settings) and record what works and what does not.
+2. **OSYR milestones 1–2:** build 3 or 4 applications following the principles (documents, notes, media, system settings) and record what works and what does not.
 3. **After milestone 2:** write specification v0.1 from those applications, with the validator and the conformance tests.
 4. **Once v0.1 is published:** make it known and find a second system or agent to implement it; with traction, propose it to the MCP community.
 

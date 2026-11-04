@@ -1,6 +1,6 @@
 """Respuesta corta y estable de una capacidad (principio 7).
 
-Es el mismo contrato que la CLI `aios --json` ({ok, code, data, hint, confirm}),
+Es el mismo contrato que la CLI `osyr --json` ({ok, code, data, hint, confirm}),
 con dos campos de Falken:
 - `say`: lo esencial de la respuesta en una frase, para decirla por voz (principio 9).
 - `undo`: llamada que deshace la acción, si existe; el anfitrión la guarda en el registro.

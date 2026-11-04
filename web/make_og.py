@@ -3,7 +3,7 @@
 un enlace de ccmai.org/falken. Las redes no muestran SVG, por eso es PNG.
 
 Uso: python3 web/make_og.py   (después, build.py la copia a la web)
-Mismo estilo que scripts/make-og.py de aios-base (DejaVu Sans Mono, verde terminal).
+Mismo estilo que scripts/make-og.py de osyr (DejaVu Sans Mono, verde terminal).
 """
 from pathlib import Path
 

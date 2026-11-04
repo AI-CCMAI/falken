@@ -8,7 +8,7 @@ Falken is not a new protocol. It is a profile on top of the [Model Context Proto
 
 ## Status
 
-**Draft manifesto.** The specification (v0.1) will be written from real applications built for [AIOS and newos](https://github.com/ccarrillomanzanares/aios-base), the reference implementations.
+**Draft manifesto.** The specification (v0.1) will be written from real applications built for [OSYR and newos](https://github.com/ccarrillomanzanares/osyr), the reference implementations.
 
 - [Manifesto (English)](MANIFESTO.md)
 - [Manifiesto (español)](MANIFIESTO.md)
