@@ -1,34 +1,36 @@
-"""Respuesta corta y estable de una capacidad (principio 7).
+"""Short, stable answer of a capability (principle 7).
 
-Es el mismo contrato que la CLI `osyr --json` ({ok, code, data, hint, confirm}),
-con dos campos de Falken:
-- `say`: lo esencial de la respuesta en una frase, para decirla por voz (principio 9).
-- `undo`: llamada que deshace la acción, si existe; el anfitrión la guarda en el registro.
+The same contract as the `osyr --json` command line ({ok, code, data, hint, confirm}),
+with three fields of Falken's:
+- `say`: the gist of the answer in one sentence, to be spoken (principle 9).
+- `undo`: the call that takes the action back, if there is one; the host keeps it in the log.
+- `view`: something for the user to look at (principle 8). The host draws it in a window
+  and keeps it out of what the agent reads; `data` holds the short version for the agent.
 """
 
 
 class Result:
-    def __init__(self, ok=True, code="OK", data=None, hint=None, say=None, undo=None):
-        self.confirm = None   # token, cuando la acción espera el sí del usuario (lo pone el anfitrión)
-        self.verified = None  # resultado de la postcondición (lo pone el anfitrión)
+    def __init__(self, ok=True, code="OK", data=None, hint=None, say=None, undo=None, view=None):
+        self.confirm = None   # token, when the action waits for the user's yes (set by the host)
+        self.verified = None  # outcome of the postcondition (set by the host)
         self.ok = ok
         self.code = code
         self.data = data if data is not None else {}
         self.hint = hint
         self.say = say
-        self.undo = undo  # {"call": "<capacidad>", "args": {...}}
+        self.undo = undo  # {"call": "<capability>", "args": {...}}
+        self.view = view  # {"kind": "document" | "list", ...}
 
     def as_dict(self):
         d = {"ok": self.ok, "code": self.code, "data": self.data, "hint": self.hint}
-        if self.say:
-            d["say"] = self.say
-        if self.undo:
-            d["undo"] = self.undo
+        for key in ("say", "undo", "view"):
+            if getattr(self, key):
+                d[key] = getattr(self, key)
         return d
 
 
-def ok(data=None, say=None, hint=None, undo=None):
-    return Result(True, "OK", data, hint, say, undo)
+def ok(data=None, say=None, hint=None, undo=None, view=None):
+    return Result(True, "OK", data, hint, say, undo, view)
 
 
 def fail(code, hint=None, data=None, say=None):

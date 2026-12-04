@@ -1,4 +1,4 @@
-"""Ayudante para escribir una aplicación Falken: un servidor MCP por stdio.
+"""Helper to write a Falken application: an MCP server over stdio.
 
     app = App("notes", "0.1.0")
 
@@ -11,23 +11,23 @@
 
     app.run()
 
-Cada capacidad se publica como herramienta MCP con sus anotaciones estándar
-(readOnlyHint, destructiveHint…) y, en `_meta`, lo que añade Falken: riesgo,
-postcondición, uso de red, vista previa y parámetros secretos.
+Each capability is published as an MCP tool with its standard annotations
+(readOnlyHint, destructiveHint…) and, in `_meta`, what Falken adds: risk,
+postcondition, use of the network, preview, secret parameters, views.
 
-La aplicación no pide confirmaciones ni escribe el registro: eso lo hace el
-sistema operativo (principio 11). Lo único que hace es, si el anfitrión lo pide
-con `_meta["falken/dry_run"]`, describir lo que haría sin hacerlo.
+The application neither asks for confirmations nor writes the log, and it draws
+nothing: the operating system does all three (principle 11). All it does, when the
+host asks with `_meta["falken/dry_run"]`, is describe what it would do without doing it.
 """
 import json
 import sys
 import traceback
 
-from . import (META_DRY_RUN, META_NETWORK, META_POSTCONDITION, META_PREVIEW, META_RISK,
-               META_SECRETS, RISKS, mcp)
+from . import (META_DRY_RUN, META_LISTED, META_NETWORK, META_POSTCONDITION, META_PREVIEW, META_RISK,
+               META_SECRETS, META_VIEW, RISKS, mcp)
 from .result import Result, fail
 
-# Anotaciones estándar de MCP que se derivan de cada categoría de riesgo.
+# MCP's standard annotations, derived from each risk category.
 ANNOTATIONS = {
     "read":   {"readOnlyHint": True},
     "create": {"readOnlyHint": False, "destructiveHint": False},
@@ -43,9 +43,11 @@ JSON_TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": 
 
 class Capability:
     def __init__(self, fn, name, description, risk, params, required, postcondition,
-                 preview, network, secrets, idempotent):
+                 preview, network, secrets, idempotent, view=False, listed=True):
         if risk not in RISKS:
             raise ValueError(f"unknown risk {risk!r}; use one of {RISKS}")
+        if view and risk != "read":
+            raise ValueError("only a read capability can give a view")
         self.fn = fn
         self.name = name
         self.description = description
@@ -57,6 +59,8 @@ class Capability:
         self.network = network
         self.secrets = secrets or []
         self.idempotent = idempotent
+        self.view = view
+        self.listed = listed
 
     def tool(self):
         annotations = dict(ANNOTATIONS[self.risk])
@@ -71,6 +75,10 @@ class Capability:
             meta[META_POSTCONDITION] = self.postcondition
         if self.secrets:
             meta[META_SECRETS] = list(self.secrets)
+        if self.view:
+            meta[META_VIEW] = True
+        if not self.listed:
+            meta[META_LISTED] = False
         return {
             "name": self.name,
             "description": self.description,
@@ -81,7 +89,7 @@ class Capability:
         }
 
     def check_args(self, args):
-        """Comprobación mínima de los argumentos; devuelve un error corto o None."""
+        """A minimal check of the arguments; returns a short error or None."""
         if not isinstance(args, dict):
             return "arguments must be an object"
         for name in self.required:
@@ -108,10 +116,11 @@ class App:
         self.caps = {}
 
     def capability(self, risk, description, params=None, required=None, postcondition=None,
-                   preview=None, network=False, secrets=None, idempotent=None, name=None):
+                   preview=None, network=False, secrets=None, idempotent=None, name=None,
+                   view=False, listed=True):
         def wrap(fn):
             cap = Capability(fn, name or fn.__name__, description, risk, params, required,
-                             postcondition, preview, network, secrets, idempotent)
+                             postcondition, preview, network, secrets, idempotent, view, listed)
             self.caps[cap.name] = cap
             return fn
         return wrap
@@ -119,7 +128,7 @@ class App:
     # --- MCP -------------------------------------------------------------
 
     def handle(self, msg):
-        """Atiende un mensaje JSON-RPC; devuelve la respuesta o None si es notificación."""
+        """Handles one JSON-RPC message; returns the reply, or None for a notification."""
         method = msg.get("method")
         rid = msg.get("id")
         params = msg.get("params") or {}
@@ -133,7 +142,7 @@ class App:
             elif method == "tools/call":
                 result = self._call(params)
             elif rid is None:
-                return None  # notificación (initialized, cancelled…): nada que responder
+                return None  # a notification (initialized, cancelled…): nothing to answer
             else:
                 raise mcp.RPCError(mcp.METHOD_NOT_FOUND, f"method not found: {method}")
         except mcp.RPCError as e:

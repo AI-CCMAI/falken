@@ -1,23 +1,25 @@
-"""Falken — implementación de referencia del perfil de aplicaciones nativas de agente.
+"""Falken — reference implementation of the agent-native application profile.
 
-- `falken.app`: ayudante para escribir una aplicación Falken (un servidor MCP por stdio).
-- `falken.host`: el anfitrión del sistema operativo, que arranca las aplicaciones,
-  aplica permisos y confirmaciones según el riesgo, verifica y audita.
+- `falken.app`: helper to write a Falken application (an MCP server over stdio).
+- `falken.host`: the operating system's side, which starts the applications, applies
+  permissions and confirmations by risk, verifies, audits, undoes and shows views.
+- `falken.view`: the host's window for views, drawn in a terminal.
 
-Sin dependencias fuera de la biblioteca estándar de Python, para que quepa en
-una imagen de Buildroot.
+Nothing outside Python's standard library, so that it fits in a Buildroot image.
 """
 
-__version__ = "0.0.1"
+__version__ = "0.0.2"
 
-# Claves de Falken dentro de `_meta` de MCP. El prefijo `falken/` marca la
-# extensión; MCP reserva solo los prefijos de modelcontextprotocol.io.
+# Falken's keys inside MCP's `_meta`. The `falken/` prefix marks the extension; MCP
+# reserves only the modelcontextprotocol.io prefixes.
 META_RISK = "falken/risk"
 META_POSTCONDITION = "falken/postcondition"
 META_NETWORK = "falken/network"
 META_PREVIEW = "falken/preview"
 META_SECRETS = "falken/secrets"
 META_DRY_RUN = "falken/dry_run"
+META_VIEW = "falken/view"      # the capability's result carries something for the user to look at
+META_LISTED = "falken/listed"  # false: it can be called, but the host does not offer it to the agent
 
-# Categorías de riesgo (propuesta para la v0.1, a validar con las aplicaciones).
+# Risk categories (proposed for v0.1, to be validated with the applications).
 RISKS = ("read", "create", "modify", "delete", "send", "spend")
