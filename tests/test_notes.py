@@ -154,7 +154,7 @@ class NotesTest(Sandbox):
         self.good("notes.create", title="Compra")
         r = self.call("notes.create", title="  COMPRA ", text="- leche")
         self.assertEqual(r.code, "TITLE_EXISTS")
-        self.assertIn("notes add compra", r.hint)
+        self.assertIn("notes.add, with note compra", r.hint)
         self.assertEqual(self.good("notes.list").data["total"], 1)
 
     def test_get_gives_numbered_parts(self):
@@ -171,7 +171,7 @@ class NotesTest(Sandbox):
         self.assertEqual(first.data["total"], 30)
         self.assertLess(len(json.dumps(first.data)), 4000)
         nxt = first.data["next"]
-        self.assertIn(f"--start {nxt}", first.hint)
+        self.assertIn(f"notes.get with start {nxt}", first.hint)
         second = self.good("notes.get", note="long", start=nxt).data
         self.assertEqual(list(second["parts"])[0], str(nxt))
 
@@ -199,7 +199,7 @@ class NotesTest(Sandbox):
         for text in ("- leche", "leche"):
             r = self.call("notes.change", note="compra", part=2, text=text)
             self.assertEqual(r.code, "NO_CHANGE")
-            self.assertIn("notes remove compra 2", r.hint)
+            self.assertIn("notes.remove", r.hint)
         self.assertEqual(self.text("compra"), "# Compra\n\n- pan\n- leche\n")
 
     def test_a_change_says_what_the_part_said_and_says(self):
@@ -211,14 +211,29 @@ class NotesTest(Sandbox):
         # Only the piece that changes, in place of the whole part: done, and said so that it can be put right
         r = self.good("notes.change", note="cita", part=1, text="11:15")
         self.assertEqual(r.data["now"], "11:15")
-        self.assertIn("notes change cita 1 <text>", r.hint)
+        self.assertIn("(notes.change)", r.hint)
+
+    def test_taking_every_part_out_says_the_note_is_still_there(self):
+        self.write("viaje", "# Viaje\n\n- bicis\n- museo\n")
+        self.assertIsNone(self.good("notes.remove", note="viaje", part="1").hint)
+        r = self.good("notes.remove", note="viaje", part="1")
+        self.assertEqual(r.data["total"], 0)
+        self.assertIn("notes.delete", r.hint)
+        self.assertEqual(self.text("viaje"), "# Viaje\n")
+
+    def test_hints_name_capabilities_as_the_host_knows_them(self):
+        """notes.show, never a command of one host ('notes show <id>')."""
+        import re
+        with open(notes_app.__file__, encoding="utf-8") as f:
+            source = f.read()
+        self.assertEqual(re.findall(r"notes (?:show|get|add|remove|delete|find|list|create|change|restore|rewrite) ", source), [])
 
     def test_rewriting_with_nothing_is_refused(self):
         self.write("viaje", "# Viaje\n\n- bicis\n- museo\n")
         r = self.call("notes.rewrite", note="viaje", text="  \n")
         self.assertEqual(r.code, "BAD_ARGS")
-        self.assertIn("notes delete viaje", r.hint)
-        self.assertIn("notes remove viaje 1-2", r.hint)
+        self.assertIn("notes.delete", r.hint)
+        self.assertIn("notes.remove with part 1-2", r.hint)
         self.assertIn("- bicis", self.text("viaje"))
 
     def test_many_notes_are_listed_in_pages(self):
@@ -226,7 +241,7 @@ class NotesTest(Sandbox):
             self.write(f"n{i:02d}", f"# Note {i}\n")
         first = self.good("notes.list")
         self.assertEqual((len(first.data["notes"]), first.data["total"]), (notes_app.MAX_LIST, notes_app.MAX_LIST + 3))
-        self.assertIn(f"--offset {notes_app.MAX_LIST}", first.hint)
+        self.assertIn(f"notes.list and offset {notes_app.MAX_LIST}", first.hint)
         self.assertEqual(len(self.good("notes.list", offset=first.data["next_offset"]).data["notes"]), 3)
         self.assertEqual(self.good("notes.find", words="note 11").say, "1 note with 'note 11'.")
 
@@ -331,7 +346,7 @@ class NotesTest(Sandbox):
         self.assertEqual(self.call("notes.change", note="compra", part=9, text="x").code, "NO_SUCH_PART")
         r = self.call("notes.change", note="compra", part=2, text="")
         self.assertEqual(r.code, "BAD_ARGS")
-        self.assertIn("notes remove compra 2", r.hint)
+        self.assertIn("To take part 2 out: notes.remove", r.hint)
 
     def test_a_list_item_changed_into_a_paragraph_does_not_swallow_its_neighbours(self):
         self.good("notes.create", title="N", text="- a\n- b\n- c")
@@ -393,7 +408,7 @@ class NotesTest(Sandbox):
         r = self.good("notes.delete", token, note="borrar esto")
         self.assertIs(r.verified, True)
         self.assertEqual(self.call("notes.get", note="borrar-esto").code, "NOT_FOUND")
-        self.assertIn("notes restore", self.call("notes.get", note="borrar-esto").hint)
+        self.assertIn("notes.restore", self.call("notes.get", note="borrar-esto").hint)
         # ...and it is used up
         self.good("notes.restore", note="borrar esto")
         self.assertEqual(self.call("notes.delete", token, note="borrar esto").code, "CONFIRM_INVALID")
@@ -507,7 +522,7 @@ class ViewTest(Sandbox):
             r = host.call("notes.show", args, views=False)
             self.assertEqual(r.view["kind"], "list")
             self.assertEqual(r.data, {"notes": [{"id": "compra", "title": "Compra"}], "total": 1})
-            self.assertIn("notes show <id>", r.hint)
+            self.assertIn("notes.show with its id", r.hint)
 
     def test_find_is_the_search_and_list_takes_no_words(self):
         self.good("notes.create", title="Coche", text="Matrícula 4821 KLM")
@@ -524,8 +539,8 @@ class ViewTest(Sandbox):
         self.assertIsNone(self.good("notes.list").hint)
         self.good("notes.create", title="Compra", text=SHOPPING)
         for r in (self.good("notes.list"), self.good("notes.find", words="leche")):
-            self.assertIn("notes get <id>", r.hint)
-            self.assertIn("notes show <id>", r.hint)
+            self.assertIn("notes.get", r.hint)
+            self.assertIn("notes.show with its id", r.hint)
 
     def test_showing_opens_a_window_and_the_agent_gets_what_the_note_says(self):
         os.environ["FALKEN_VIEW_CMD"] = json.dumps([sys.executable, "-c", FAKE_VIEW, "{app}"])

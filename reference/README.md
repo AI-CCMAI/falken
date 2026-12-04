@@ -67,7 +67,11 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
 
 **A capability's free text is apart.** The parameter that carries text written by the user or the agent (a note's content) is marked in its JSON Schema with `contentMediaType`. A host that turns capabilities into command lines (OSYR's `osyr notes add <note> --text ...`) knows from it which argument must never go among the command's words.
 
-**What a model reads is written for a small one.** The manifest's `description`, each capability's `description` and the parameters' `title` (the placeholder a command line shows: `<n>`, `<words>`) are all a host has to tell a model what the application can do. The user's words are never matched against fixed phrases: the model chooses the capability.
+**What a model reads is written for a small one.** The manifest's `description`, each capability's `description`, each parameter's `description` and its `title` (the placeholder a command line shows: `<n>`, `<words>`) are all a host has to tell a model what the application can do. The user's words are never matched against fixed phrases: the model chooses the capability. Each description must stand alone, because a host may offer every capability as a tool of its own (OSYR does: a 4B model chose the right capability far more often among tools named `notes_show`, `notes_find` than among commands listed inside one tool).
+
+**A capability is named `app.capability` in what the application says.** A `hint` or the `instructions` that point at a capability write it as the host's `call` takes it (`notes.show`), with its arguments in words ("notes.get with start 12"), never as the command of one host. Each host spells it the way it offers it to whoever reads: OSYR's chat as the tool `notes_show`, its command line as `osyr notes show`.
+
+**A hint where the choice is made.** What a small model does next depends on the last answer it read more than on the instructions at the top. Notes says what can be done with a note in the answer that lists it, that a note emptied part by part is still there (and what deletes it), that a part written again much shorter was replaced whole.
 
 ## What Notes taught
 
@@ -76,6 +80,8 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
 - The id is the file's name and follows the title; an old id keeps working after a rename, so a view that is showing the note, or an agent that learnt the id earlier, still find it. Notes written by hand in `~/Notes` appear like the rest.
 - A short line added next to a list item joins the list (the secretary writes "eggs", the note gets "- eggs"); numbered lists are renumbered.
 - A search answers with the parts where it found the words, under their numbers, and still answers when one word too many was given.
+- Showing and reading are two capabilities (`show`, `get`) that answer with the same parts: a model asked to show a note that only got "it is on the screen" back made up what the note said.
+- Names that are also words of the user's content mislead a small model: a capability called `browse` or a parameter called `list` was chosen for "the shopping list". The list to choose from is what `show` does with no note.
 - `say` and `hint` are in English, as in the `osyr` CLI. How what is said aloud is localised is still open (principle 9).
 
 ## Pending

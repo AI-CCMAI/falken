@@ -26,10 +26,10 @@ from falken.app import App
 from falken.result import fail, ok
 
 app = App("notes", "0.2.0", title="Notes",
-          instructions="A part of a note is a paragraph, a heading or one list item: get gives each one's "
-                       "number, and the window shows the same numbers. Before changing or taking out "
-                       "something, get the note to know its part. Write what the user dictates in their own "
-                       "words and language.")
+          instructions="A part of a note is a paragraph, a heading or one list item: notes.get gives each "
+                       "one's number, and the window shows the same numbers. Before changing or taking out "
+                       "something, read the note (notes.get) to know the number of its part. Write what the "
+                       "user dictates in their own words and language.")
 
 MAX_LIST = 20       # notes in one answer
 MAX_GET = 3000      # characters of a note's text in one answer
@@ -200,9 +200,9 @@ def find(note, trash=False):
         return None, fail("NOT_IN_TRASH", "No note in the trash matches.", {"note": said})
     data = {"note": said, "notes": [n["title"] for n in notes[:12]]}
     if any(folded in (fold(i), fold(read_note(i, True)["title"])) for i in all_ids(True)):
-        return None, fail("NOT_FOUND", f"That note is in the trash: notes restore {said} brings it back.", data)
+        return None, fail("NOT_FOUND", "That note is in the trash: notes.restore brings it back.", data)
     return None, fail("NOT_FOUND", "No note matches. The user's notes are in data.notes; if none is the "
-                                   "one, say so (notes create <title> starts a new one).", data)
+                                   "one, say so (notes.create starts a new one).", data)
 
 
 # --- The parts of a note ---------------------------------------------------------------
@@ -387,7 +387,7 @@ def short(text, limit=60):
 
 
 def no_part(total, title):
-    return fail("NO_SUCH_PART", f"'{title}' has {total} parts. Read it (notes get) to see their numbers.",
+    return fail("NO_SUCH_PART", f"'{title}' has {total} parts. Read it (notes.get) to see their numbers.",
                 {"parts": total})
 
 
@@ -416,8 +416,10 @@ def text(description):
 
 # --- Reading ---------------------------------------------------------------------------
 
-WHAT_NEXT = ("If the user asked to see it or to have it shown: notes show <id>. To tell them what it says: "
-             "notes get <id>.")
+# (In a hint a capability is written as the host knows it, notes.show: each host spells it the way
+# it offers it to whoever reads, a tool's name or a command.)
+WHAT_NEXT = ("If the user asked to see it or to have it shown: notes.show with its id. To tell them what it "
+             "says: notes.get.")
 
 
 @app.capability(
@@ -460,8 +462,8 @@ def list_notes(query=None, offset=0):
     hint = None
     if offset + limit < len(found):
         data["next_offset"] = offset + limit
-        more = f'notes find "{query}"' if query else "notes list"
-        hint = f"More notes: {more} --offset {offset + limit}"
+        more = "notes.find with the same words" if query else "notes.list"
+        hint = f"More notes: {more} and offset {offset + limit}"
     if found:  # the two things that can be done with one of them, where the choice is made
         hint = ((hint + ". ") if hint else "") + WHAT_NEXT
     count = f"{len(found)} note{'' if len(found) == 1 else 's'}"
@@ -506,7 +508,7 @@ def read_parts(n, start=1):
     last = start + len(shown) - 1
     if shown and last < len(parts):
         data["next"] = last + 1
-        hint = f"There is more: notes get {n['id']} --start {last + 1}"
+        hint = f"There is more: notes.get with start {last + 1}"
     return data, hint
 
 
@@ -549,7 +551,7 @@ def browse():
     notes = [read_note(i) for i in all_ids()]
     return ok({"notes": [{"id": n["id"], "title": n["title"]} for n in notes[:MAX_LIST]], "total": len(notes)},
               say="The user's notes are on the screen, for them to choose one.",
-              hint="If they asked for one of these, put it on the screen: notes show <id>." if notes else None,
+              hint="If they asked for one of these, put it on the screen: notes.show with its id." if notes else None,
               view={"kind": "list", "title": "Notes",
                     "status": f"{len(notes)} note{'' if len(notes) == 1 else 's'}",
                     "items": [{"ref": str(i), "text": n["title"], "detail": n["modified"],
@@ -574,7 +576,7 @@ def create(title, text=""):
         n = read_note(note_id)
         if fold(n["title"]) == fold(title):
             return fail("TITLE_EXISTS", f"There is already a note called '{n['title']}'. To put more in it: "
-                                        f"notes add {n['id']} <text>. For a separate note, give another title.",
+                                        f"notes.add, with note {n['id']}. For a separate note, give another title.",
                         {"id": n["id"], "title": n["title"]})
     note_id = unique_id(title)
     content = compose(title, text)
@@ -634,17 +636,17 @@ def change(note, part, text):
         return no_part(len(parts), n["title"])
     text = text.strip("\n")
     if not text.strip():
-        return fail("BAD_ARGS", f"The text is empty. To take the part out: notes remove {n['id']} {part}")
+        return fail("BAD_ARGS", f"The text is empty. To take part {part} out: notes.remove.")
     was = parts[part - 1]
     new, new_gaps = split_parts(keep_marker(text, was))
     if new == [was]:  # the same text: most times a part that was to be taken out
         return fail("NO_CHANGE", f"Part {part} already says that: nothing was changed. To take the part out: "
-                                 f"notes remove {n['id']} {part}")
+                                 "notes.remove.")
     parts, gaps = splice(parts, gaps, part - 1, part, new, new_gaps)
     hint = None
     if len(was) >= 20 and len(text) * 2 < len(was):  # much shorter: perhaps only the piece that changed was given
-        hint = (f"The whole part was replaced. If only a piece of it was to change, write the whole part "
-                f"again with the change: notes change {n['id']} {part} <text>")
+        hint = ("The whole part was replaced. If only a piece of it was to change, write the whole part "
+                "again with the change (notes.change).")
     return saved(n, body=join_parts(parts, gaps), part=part, total=len(parts), was=short(was, 200),
                  now=short(" ".join(new), 200), hint=hint, say=f"Part {part} of '{n['title']}' changed.")
 
@@ -672,7 +674,10 @@ def remove(note, part):
         if counted and rest:
             renumber(parts, rest, first)
     what = f"part {numbers[0]}" if len(numbers) == 1 else f"{len(numbers)} parts"
-    return saved(n, body=join_parts(parts, gaps), removed=gone, total=len(parts),
+    # (asked to delete a note, a small model empties it part by part: said where it can still put it right)
+    hint = None if parts else ("The note is still there, with nothing in it. If the user asked to get rid of "
+                               "the note itself: notes.delete.")
+    return saved(n, body=join_parts(parts, gaps), removed=gone, total=len(parts), hint=hint,
                  say=f"Took {what} out of '{n['title']}': {'; '.join(gone)[:160]}")
 
 
@@ -686,8 +691,8 @@ def rewrite(note, text):
         return err
     if not text.strip():  # an empty text is, most times, a note that was to be deleted
         total = len(split_parts(n["body"])[0])
-        return fail("BAD_ARGS", f"The text is empty. To get rid of the whole note: notes delete {n['id']}. "
-                                f"To leave it empty: notes remove {n['id']} 1-{max(total, 1)}.")
+        return fail("BAD_ARGS", "The text is empty. To get rid of the whole note: notes.delete. "
+                                f"To leave it empty: notes.remove with part 1-{max(total, 1)}.")
     return saved(n, body=text, total=len(split_parts(text.strip("\n"))[0]),
                  say=f"Note '{n['title']}' rewritten.")
 
