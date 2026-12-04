@@ -26,11 +26,15 @@ from falken.app import App
 from falken.result import fail, ok
 
 app = App("notes", "0.2.0", title="Notes",
-          instructions="<note> is a note's id, its title or a few words of the title (for 'Summer "
-                       "holidays': holidays). A part is a paragraph, a heading or one list item: get gives "
-                       "each one's number, and the window shows the same numbers. Before changing or taking "
-                       "out something, get the note to know its part. Write what the user dictates in their "
-                       "own words and language.")
+          instructions="How the user asks, and what to use: 'show me my packing list', 'let me see it', "
+                       "'open it': notes show packing. 'What is on my packing list?', 'read it to me': notes "
+                       "get packing. 'What was the hotel's wifi password?' (anything they may have written "
+                       "down): notes find hotel wifi. 'Note that ...', 'write down ...': notes create, or "
+                       "notes add to a note there is. <note> is a note's id, its title or a few words of the "
+                       "title. A part is a paragraph, a heading or one list item: get gives each one's "
+                       "number, and the window shows the same numbers. Before changing or taking out "
+                       "something, get the note to know its part. Write what the user dictates in their own "
+                       "words and language.")
 
 MAX_LIST = 20       # notes in one answer
 MAX_GET = 3000      # characters of a note's text in one answer
@@ -412,7 +416,8 @@ N = {"type": "integer", "title": "n"}  # the number of a part
 
 # --- Reading ---------------------------------------------------------------------------
 
-WHAT_NEXT = "To tell the user what one says: notes get <id>. When they asked to see it: notes show <id>."
+WHAT_NEXT = ("If the user asked to see it or to have it shown: notes show <id>. To tell them what it says: "
+             "notes get <id>.")
 
 
 @app.capability(
