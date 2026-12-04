@@ -84,7 +84,7 @@ class ProfileTest(Sandbox):
             tools = {t["name"]: t for t in client.list_tools()}
         finally:
             client.close()
-        self.assertEqual(set(tools), {"list", "get", "state", "show", "browse", "create", "add", "change",
+        self.assertEqual(set(tools), {"list", "find", "get", "state", "show", "browse", "create", "add", "change",
                                       "remove", "rewrite", "rename", "delete", "restore", "revert"})
         self.assertTrue(tools["get"]["annotations"]["readOnlyHint"])
         self.assertTrue(tools["delete"]["annotations"]["destructiveHint"])
@@ -178,10 +178,10 @@ class NotesTest(Sandbox):
     def test_a_search_says_where_it_found_the_words(self):
         self.write("coche", "# Coche\n\nITV antes del 30 de marzo.\n\nMatrícula 4821 KLM.\n")
         self.write("compra", "# Lista de la compra\n\n- pan\n- leche\n")
-        r = self.good("notes.list", query="matricula")
+        r = self.good("notes.find", words="matricula")
         self.assertEqual([(n["id"], n["found"]) for n in r.data["notes"]], [("coche", {"2": "Matrícula 4821 KLM."})])
         # the words that say nothing ("de", "mi") do not count; a title is searched too
-        r = self.good("notes.list", query="la matrícula de mi coche")
+        r = self.good("notes.find", words="la matrícula de mi coche")
         self.assertEqual([n["id"] for n in r.data["notes"]], ["coche"])
         self.assertEqual(r.say, "1 note with 'la matrícula de mi coche'.")
         self.assertNotIn("found", self.good("notes.list").data["notes"][0])
@@ -189,10 +189,10 @@ class NotesTest(Sandbox):
     def test_a_search_with_a_word_too_many_still_finds(self):
         self.write("coche", "# Coche\n\nMatrícula 4821 KLM.\n")
         self.write("compra", "# Lista de la compra\n\n- pan\n")
-        r = self.good("notes.list", query="number plate matrícula coche")
+        r = self.good("notes.find", words="number plate matrícula coche")
         self.assertEqual([n["id"] for n in r.data["notes"]], ["coche"])
         self.assertEqual(r.say, "No note has all of 'number plate matrícula coche'; 1 note has part of it.")
-        self.assertEqual(self.good("notes.list", query="nothing like this").say, "No notes with 'nothing like this'.")
+        self.assertEqual(self.good("notes.find", words="nothing like this").say, "No notes with 'nothing like this'.")
 
     def test_changing_a_part_for_the_same_text_says_nothing_was_changed(self):
         self.write("compra", "# Compra\n\n- pan\n- leche\n")
@@ -201,6 +201,17 @@ class NotesTest(Sandbox):
             self.assertEqual(r.code, "NO_CHANGE")
             self.assertIn("notes remove compra 2", r.hint)
         self.assertEqual(self.text("compra"), "# Compra\n\n- pan\n- leche\n")
+
+    def test_a_change_says_what_the_part_said_and_says(self):
+        self.write("cita", "# Cita\n\nEl jueves 12 a las 10:30 con la doctora Ruiz.\n\nLlevar la radiografía.\n")
+        r = self.good("notes.change", note="cita", part=1, text="El jueves 12 a las 11:15 con la doctora Ruiz.")
+        self.assertEqual(r.data["was"], "El jueves 12 a las 10:30 con la doctora Ruiz.")
+        self.assertEqual(r.data["now"], "El jueves 12 a las 11:15 con la doctora Ruiz.")
+        self.assertIsNone(r.hint)
+        # Only the piece that changes, in place of the whole part: done, and said so that it can be put right
+        r = self.good("notes.change", note="cita", part=1, text="11:15")
+        self.assertEqual(r.data["now"], "11:15")
+        self.assertIn("notes change cita 1 <text>", r.hint)
 
     def test_rewriting_with_nothing_is_refused(self):
         self.write("viaje", "# Viaje\n\n- bicis\n- museo\n")
@@ -217,15 +228,15 @@ class NotesTest(Sandbox):
         self.assertEqual((len(first.data["notes"]), first.data["total"]), (notes_app.MAX_LIST, notes_app.MAX_LIST + 3))
         self.assertIn(f"--offset {notes_app.MAX_LIST}", first.hint)
         self.assertEqual(len(self.good("notes.list", offset=first.data["next_offset"]).data["notes"]), 3)
-        self.assertEqual(self.good("notes.list", query="note 11").say, "1 note with 'note 11'.")
+        self.assertEqual(self.good("notes.find", words="note 11").say, "1 note with 'note 11'.")
 
     def test_list_and_search_without_capitals_or_accents(self):
         self.good("notes.create", title="Compra")
         self.good("notes.create", title="Ideas", text="un estándar para apps")
-        r = self.good("notes.list", query="ESTANDAR apps")
+        r = self.good("notes.find", words="ESTANDAR apps")
         self.assertEqual([n["id"] for n in r.data["notes"]], ["ideas"])
         self.assertEqual(self.good("notes.list").data["total"], 2)
-        self.assertEqual(self.good("notes.list", query="nada de esto").data["notes"], [])
+        self.assertEqual(self.good("notes.find", words="nada de esto").data["notes"], [])
 
     def test_notes_written_outside_the_app_are_visible_and_keep_their_form(self):
         self.write("Diario", "sin título\n")
@@ -487,7 +498,7 @@ class ViewTest(Sandbox):
         self.assertEqual(r.view["title"], "Compra")
         self.assertEqual({p["ref"]: p["text"] for p in r.view["parts"]},
                          self.good("notes.get", note="compra").data["parts"])
-        self.assertEqual(r.data, {"id": "compra", "title": "Compra", "parts": 5})
+        self.assertEqual(r.data, self.good("notes.get", note="compra").data)  # the agent never has to guess it
         r = host.call("notes.browse", {}, views=False)
         self.assertEqual(r.view["kind"], "list")
         self.assertEqual(r.view["items"][0]["choose"], {"call": "show", "args": {"note": "compra"}})
@@ -495,24 +506,35 @@ class ViewTest(Sandbox):
         for args in ({}, {"note": " "}):
             r = host.call("notes.show", args, views=False)
             self.assertEqual(r.view["kind"], "list")
-            self.assertEqual(r.data, {"notes": 1})
-            self.assertIn("notes show <id", r.hint)
+            self.assertEqual(r.data, {"notes": [{"id": "compra", "title": "Compra"}], "total": 1})
+            self.assertIn("notes show <id>", r.hint)
+
+    def test_find_is_the_search_and_list_takes_no_words(self):
+        self.good("notes.create", title="Coche", text="Matrícula 4821 KLM")
+        self.good("notes.create", title="Compra", text=SHOPPING)
+        r = self.good("notes.find", words="la matrícula del coche")
+        self.assertEqual([n["id"] for n in r.data["notes"]], ["coche"])
+        self.assertEqual(r.data["notes"][0]["found"], {"1": "Matrícula 4821 KLM"})
+        self.assertEqual(self.call("notes.find").code, "BAD_ARGS")
+        tools = {t["name"]: t for t in host.describe_app("notes")["tools"]}
+        self.assertEqual(list(tools["list"]["inputSchema"]["properties"]), ["offset"])
+        self.assertEqual(tools["find"]["inputSchema"]["required"], ["words"])
 
     def test_a_list_says_what_can_be_done_with_a_note(self):
         self.assertIsNone(self.good("notes.list").hint)
         self.good("notes.create", title="Compra", text=SHOPPING)
-        for args in ({}, {"query": "leche"}):
-            hint = self.good("notes.list", **args).hint
-            self.assertIn("notes get <id>", hint)
-            self.assertIn("notes show <id>", hint)
+        for r in (self.good("notes.list"), self.good("notes.find", words="leche")):
+            self.assertIn("notes get <id>", r.hint)
+            self.assertIn("notes show <id>", r.hint)
 
-    def test_showing_opens_a_window_and_the_agent_gets_the_short_answer(self):
+    def test_showing_opens_a_window_and_the_agent_gets_what_the_note_says(self):
         os.environ["FALKEN_VIEW_CMD"] = json.dumps([sys.executable, "-c", FAKE_VIEW, "{app}"])
         self.good("notes.create", title="Compra", text=SHOPPING)
         self.assertFalse(host.view_alive("notes"))
         r = self.good("notes.show", note="compra")
-        self.assertIsNone(r.view)  # the document is for the window, not for the agent
-        self.assertEqual(r.data["parts"], 5)
+        self.assertIsNone(r.view)  # the document is for the window; the agent gets what the note says
+        self.assertEqual(len(r.data["parts"]), 5)
+        self.assertIn("no need to read it out", r.hint)
         self.assertTrue(host.view_alive("notes"))
         self.assertEqual(host.read_view_request("notes"), {"call": "show", "args": {"note": "compra"}})
         # Asking for something else re-uses the open window

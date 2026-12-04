@@ -392,13 +392,13 @@ def no_part(total, title):
                 {"parts": total})
 
 
-def saved(n, body=None, title=None, note_id=None, say="", **data):
+def saved(n, body=None, title=None, note_id=None, say="", hint=None, **data):
     """Keeps the version before, writes the note and answers with how to undo it."""
     stamp = keep_version(n["id"])
     text = compose(title or n["title"], n["body"] if body is None else body,
                    n["has_title"] or title is not None)
     write_text(n["id"], text)
-    return ok({"id": note_id or n["id"], "rev": rev_of(text), **data}, say=say,
+    return ok({"id": note_id or n["id"], "rev": rev_of(text), **data}, say=say, hint=hint,
               undo={"call": "revert", "args": {"id": n["id"], "version": stamp}})
 
 
@@ -412,11 +412,22 @@ N = {"type": "integer", "title": "n"}  # the number of a part
 
 # --- Reading ---------------------------------------------------------------------------
 
+WHAT_NEXT = "To tell the user what one says: notes get <id>. When they asked to see it: notes show <id>."
+
+
 @app.capability(
-    risk="read", idempotent=True, name="list",
-    description="their notes, newest first; with <words>, the notes that say them (to find something "
-                "they wrote down, when they do not say in which note)",
-    params={"query": {"type": "string", "title": "words"}, "offset": {"type": "integer", "title": "n"}})
+    risk="read", idempotent=True, name="find",
+    description="find something they wrote down, when they do not say in which note: the notes that say "
+                "<words>, with the parts that say it",
+    params={"words": {"type": "string", "title": "words"}, "offset": {"type": "integer", "title": "n"}},
+    required=["words"])
+def find_notes(words, offset=0):
+    return list_notes(words, offset)
+
+
+@app.capability(
+    risk="read", idempotent=True, name="list", description="their notes, newest first",
+    params={"offset": {"type": "integer", "title": "n"}})
 def list_notes(query=None, offset=0):
     limit = MAX_LIST
     said = re.findall(r"\w+", fold(query or ""))
@@ -443,10 +454,10 @@ def list_notes(query=None, offset=0):
     hint = None
     if offset + limit < len(found):
         data["next_offset"] = offset + limit
-        hint = f"More notes: notes list --offset {offset + limit}"
+        more = f'notes find "{query}"' if query else "notes list"
+        hint = f"More notes: {more} --offset {offset + limit}"
     if found:  # the two things that can be done with one of them, where the choice is made
-        hint = ((hint + ". ") if hint else "") + ("notes get <id>: read one yourself. "
-                                                  "notes show <id>: put it on the user's screen.")
+        hint = ((hint + ". ") if hint else "") + WHAT_NEXT
     count = f"{len(found)} note{'' if len(found) == 1 else 's'}"
     if some:
         say = f"No note has all of '{query}'; {count} {'has' if len(found) == 1 else 'have'} part of it."
@@ -459,14 +470,20 @@ def list_notes(query=None, offset=0):
 
 @app.capability(
     risk="read", idempotent=True,
-    description="read a note yourself (the user sees nothing): to tell them what it says, or to know the "
-                "numbers of its parts",
+    description="read a note, to tell the user what it says or to know the numbers of its parts",
     params={"note": NOTE, "start": {**N, "description": "first part to give, in a long note"}},
     required=["note"])
 def get(note, start=1):
     n, err = find(note)
     if err:
         return err
+    data, hint = read_parts(n, start)
+    return ok(data, say=f"{n['title']}: {short(n['body'], 200)}" if n["body"] else f"{n['title']} is empty.",
+              hint=hint)
+
+
+def read_parts(n, start=1):
+    """What a note says, part by part from one of them, as much as fits in an answer."""
     parts, _ = split_parts(n["body"])
     start = max(start, 1)
     shown, size = {}, 0
@@ -484,8 +501,7 @@ def get(note, start=1):
     if shown and last < len(parts):
         data["next"] = last + 1
         hint = f"There is more: notes get {n['id']} --start {last + 1}"
-    return ok(data, say=f"{n['title']}: {short(n['body'], 200)}" if n["body"] else f"{n['title']} is empty.",
-              hint=hint)
+    return data, hint
 
 
 @app.capability(
@@ -503,8 +519,8 @@ def state(id):
 
 @app.capability(
     risk="read", idempotent=True, view=True,
-    description="put a note on the user's screen: when they ask to see it or look at it, or that you show "
-                "it or open it (with no <note>: all their notes, to choose one)",
+    description="put a note on the user's screen, when they ask to see it or that you show it or open it "
+                "(with no <note>: all their notes, for them to choose)",
     params={"note": NOTE})
 def show(note=None):
     if not (note or "").strip():
@@ -513,8 +529,9 @@ def show(note=None):
     if err:
         return err
     parts, _ = split_parts(n["body"])
-    return ok({"id": n["id"], "title": n["title"], "parts": len(parts)},
-              say=f"The note '{n['title']}' is on the screen.",
+    data, _ = read_parts(n)  # what it says goes to the agent too: it must never have to guess it
+    return ok(data, say=f"The note '{n['title']}' is on the screen.",
+              hint="It is on the user's screen now: no need to read it out.",
               view={"kind": "document", "title": n["title"], "status": f"changed {n['modified']}",
                     "parts": [{"ref": str(i), "text": p} for i, p in enumerate(parts, 1)]})
 
@@ -524,8 +541,9 @@ def show(note=None):
     description="all the notes on the screen, to choose one (what show does with no note)")
 def browse():
     notes = [read_note(i) for i in all_ids()]
-    return ok({"notes": len(notes)}, say="The user's notes are on the screen, to choose one.",
-              hint="For one note: notes show <id, or a few words of its title>." if notes else None,
+    return ok({"notes": [{"id": n["id"], "title": n["title"]} for n in notes[:MAX_LIST]], "total": len(notes)},
+              say="The user's notes are on the screen, for them to choose one.",
+              hint="If they asked for one of these, put it on the screen: notes show <id>." if notes else None,
               view={"kind": "list", "title": "Notes",
                     "status": f"{len(notes)} note{'' if len(notes) == 1 else 's'}",
                     "items": [{"ref": str(i), "text": n["title"], "detail": n["modified"],
@@ -593,7 +611,8 @@ def add(note, text, after=None):
 
 
 @app.capability(
-    risk="modify", description="replace part n with text",
+    risk="modify", description="write part n again: <text> is the whole part as it must read now, not only "
+                               "the piece that changes",
     params={"note": NOTE, "part": N, "text": TEXT}, required=["note", "part", "text"],
     postcondition=WRITTEN)
 def change(note, part, text):
@@ -606,13 +625,18 @@ def change(note, part, text):
     text = text.strip("\n")
     if not text.strip():
         return fail("BAD_ARGS", f"The text is empty. To take the part out: notes remove {n['id']} {part}")
-    new, new_gaps = split_parts(keep_marker(text, parts[part - 1]))
-    if new == [parts[part - 1]]:  # the same text: most times a part that was to be taken out
+    was = parts[part - 1]
+    new, new_gaps = split_parts(keep_marker(text, was))
+    if new == [was]:  # the same text: most times a part that was to be taken out
         return fail("NO_CHANGE", f"Part {part} already says that: nothing was changed. To take the part out: "
                                  f"notes remove {n['id']} {part}")
     parts, gaps = splice(parts, gaps, part - 1, part, new, new_gaps)
-    return saved(n, body=join_parts(parts, gaps), part=part, total=len(parts),
-                 say=f"Part {part} of '{n['title']}' changed.")
+    hint = None
+    if len(was) >= 20 and len(text) * 2 < len(was):  # much shorter: perhaps only the piece that changed was given
+        hint = (f"The whole part was replaced. If only a piece of it was to change, write the whole part "
+                f"again with the change: notes change {n['id']} {part} <text>")
+    return saved(n, body=join_parts(parts, gaps), part=part, total=len(parts), was=short(was, 200),
+                 now=short(" ".join(new), 200), hint=hint, say=f"Part {part} of '{n['title']}' changed.")
 
 
 @app.capability(
