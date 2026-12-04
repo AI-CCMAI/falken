@@ -194,6 +194,14 @@ class NotesTest(Sandbox):
         self.assertEqual(r.say, "No note has all of 'number plate matrícula coche'; 1 note has part of it.")
         self.assertEqual(self.good("notes.list", query="nothing like this").say, "No notes with 'nothing like this'.")
 
+    def test_rewriting_with_nothing_is_refused(self):
+        self.write("viaje", "# Viaje\n\n- bicis\n- museo\n")
+        r = self.call("notes.rewrite", note="viaje", text="  \n")
+        self.assertEqual(r.code, "BAD_ARGS")
+        self.assertIn("notes delete viaje", r.hint)
+        self.assertIn("notes remove viaje 1-2", r.hint)
+        self.assertIn("- bicis", self.text("viaje"))
+
     def test_many_notes_are_listed_in_pages(self):
         for i in range(notes_app.MAX_LIST + 3):
             self.write(f"n{i:02d}", f"# Note {i}\n")

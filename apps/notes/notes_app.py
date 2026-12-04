@@ -455,7 +455,8 @@ def list_notes(query=None, offset=0):
 
 @app.capability(
     risk="read", idempotent=True,
-    description="read a note yourself: to tell the user what it says, or to see its parts",
+    description="read a note yourself, to answer in words what it says or to see its parts (when the user "
+                "asks to see the note or to be shown it, use show)",
     params={"note": NOTE, "start": {**N, "description": "first part to give, in a long note"}},
     required=["note"])
 def get(note, start=1):
@@ -498,7 +499,8 @@ def state(id):
 
 @app.capability(
     risk="read", idempotent=True, view=True,
-    description="put a note on the screen: when the user asks to see it, look at it or open it",
+    description="put a note on the screen for the user: whenever they say show me, let me see, open it "
+                "or display it",
     params={"note": NOTE}, required=["note"])
 def show(note):
     n, err = find(note)
@@ -637,6 +639,10 @@ def rewrite(note, text):
     n, err = find(note)
     if err:
         return err
+    if not text.strip():  # an empty text is, most times, a note that was to be deleted
+        total = len(split_parts(n["body"])[0])
+        return fail("BAD_ARGS", f"The text is empty. To get rid of the whole note: notes delete {n['id']}. "
+                                f"To leave it empty: notes remove {n['id']} 1-{max(total, 1)}.")
     return saved(n, body=text, total=len(split_parts(text.strip("\n"))[0]),
                  say=f"Note '{n['title']}' rewritten.")
 
