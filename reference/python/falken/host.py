@@ -33,7 +33,6 @@ import os
 import secrets
 import shlex
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -333,6 +332,26 @@ def view_command(app_name, title):
     return [str(w).replace("{app}", app_name).replace("{title}", title) for w in words]
 
 
+def start_apart(cmd, env):
+    """Starts a program that outlives this one and is nobody's child: nothing is left to
+    wait for, whether the host is a command that ends at once or a program that stays."""
+    pid = os.fork()
+    if pid:
+        os.waitpid(pid, 0)
+        return
+    status = 0
+    try:
+        os.setsid()
+        if os.fork() == 0:
+            status = 127  # only reached if the program cannot be started
+            null = os.open(os.devnull, os.O_RDWR)
+            for fd in (0, 1, 2):
+                os.dup2(null, fd)
+            os.execvpe(cmd[0], cmd, env)
+    finally:
+        os._exit(status)
+
+
 def open_view(app_name, title, cap_name, args):
     """Puts a view on the screen. None when it is there, or the reason it is not."""
     write_view_request(app_name, {"call": cap_name, "args": args})
@@ -341,11 +360,12 @@ def open_view(app_name, title, cap_name, args):
     cmd = view_command(app_name, title)
     if not cmd:
         return "no screen to show it on"
+    if not shutil.which(cmd[0]):
+        return f"the window could not be opened: no program {cmd[0]}"
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(p for p in (LIB_DIR, env.get("PYTHONPATH")) if p)
     try:
-        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True, env=env)
+        start_apart(cmd, env)
     except OSError as e:
         return f"the window could not be opened: {e}"
     deadline = time.monotonic() + VIEW_WAIT

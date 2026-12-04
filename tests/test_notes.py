@@ -1,4 +1,4 @@
-"""Pruebas de extremo a extremo: anfitrión + aplicación Notas, por MCP real.
+"""End-to-end tests: the host and the Notes application, over real MCP.
 
     python3 -m unittest discover -s tests
 """
@@ -7,25 +7,42 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "reference", "python"))
+sys.path.insert(0, os.path.join(ROOT, "apps", "notes"))
 
 from falken import host, mcp  # noqa: E402
+import notes_app  # noqa: E402
+
+SHOPPING = "Para el sábado, en el mercado.\n\n- pan\n- leche\n- tomates\n\nPreguntar por el queso de oveja."
+# A stand-in for the view's window: it holds the view's lock until the request says close
+FAKE_VIEW = ("import fcntl, json, os, sys, time\n"
+             "from falken import host\n"
+             "fd = os.open(host.view_lock_path(sys.argv[1]), os.O_RDWR | os.O_CREAT, 0o600)\n"
+             "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+             "while (host.read_view_request(sys.argv[1]) or {'close': True}).get('close') is not True:\n"
+             "    time.sleep(0.05)\n")
 
 
-class NotesTest(unittest.TestCase):
+class Sandbox(unittest.TestCase):
+    """Every test has its own notes folder, log and state."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         t = self.tmp.name
         self.env = {"NOTES_DIR": os.path.join(t, "Notes"), "FALKEN_APPS": os.path.join(ROOT, "apps"),
                     "FALKEN_AUDIT": os.path.join(t, "audit.jsonl"),
-                    "FALKEN_STATE": os.path.join(t, "state")}
+                    "FALKEN_STATE": os.path.join(t, "state"),
+                    "FALKEN_RUNTIME": os.path.join(t, "run"), "FALKEN_VIEW_CMD": "none"}
         self.old = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
 
     def tearDown(self):
+        if os.path.isdir(self.env["FALKEN_RUNTIME"]):
+            host.write_view_request("notes", {"close": True})  # no stand-in window outlives its test
         for k, v in self.old.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -36,12 +53,29 @@ class NotesTest(unittest.TestCase):
     def call(self, target, token=None, **args):
         return host.call(target, args, token, request="test")
 
+    def good(self, target, token=None, **args):
+        r = self.call(target, token, **args)
+        self.assertTrue(r.ok, host.as_dict(r))
+        return r
+
     def audit(self):
         with open(self.env["FALKEN_AUDIT"]) as fh:
             return [json.loads(line) for line in fh]
 
-    # --- MCP --------------------------------------------------------------
+    def text(self, note_id):
+        with open(os.path.join(self.env["NOTES_DIR"], note_id + ".md"), encoding="utf-8") as fh:
+            return fh.read()
 
+    def write(self, note_id, text):
+        os.makedirs(self.env["NOTES_DIR"], exist_ok=True)
+        with open(os.path.join(self.env["NOTES_DIR"], note_id + ".md"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def parts(self, note):
+        return list(self.good("notes.get", note=note).data["parts"].values())
+
+
+class ProfileTest(Sandbox):
     def test_tools_carry_mcp_annotations_and_falken_meta(self):
         client = host.connect(host.load_manifests()["notes"])
         try:
@@ -50,95 +84,42 @@ class NotesTest(unittest.TestCase):
             tools = {t["name"]: t for t in client.list_tools()}
         finally:
             client.close()
-        self.assertEqual(set(tools), {"list", "get", "create", "append", "update", "delete", "restore"})
+        self.assertEqual(set(tools), {"list", "get", "state", "show", "browse", "create", "add", "change",
+                                      "remove", "rewrite", "rename", "delete", "restore", "revert"})
         self.assertTrue(tools["get"]["annotations"]["readOnlyHint"])
         self.assertTrue(tools["delete"]["annotations"]["destructiveHint"])
         self.assertEqual(tools["delete"]["_meta"]["falken/risk"], "delete")
         self.assertTrue(tools["delete"]["_meta"]["falken/preview"])
         for t in tools.values():
             self.assertIn("falken/risk", t["_meta"])
+        # Only reading may put something on the screen
+        self.assertEqual({n for n, t in tools.items() if t["_meta"].get("falken/view")}, {"show", "browse"})
+        self.assertEqual(tools["show"]["_meta"]["falken/risk"], "read")
+        # The plumbing of checks and of undo is not offered to the agent
+        self.assertEqual({n for n, t in tools.items() if t["_meta"].get("falken/listed") is False},
+                         {"state", "revert"})
+        listed = [c["name"] for c in host.list_caps("notes").data["notes"]]
+        self.assertNotIn("revert", listed)
+        self.assertIn("add", listed)
+        # The free text of a capability is marked with a standard JSON Schema word
+        self.assertEqual(tools["add"]["inputSchema"]["properties"]["text"]["contentMediaType"], "text/markdown")
 
     def test_bad_args(self):
-        r = self.call("notes.get")
-        self.assertEqual(r.code, "BAD_ARGS")
-        r = self.call("notes.get", id=3)
-        self.assertEqual(r.code, "BAD_ARGS")
+        self.assertEqual(self.call("notes.get").code, "BAD_ARGS")
+        self.assertEqual(self.call("notes.get", note=3).code, "BAD_ARGS")
+        self.assertEqual(self.call("notes.nothing").code, "UNKNOWN_CAPABILITY")
+        self.assertEqual(self.call("nothing.get").code, "UNKNOWN_APP")
 
-    # --- Ciclo completo -------------------------------------------------------
-
-    def test_create_is_verified_and_stored_as_markdown(self):
-        r = self.call("notes.create", title="Lista de la compra", body="- pan")
-        self.assertTrue(r.ok, r.as_dict())
-        self.assertIs(r.verified, True)
-        self.assertEqual(r.data["id"], "lista-de-la-compra")
-        with open(os.path.join(self.env["NOTES_DIR"], "lista-de-la-compra.md")) as fh:
-            self.assertEqual(fh.read(), "# Lista de la compra\n\n- pan\n")
-        self.assertEqual(r.undo, {"call": "delete", "args": {"id": "lista-de-la-compra"}})
-
-    def test_append_list_search(self):
-        self.call("notes.create", title="Compra")
-        self.call("notes.create", title="Ideas", body="un estándar para apps")
-        r = self.call("notes.append", id="compra", text="- leche")
-        self.assertTrue(r.ok and r.verified)
-        r = self.call("notes.list", query="ESTÁNDAR")
-        self.assertEqual([n["id"] for n in r.data["notes"]], ["ideas"])
-        self.assertEqual(self.call("notes.list").data["total"], 2)
-        self.assertIn("leche", self.call("notes.get", id="compra").data["body"])
-
-    def test_notes_written_outside_the_app_are_visible(self):
-        os.makedirs(self.env["NOTES_DIR"])
-        with open(os.path.join(self.env["NOTES_DIR"], "Diario.md"), "w") as fh:
-            fh.write("sin título\n")
-        r = self.call("notes.get", id="Diario")
-        self.assertEqual(r.data["title"], "Diario")
-
-    def test_delete_needs_confirmation_then_runs_verified_and_undoes(self):
-        self.call("notes.create", title="Borrar esto")
-        r = self.call("notes.delete", id="borrar-esto")
-        self.assertFalse(r.ok)
-        self.assertEqual(r.code, "CONFIRM_REQUIRED")
-        self.assertIn("Borrar esto", r.data["will"])
-        token = r.confirm
-        self.assertTrue(os.path.exists(os.path.join(self.env["NOTES_DIR"], "borrar-esto.md")))
-
-        # Un token no sirve para otros argumentos ni para otra capacidad
-        self.assertEqual(self.call("notes.delete", token, id="otra").code, "CONFIRM_INVALID")
-
-        token = self.call("notes.delete", id="borrar-esto").confirm
-        r = self.call("notes.delete", token, id="borrar-esto")
-        self.assertTrue(r.ok, r.as_dict())
-        self.assertIs(r.verified, True)
-        self.assertEqual(self.call("notes.get", id="borrar-esto").code, "NOT_FOUND")
-
-        # El token es de un solo uso
-        self.call("notes.create", title="Borrar esto")
-        self.assertEqual(self.call("notes.delete", token, id="borrar-esto").code,
-                         "CONFIRM_INVALID")
-        self.call("notes.delete", self.call("notes.delete", id="borrar-esto").confirm, id="borrar-esto")
-
-        # Deshacer con lo que quedó en el registro
-        undo = [e for e in self.audit() if e.get("undo") and e["capability"] == "delete"][0]["undo"]
-        r = self.call("notes." + undo["call"], **undo["args"])
-        self.assertTrue(r.ok and r.verified, r.as_dict())
-
-    def test_preview_of_missing_note_fails_without_token(self):
-        r = self.call("notes.delete", id="no-existe")
-        self.assertEqual(r.code, "NOT_FOUND")
-        self.assertIsNone(r.confirm)
-
-    def test_path_traversal_is_rejected(self):
-        self.assertEqual(self.call("notes.get", id="../../etc/passwd").code, "NOT_FOUND")
-
-    def test_audit_log(self):
-        self.call("notes.create", title="A")
-        self.call("notes.delete", id="a")
-        entries = self.audit()
-        self.assertEqual([e["event"] for e in entries], ["call", "confirmation_requested"])
-        self.assertEqual(entries[0]["request"], "test")
-        self.assertIs(entries[0]["verified"], True)
-        self.assertIn("notes.create", host.describe(entries[0]))
-
-    # --- CLI ---------------------------------------------------------------------
+    def test_an_application_that_does_not_start(self):
+        apps = os.path.join(self.tmp.name, "apps")
+        os.makedirs(apps)
+        with open(os.path.join(apps, "broken.json"), "w") as fh:
+            json.dump({"name": "broken", "command": ["/nonexistent/program"]}, fh)
+        with open(os.path.join(apps, "silent.json"), "w") as fh:
+            json.dump({"name": "silent", "command": ["true"]}, fh)
+        os.environ["FALKEN_APPS"] = apps
+        self.assertEqual(self.call("broken.x").code, "APP_BROKEN")
+        self.assertEqual(self.call("silent.x").code, "APP_BROKEN")
 
     def test_cli_contract(self):
         out = subprocess.run([os.path.join(ROOT, "bin", "falken-host"), "call", "notes.create",
@@ -149,6 +130,384 @@ class NotesTest(unittest.TestCase):
         self.assertEqual({"ok", "code", "data", "hint", "confirm"} - set(d), set())
         self.assertTrue(d["verified"])
         self.assertEqual(d["say"], "Note 'Desde la CLI' created.")
+
+    def test_audit_log(self):
+        self.call("notes.create", title="A")
+        self.call("notes.delete", note="a")
+        entries = self.audit()
+        self.assertEqual([e["event"] for e in entries], ["call", "confirmation_requested"])
+        self.assertEqual(entries[0]["request"], "test")
+        self.assertIs(entries[0]["verified"], True)
+        self.assertTrue(entries[0]["id"] and entries[0]["id"] != entries[1]["id"])
+        self.assertIn("notes.create", host.describe(entries[0]))
+
+
+class NotesTest(Sandbox):
+    def test_create_is_verified_and_stored_as_markdown(self):
+        r = self.good("notes.create", title="Lista de la compra", text="- pan")
+        self.assertIs(r.verified, True)
+        self.assertEqual(r.data["id"], "lista-de-la-compra")
+        self.assertEqual(self.text("lista-de-la-compra"), "# Lista de la compra\n\n- pan\n")
+        self.assertEqual(r.undo, {"call": "delete", "args": {"note": "lista-de-la-compra"}})
+
+    def test_a_second_note_with_the_same_title_is_refused(self):
+        self.good("notes.create", title="Compra")
+        r = self.call("notes.create", title="  COMPRA ", text="- leche")
+        self.assertEqual(r.code, "TITLE_EXISTS")
+        self.assertIn("notes add compra", r.hint)
+        self.assertEqual(self.good("notes.list").data["total"], 1)
+
+    def test_get_gives_numbered_parts(self):
+        self.good("notes.create", title="Compra", text=SHOPPING)
+        d = self.good("notes.get", note="compra").data
+        self.assertEqual(d["parts"], {"1": "Para el sábado, en el mercado.", "2": "- pan", "3": "- leche",
+                                      "4": "- tomates", "5": "Preguntar por el queso de oveja."})
+        self.assertEqual((d["total"], d["title"]), (5, "Compra"))
+
+    def test_a_long_note_is_read_in_pieces(self):
+        body = "\n\n".join(f"Paragraph {i} " + "word " * 80 for i in range(1, 31))
+        self.good("notes.create", title="Long", text=body)
+        first = self.good("notes.get", note="long")
+        self.assertEqual(first.data["total"], 30)
+        self.assertLess(len(json.dumps(first.data)), 4000)
+        nxt = first.data["next"]
+        self.assertIn(f"--start {nxt}", first.hint)
+        second = self.good("notes.get", note="long", start=nxt).data
+        self.assertEqual(list(second["parts"])[0], str(nxt))
+
+    def test_list_and_search_without_capitals_or_accents(self):
+        self.good("notes.create", title="Compra")
+        self.good("notes.create", title="Ideas", text="un estándar para apps")
+        r = self.good("notes.list", query="ESTANDAR apps")
+        self.assertEqual([n["id"] for n in r.data["notes"]], ["ideas"])
+        self.assertEqual(self.good("notes.list").data["total"], 2)
+        self.assertEqual(self.good("notes.list", query="nada de esto").data["notes"], [])
+
+    def test_notes_written_outside_the_app_are_visible_and_keep_their_form(self):
+        self.write("Diario", "sin título\n")
+        self.assertEqual(self.good("notes.get", note="Diario").data["title"], "Diario")
+        self.good("notes.add", note="diario", text="otra línea")
+        self.assertEqual(self.text("Diario"), "sin título\n\notra línea\n")  # no title line was invented
+
+    def test_path_traversal_is_rejected(self):
+        self.assertEqual(self.call("notes.get", note="../../etc/passwd").code, "NOT_FOUND")
+        self.assertEqual(self.call("notes.revert", id="../x", version="y").code, "NOT_FOUND")
+        self.good("notes.create", title="A", text="x")
+        self.good("notes.add", note="a", text="y")
+        self.assertEqual(self.call("notes.revert", id="a", version="../../a").code, "NO_SUCH_VERSION")
+
+    # --- Which note is meant ------------------------------------------------
+
+    def test_a_note_is_found_by_what_the_user_said(self):
+        self.good("notes.create", title="Lista de la compra", text="- pan")
+        self.good("notes.create", title="Súper ideas")
+        for said in ("lista-de-la-compra", "Lista de la compra", "LISTA DE LA COMPRA", "la nota de la compra",
+                     "compra", "my COMPRA note", "lista-de-la-compra.md"):
+            self.assertEqual(self.good("notes.get", note=said).data["id"], "lista-de-la-compra", said)
+        self.assertEqual(self.good("notes.get", note="super").data["id"], "super-ideas")
+
+    def test_several_matches_ask_which_and_none_lists_what_there_is(self):
+        self.good("notes.create", title="Compra semanal")
+        self.good("notes.create", title="Compra de Navidad")
+        r = self.call("notes.get", note="compra")
+        self.assertEqual(r.code, "AMBIGUOUS")
+        self.assertEqual({n["id"] for n in r.data["notes"]}, {"compra-semanal", "compra-de-navidad"})
+        r = self.call("notes.add", note="coche", text="ITV en marzo")
+        self.assertEqual(r.code, "NOT_FOUND")
+        self.assertEqual(set(r.data["notes"]), {"Compra semanal", "Compra de Navidad"})
+        self.assertEqual(self.call("notes.get", note="la nota").code, "NOT_FOUND")  # words that say nothing
+
+    # --- Adding ------------------------------------------------------------------
+
+    def test_add_at_the_end_after_a_part_and_at_the_start(self):
+        self.good("notes.create", title="Viaje", text="Salimos el lunes.\n\nVolvemos el viernes.")
+        r = self.good("notes.add", note="viaje", text="Llevar el pasaporte.")
+        self.assertIs(r.verified, True)
+        self.assertEqual((r.data["part"], r.data["total"]), (3, 3))
+        self.good("notes.add", note="viaje", text="Hotel en el centro.", after=1)
+        self.good("notes.add", note="viaje", text="## Plan", after=0)
+        self.assertEqual(self.parts("viaje"), ["## Plan", "Salimos el lunes.", "Hotel en el centro.",
+                                               "Volvemos el viernes.", "Llevar el pasaporte."])
+        self.assertEqual(self.call("notes.add", note="viaje", text="x", after=9).code, "NO_SUCH_PART")
+        self.assertEqual(self.call("notes.add", note="viaje", text="  \n").code, "BAD_ARGS")
+
+    def test_a_short_line_added_to_a_list_joins_it(self):
+        self.good("notes.create", title="Compra", text=SHOPPING)
+        self.good("notes.add", note="compra", text="huevos", after=4)
+        self.assertEqual(self.text("compra"), "# Compra\n\nPara el sábado, en el mercado.\n\n- pan\n- leche\n"
+                                              "- tomates\n- huevos\n\nPreguntar por el queso de oveja.\n")
+        # At the end of this note there is a sentence, not a list: what is added stays a paragraph
+        self.good("notes.add", note="compra", text="harina")
+        self.assertEqual(self.parts("compra")[-1], "harina")
+
+    def test_several_lines_become_several_items_and_a_sentence_does_not(self):
+        self.good("notes.create", title="Maleta", text="- camisas\n- zapatos")
+        self.good("notes.add", note="maleta", text="cargador\ngafas de sol")
+        self.assertEqual(self.text("maleta"), "# Maleta\n\n- camisas\n- zapatos\n- cargador\n- gafas de sol\n")
+        self.good("notes.add", note="maleta", text="El vuelo sale a las 7:40 de la T4.")
+        self.assertEqual(self.text("maleta").split("\n")[-3:], ["", "El vuelo sale a las 7:40 de la T4.", ""])
+
+    def test_a_task_list_and_a_numbered_list_go_on_in_their_own_form(self):
+        self.good("notes.create", title="Tareas", text="- [x] llamar al banco\n- [ ] pedir cita")
+        self.good("notes.add", note="tareas", text="renovar el DNI")
+        self.assertEqual(self.parts("tareas")[-1], "- [ ] renovar el DNI")
+        self.good("notes.create", title="Pasos", text="1. abrir\n2. mezclar\n3. hornear")
+        self.good("notes.add", note="pasos", text="amasar", after=2)
+        self.assertEqual(self.parts("pasos"), ["1. abrir", "2. mezclar", "3. amasar", "4. hornear"])
+        self.good("notes.add", note="pasos", text="precalentar el horno", after=0)
+        self.assertEqual(self.parts("pasos")[:2], ["1. precalentar el horno", "2. abrir"])
+        self.assertEqual(self.parts("pasos")[-1], "5. hornear")
+
+    def test_a_spaced_list_stays_spaced(self):
+        self.good("notes.create", title="Ideas", text="- una\n\n- dos")
+        self.good("notes.add", note="ideas", text="tres")
+        self.assertEqual(self.text("ideas"), "# Ideas\n\n- una\n\n- dos\n\n- tres\n")
+
+    # --- Changing and taking out ------------------------------------------------
+
+    def test_change_one_part_keeps_the_rest_and_the_list(self):
+        self.good("notes.create", title="Compra", text=SHOPPING)
+        r = self.good("notes.change", note="compra", part=3, text="leche de avena")
+        self.assertIs(r.verified, True)
+        self.assertEqual(self.parts("compra"), ["Para el sábado, en el mercado.", "- pan", "- leche de avena",
+                                                "- tomates", "Preguntar por el queso de oveja."])
+        self.good("notes.change", note="compra", part=1, text="Para el **domingo**.")
+        self.assertTrue(self.text("compra").startswith("# Compra\n\nPara el **domingo**.\n\n- pan\n"))
+        self.assertEqual(self.call("notes.change", note="compra", part=9, text="x").code, "NO_SUCH_PART")
+        r = self.call("notes.change", note="compra", part=2, text="")
+        self.assertEqual(r.code, "BAD_ARGS")
+        self.assertIn("notes remove compra 2", r.hint)
+
+    def test_a_list_item_changed_into_a_paragraph_does_not_swallow_its_neighbours(self):
+        self.good("notes.create", title="N", text="- a\n- b\n- c")
+        self.good("notes.change", note="n", part=2, text="Un párrafo entero, con su punto.\nY otra línea.")
+        self.assertEqual(self.parts("n"), ["- a", "Un párrafo entero, con su punto.\nY otra línea.", "- c"])
+
+    def test_remove_one_several_and_a_range(self):
+        self.good("notes.create", title="Compra", text=SHOPPING)
+        r = self.good("notes.remove", note="compra", part="3")
+        self.assertEqual(r.data["removed"], ["- leche"])
+        self.assertEqual(self.text("compra"), "# Compra\n\nPara el sábado, en el mercado.\n\n- pan\n- tomates\n\n"
+                                              "Preguntar por el queso de oveja.\n")
+        self.good("notes.remove", note="compra", part="1, 4")
+        self.assertEqual(self.parts("compra"), ["- pan", "- tomates"])
+        self.good("notes.remove", note="compra", part="1-2")
+        self.assertEqual(self.text("compra"), "# Compra\n")
+        for bad in ("0", "3", "2-1", "x", ""):
+            self.assertEqual(self.call("notes.remove", note="compra", part=bad).code, "NO_SUCH_PART", bad)
+
+    def test_a_numbered_list_closes_up_when_an_item_goes(self):
+        self.good("notes.create", title="Pasos", text="Antes.\n\n1. abrir\n2. mezclar\n3. amasar\n4. hornear")
+        self.good("notes.remove", note="pasos", part="4,2")
+        self.assertEqual(self.parts("pasos"), ["Antes.", "1. mezclar", "2. hornear"])
+        # A list that did not count (1. 1. 1.) is left as its owner wrote it
+        self.good("notes.create", title="Vago", text="1. a\n1. b\n1. c")
+        self.good("notes.remove", note="vago", part="2")
+        self.assertEqual(self.parts("vago"), ["1. a", "1. c"])
+
+    def test_rewrite_replaces_the_text_and_keeps_the_title(self):
+        self.good("notes.create", title="Compra", text=SHOPPING)
+        r = self.good("notes.rewrite", note="compra", text="Nada que comprar.")
+        self.assertIs(r.verified, True)
+        self.assertEqual(self.text("compra"), "# Compra\n\nNada que comprar.\n")
+
+    def test_rename_moves_the_file_and_the_old_name_still_finds_it(self):
+        self.good("notes.create", title="Compra", text="- pan")
+        self.good("notes.add", note="compra", text="leche")
+        r = self.good("notes.rename", note="compra", title="Súper del sábado")
+        self.assertEqual(r.data["id"], "super-del-sabado")
+        self.assertIs(r.verified, True)
+        self.assertFalse(os.path.exists(os.path.join(self.env["NOTES_DIR"], "compra.md")))
+        self.assertTrue(self.text("super-del-sabado").startswith("# Súper del sábado\n"))
+        self.assertEqual(self.good("notes.get", note="compra").data["id"], "super-del-sabado")
+        self.good("notes.create", title="Otra")
+        self.assertEqual(self.call("notes.rename", note="otra", title="súper del sábado").code, "TITLE_EXISTS")
+
+    # --- Deleting ---------------------------------------------------------------
+
+    def test_delete_needs_confirmation_then_runs_verified(self):
+        self.good("notes.create", title="Borrar esto")
+        r = self.call("notes.delete", note="borrar esto")
+        self.assertEqual((r.ok, r.code), (False, "CONFIRM_REQUIRED"))
+        self.assertIn("Borrar esto", r.data["will"])
+        token = r.confirm
+        self.assertTrue(os.path.exists(os.path.join(self.env["NOTES_DIR"], "borrar-esto.md")))
+        # A token is no good for other arguments
+        self.assertEqual(self.call("notes.delete", token, note="otra").code, "CONFIRM_INVALID")
+        token = self.call("notes.delete", note="borrar esto").confirm
+        r = self.good("notes.delete", token, note="borrar esto")
+        self.assertIs(r.verified, True)
+        self.assertEqual(self.call("notes.get", note="borrar-esto").code, "NOT_FOUND")
+        self.assertIn("notes restore", self.call("notes.get", note="borrar-esto").hint)
+        # ...and it is used up
+        self.good("notes.restore", note="borrar esto")
+        self.assertEqual(self.call("notes.delete", token, note="borrar esto").code, "CONFIRM_INVALID")
+
+    def test_preview_of_missing_note_fails_without_token(self):
+        r = self.call("notes.delete", note="no-existe")
+        self.assertEqual(r.code, "NOT_FOUND")
+        self.assertIsNone(r.confirm)
+
+    def test_restore(self):
+        self.good("notes.create", title="A", text="x")
+        self.good("notes.delete", self.call("notes.delete", note="a").confirm, note="a")
+        self.assertEqual(self.call("notes.restore", note="b").code, "NOT_IN_TRASH")
+        self.assertIs(self.good("notes.restore", note="a").verified, True)
+        self.assertEqual(self.text("a"), "# A\n\nx\n")
+
+
+class UndoTest(Sandbox):
+    def test_changes_are_taken_back_one_by_one_newest_first(self):
+        self.good("notes.create", title="Compra", text="- pan")
+        self.good("notes.add", note="compra", text="leche")
+        self.good("notes.add", note="compra", text="huevos")
+        self.good("notes.remove", note="compra", part="1")
+        self.assertEqual(self.parts("compra"), ["- leche", "- huevos"])
+        r = host.undo("notes")
+        self.assertTrue(r.ok and r.verified, host.as_dict(r))
+        self.assertEqual(r.data["undid"]["action"], "notes.remove")
+        self.assertEqual(self.parts("compra"), ["- pan", "- leche", "- huevos"])
+        self.assertEqual(host.undo().data["undid"]["action"], "notes.add")
+        self.assertEqual(self.parts("compra"), ["- pan", "- leche"])
+        host.undo("notes")
+        self.assertEqual(self.text("compra"), "# Compra\n\n- pan\n")
+        # A new change after undoing is the next thing undone
+        self.good("notes.rewrite", note="compra", text="Otra cosa.")
+        self.assertEqual(host.undo("notes").data["undid"]["action"], "notes.rewrite")
+        self.assertEqual(self.text("compra"), "# Compra\n\n- pan\n")
+
+    def test_undoing_a_new_note_is_a_delete_and_asks_first(self):
+        self.good("notes.create", title="Compra")
+        r = host.undo("notes")
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        self.assertTrue(os.path.exists(os.path.join(self.env["NOTES_DIR"], "compra.md")))
+        r = host.undo("notes", r.confirm)
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertFalse(os.path.exists(os.path.join(self.env["NOTES_DIR"], "compra.md")))
+        r = host.undo("notes")
+        self.assertEqual(r.code, "NOTHING_TO_UNDO")
+
+    def test_undo_of_a_delete_and_of_a_rename(self):
+        self.good("notes.create", title="Compra", text="- pan")
+        self.good("notes.rename", note="compra", title="Súper")
+        self.assertTrue(host.undo("notes").ok)
+        self.assertEqual(self.text("compra"), "# Compra\n\n- pan\n")
+        self.good("notes.delete", self.call("notes.delete", note="compra").confirm, note="compra")
+        r = host.undo("notes")
+        self.assertEqual(r.data["undid"]["action"], "notes.delete")
+        self.assertEqual(self.text("compra"), "# Compra\n\n- pan\n")
+
+    def test_nothing_to_undo_and_reads_are_not_undone(self):
+        self.assertEqual(host.undo("notes").code, "NOTHING_TO_UNDO")
+        self.assertEqual(host.undo("nothing").code, "UNKNOWN_APP")
+        self.write("a", "# A\n\nx\n")
+        self.good("notes.get", note="a")
+        self.assertEqual(host.undo().code, "NOTHING_TO_UNDO")
+
+    def test_a_change_made_by_hand_is_not_lost_by_an_undo(self):
+        self.good("notes.create", title="A", text="uno")
+        self.good("notes.add", note="a", text="dos")
+        self.write("a", "# A\n\nescrito a mano\n")
+        self.assertTrue(host.undo("notes").ok)
+        self.assertEqual(self.text("a"), "# A\n\nuno\n")
+        kept = os.path.join(self.env["NOTES_DIR"], ".versions", "a")
+        versions = []
+        for f in os.listdir(kept):
+            with open(os.path.join(kept, f), encoding="utf-8") as fh:
+                versions.append(fh.read())
+        self.assertIn("# A\n\nescrito a mano\n", versions)
+
+    def test_only_so_many_versions_are_kept(self):
+        self.good("notes.create", title="A", text="x")
+        old, notes_app.MAX_VERSIONS = notes_app.MAX_VERSIONS, 3
+        try:
+            os.environ["NOTES_DIR"] = self.env["NOTES_DIR"]
+            for _ in range(5):
+                notes_app.keep_version("a")
+        finally:
+            notes_app.MAX_VERSIONS = old
+        self.assertEqual(len(os.listdir(os.path.join(self.env["NOTES_DIR"], ".versions", "a"))), 3)
+
+
+class ViewTest(Sandbox):
+    def test_without_a_screen_the_agent_is_told(self):
+        self.good("notes.create", title="Compra", text=SHOPPING)
+        r = self.call("notes.show", note="compra")
+        self.assertEqual(r.code, "NO_VIEW")
+        self.assertIn("in words", r.hint)
+
+    def test_the_view_is_a_document_with_the_same_numbers_as_get(self):
+        self.good("notes.create", title="Compra", text=SHOPPING)
+        r = host.call("notes.show", {"note": "la compra"}, views=False)
+        self.assertEqual(r.view["kind"], "document")
+        self.assertEqual(r.view["title"], "Compra")
+        self.assertEqual({p["ref"]: p["text"] for p in r.view["parts"]},
+                         self.good("notes.get", note="compra").data["parts"])
+        self.assertEqual(r.data, {"id": "compra", "title": "Compra", "parts": 5})
+        r = host.call("notes.browse", {}, views=False)
+        self.assertEqual(r.view["kind"], "list")
+        self.assertEqual(r.view["items"][0]["choose"], {"call": "show", "args": {"note": "compra"}})
+
+    def test_showing_opens_a_window_and_the_agent_gets_the_short_answer(self):
+        os.environ["FALKEN_VIEW_CMD"] = json.dumps([sys.executable, "-c", FAKE_VIEW, "{app}"])
+        self.good("notes.create", title="Compra", text=SHOPPING)
+        self.assertFalse(host.view_alive("notes"))
+        r = self.good("notes.show", note="compra")
+        self.assertIsNone(r.view)  # the document is for the window, not for the agent
+        self.assertEqual(r.data["parts"], 5)
+        self.assertTrue(host.view_alive("notes"))
+        self.assertEqual(host.read_view_request("notes"), {"call": "show", "args": {"note": "compra"}})
+        # Asking for something else re-uses the open window
+        self.good("notes.browse")
+        self.assertEqual(host.read_view_request("notes"), {"call": "browse", "args": {}})
+        r = host.hide("notes")
+        self.assertEqual(r.data, {"closed": True})
+        deadline = time.time() + 3
+        while host.view_alive("notes") and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(host.view_alive("notes"))
+        self.assertEqual(host.hide("notes").data, {"closed": False})
+
+    def test_a_window_that_does_not_come_up_is_reported(self):
+        os.environ["FALKEN_VIEW_CMD"] = json.dumps(["true"])
+        old, host.VIEW_WAIT = host.VIEW_WAIT, 0.3
+        try:
+            self.good("notes.create", title="Compra")
+            self.assertEqual(self.call("notes.show", note="compra").code, "NO_VIEW")
+        finally:
+            host.VIEW_WAIT = old
+
+
+class PartsTest(unittest.TestCase):
+    """The cutting of a note's text into parts, and putting it back."""
+
+    def test_split_and_join_give_the_text_back(self):
+        for text in (SHOPPING, "# T\ntexto\nmas\n\n1. uno\n2. dos\n   sigue\n\n```\ncode\n\nmore\n```\nfin",
+                     "- a\n\n- b\n\n\n- c", "solo", "> cita\n> más\n\n| a | b |\n|---|---|\n| 1 | 2 |",
+                     "- uno\n  - dentro\n  - otro\n- dos", "Título\n======\n\ntexto"):
+            parts, gaps = notes_app.split_parts(text)
+            self.assertEqual(notes_app.join_parts(parts, gaps), text)
+            self.assertEqual(len(gaps), len(parts) - 1)
+
+    def test_what_a_part_is(self):
+        split = lambda text: notes_app.split_parts(text)[0]  # noqa: E731
+        self.assertEqual(split("# T\ntexto\nmas"), ["# T", "texto\nmas"])
+        self.assertEqual(split("- uno\n  sigue\n- dos"), ["- uno\n  sigue", "- dos"])
+        self.assertEqual(split("- uno\n  - dentro\n- dos"), ["- uno", "  - dentro", "- dos"])
+        self.assertEqual(split("```\na\n\nb\n```\nfin"), ["```\na\n\nb\n```", "fin"])
+        self.assertEqual(split("Nací en\n1987. Buen año"), ["Nací en\n1987. Buen año"])
+        self.assertEqual(split("Lista:\n1. uno\n2. dos"), ["Lista:", "1. uno", "2. dos"])
+        self.assertEqual(split("**negrita** al empezar\n-5 grados\n1.5 litros"),
+                         ["**negrita** al empezar\n-5 grados\n1.5 litros"])
+        self.assertEqual(split(""), [])
+        self.assertEqual(split("\n\n  \n"), [])
+
+    def test_part_numbers(self):
+        self.assertEqual(notes_app.part_numbers("3", 5), [3])
+        self.assertEqual(notes_app.part_numbers("2-4", 5), [2, 3, 4])
+        self.assertEqual(notes_app.part_numbers("4, 2,2", 5), [2, 4])
+        for bad in ("0", "6", "4-2", "a", "", "1-", "-1"):
+            self.assertIsNone(notes_app.part_numbers(bad, 5), bad)
 
 
 class MatchTest(unittest.TestCase):
