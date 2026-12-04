@@ -1,5 +1,5 @@
 {
   "name": "notes",
-  "description": "the user's notes and lists (what they ask to note down), kept as Markdown files in ~/Notes",
+  "description": "the user's notes and lists. For what they ask to note, write or jot down or to put on a list, and for anything they wrote down before",
   "command": ["python3", "{dir}/notes/notes_app.py"]
 }

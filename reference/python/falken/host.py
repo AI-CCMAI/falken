@@ -43,7 +43,7 @@ from .result import Result, fail
 
 CONFIRM_RISKS = {"delete", "send", "spend"}
 TOKEN_TTL = 300  # seconds
-VIEW_WAIT = 4    # seconds a view's window has to come up
+VIEW_WAIT = 10   # seconds a view's window has to come up (it is waited for only as long as it takes)
 LIB_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 

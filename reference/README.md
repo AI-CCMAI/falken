@@ -1,68 +1,87 @@
-# Implementación de referencia (Python)
+# Reference implementation (Python)
 
-Código para escribir aplicaciones Falken y para el anfitrión que las usa en nombre del agente. Solo biblioteca estándar de Python, para que quepa en la imagen de Buildroot de OSYR. Licencia MIT ([LICENSE-CODE](../LICENSE-CODE)).
+Code to write Falken applications, and the host that uses them on the agent's behalf. Python's standard library only, so that it fits in OSYR's Buildroot image. MIT licence ([LICENSE-CODE](../LICENSE-CODE)).
 
 ```
 reference/python/falken/
-  app.py      ayudante para escribir una aplicación (servidor MCP por stdio)
-  host.py     anfitrión: permisos por riesgo, confirmación, verificación, auditoría
-  mcp.py      JSON-RPC por stdio, escrito a mano (sin el SDK de MCP)
-  result.py   respuesta corta: el contrato de `osyr --json` + say + undo
+  app.py      helper to write an application (an MCP server over stdio)
+  host.py     the host: permission by risk, confirmation, checks, log, undo, views
+  view.py     the window of a view: a terminal that draws what a capability answers
+  mcp.py      JSON-RPC over stdio, written by hand (no MCP SDK)
+  result.py   the short answer: the contract of `osyr --json` plus say, undo and view
 apps/
-  notes.json            manifiesto: nombre y orden para arrancar la aplicación
-  notes/notes_app.py    Notas: ficheros Markdown en ~/Notes
-bin/falken-host         lanzador desde el repositorio
-tests/                  pruebas de extremo a extremo por MCP real
+  notes.json            manifest: name, description and the command that starts the application
+  notes/notes_app.py    Notes: Markdown files in ~/Notes
+bin/falken-host         launcher from the repository
+tests/                  end-to-end tests over real MCP
 ```
 
 ```sh
 bin/falken-host caps notes
-bin/falken-host call notes.create --args '{"title": "Compra", "body": "- pan"}' --request "apunta comprar pan"
-bin/falken-host call notes.delete --args '{"id": "compra"}'                 # → CONFIRM_REQUIRED + token
-bin/falken-host call notes.delete --args '{"id": "compra"}' --confirm TOKEN # tras el sí del usuario
+bin/falken-host call notes.create --args '{"title": "Shopping", "text": "- bread"}' --request "note down: buy bread"
+bin/falken-host call notes.add --args '{"note": "shopping", "text": "eggs"}'
+bin/falken-host call notes.show --args '{"note": "shopping"}' --print-view   # the view, as text
+bin/falken-host undo notes                                                   # takes the last change back
+bin/falken-host call notes.delete --args '{"note": "shopping"}'              # → CONFIRM_REQUIRED + token
+bin/falken-host call notes.delete --args '{"note": "shopping"}' --confirm TOKEN   # after the user's yes
 bin/falken-host log
 python3 -m unittest discover -s tests
 ```
 
-## Decisiones (propuestas para la v0.1)
+## Decisions (proposed for v0.1)
 
-**Una aplicación es un servidor MCP normal.** Cada capacidad es una herramienta MCP con sus anotaciones estándar (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), derivadas del riesgo. Lo que añade Falken va en `_meta` con el prefijo `falken/`:
+**An application is an ordinary MCP server.** Each capability is an MCP tool with its standard annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), derived from its risk. What Falken adds goes in `_meta` with the prefix `falken/`:
 
-| Clave | Qué es |
+| Key | What it is |
 | --- | --- |
-| `falken/risk` | `read`, `create`, `modify`, `delete`, `send` o `spend` |
-| `falken/postcondition` | cómo comprobar que la acción funcionó (ver abajo) |
-| `falken/preview` | la capacidad sabe describir lo que haría sin hacerlo |
-| `falken/network` | necesita red o saca datos del equipo |
-| `falken/secrets` | parámetros que nunca se escriben en el registro |
+| `falken/risk` | `read`, `create`, `modify`, `delete`, `send` or `spend` |
+| `falken/postcondition` | how to check that the action worked (below) |
+| `falken/preview` | the capability can say what it would do without doing it |
+| `falken/network` | it needs the network or takes data off the machine |
+| `falken/secrets` | parameters that are never written in the log |
+| `falken/view` | its answer is something to show the user, not only data (below) |
+| `falken/listed` | `false`: plumbing the agent is not offered (what undo and the checks call) |
 
-**La seguridad la pone el anfitrión, no la aplicación ni el modelo.** El anfitrión pide confirmación para `delete`, `send`, `spend` y para cualquier capacidad sin riesgo declarado. Antes de pedirla, llama a la capacidad con `_meta["falken/dry_run"]` para obtener una vista previa ("Move the note 'Compra' to the trash"). El token es de un solo uso, caduca a los 5 minutos y solo vale para esa capacidad con esos mismos argumentos. Es la misma convención que ya usa `osyr update` (`CONFIRM_REQUIRED` + `confirm`).
+**Safety is the host's, not the application's nor the model's.** The host asks for confirmation for `delete`, `send`, `spend` and any capability with no declared risk. Before asking, it calls the capability with `_meta["falken/dry_run"]` to get a preview ("Move the note 'Shopping' to the trash"). The token is good once, for five minutes, and only for that capability with those same arguments. It is the convention `osyr update` already uses (`CONFIRM_REQUIRED` + `confirm`).
 
-**Postcondiciones que comprueba un programa** (pregunta abierta del manifiesto). Una postcondición es una llamada a una capacidad de lectura y el resultado que se espera de ella:
+**Postconditions a program checks** (an open question of the manifesto). A postcondition is a call to a read capability and what is expected of it:
 
 ```json
-{"call": "get", "args": {"id": "$args.id"}, "expect": {"code": "NOT_FOUND"}}
-{"call": "get", "args": {"id": "$args.id"},
- "expect": {"ok": true, "data": {"body": {"$contains": "$args.text"}}}}
+{"call": "state", "args": {"id": "$result.data.id"},
+ "expect": {"ok": true, "data": {"exists": true, "rev": "$result.data.rev"}}}
 ```
 
-`$args.x` y `$result.data.x` se sustituyen por sus valores; `expect` se compara por coincidencia parcial. El anfitrión solo acepta comprobaciones con capacidades `read`. Si la aplicación dice que todo fue bien pero la comprobación falla, la respuesta pasa a `NOT_VERIFIED`. Las mismas postcondiciones sirven después para el validador y las pruebas de conformidad.
+`$args.x` and `$result.data.x` are replaced by their values; `expect` is compared by partial match. The host only accepts checks with `read` capabilities. If the application says all went well but the check fails, the answer becomes `NOT_VERIFIED`. The same postconditions later serve the validator and the conformance tests.
 
-**Deshacer.** Una capacidad puede devolver `undo: {call, args}`, que el anfitrión guarda en el registro. En Notas, borrar mueve la nota a `.trash` y se deshace con `restore`.
+**The log.** `~/.local/share/falken/audit.jsonl`, one JSON line per event, each with an id; `falken-host log` shows it in plain words. It keeps what the user asked, the capability, the risk, the arguments (no secrets), whether it was confirmed, the result, the check and how to undo.
 
-**Registro de auditoría.** Va en `~/.local/share/falken/audit.jsonl`, una línea JSON por evento, y `falken-host log` lo muestra en lenguaje claro. Guarda la petición del usuario, la capacidad, el riesgo, los argumentos (sin secretos), si se confirmó, el resultado, la verificación y cómo deshacer.
+## Decisions of 4 Dec 2026 (proposed: built for OSYR's Notes, not yet confirmed)
 
-## Lo aprendido con Notas
+They follow from the rules Carlos set for Falken applications in OSYR that day: the agent as a secretary (the user dictates, no screen by default, a view when they ask to see the work), the user looks and chooses but does not edit, everything can be undone, and the work is kept in standard formats.
 
-- Las anotaciones de MCP no bastan para separar `modify` de `delete`: las dos son `destructiveHint`. Por eso hace falta `falken/risk`.
-- `modify` no pide confirmación, pero `update` sobrescribe el texto entero y no tiene `undo`. Hay dos opciones: guardar versiones para poder deshacer, o pedir confirmación cuando una acción `modify` no ofrece `undo`. **Pendiente de decidir.**
-- El identificador es el nombre del fichero. Así las notas creadas a mano también aparecen, pero el identificador cambia si el usuario renombra el fichero.
-- `say` y `hint` en inglés, como en la CLI `osyr`. Queda por decidir cómo se localiza lo que se dice por voz (principio 9).
+**Undo is the host's.** A capability that changes something answers with `undo: {call, args}`: the call that takes it back. The host keeps it in the log and offers one order, the same for every application: `undo(app)` runs the last change not yet undone (again: the one before), and writes in the log which entry it undid. An application does not need an "undo" capability, only to be able to go back: Notes keeps the version before every change and answers with a call to its unlisted `revert`. The answer to a question left open here before (ask for confirmation when a `modify` has no undo, or keep versions): keep versions.
 
-## Pendiente
+**Views.** A capability marked `falken/view` (only a `read` one) answers with a `view`: a document (a title and numbered parts) or a list to choose from. The view is data, not code: the host draws it. Here that is a terminal window (`python3 -m falken.view APP`), one per application, opened by the host when such a capability is called; it calls the capability again several times a second, so what the agent changes appears as it is done, with the changed parts marked for a moment. In a view the user looks and chooses (the arrows, Enter on a list to open what it points at, `n` for the numbers, Esc); nothing is edited there. `hide(app)` closes it. With no screen the host answers `NO_VIEW` and the agent tells the content in words. What is on show is one small file in the session's runtime folder; the window holds a lock while it lives.
 
-- Que el agente no pueda modificar el registro: lo tiene que garantizar el sistema operativo (otro usuario, o `chattr +a`). Hoy el registro lo escribe el usuario.
-- Exportar el registro a OCSF y OpenTelemetry.
-- Pedir permiso la primera vez que se usa una capacidad con `falken/network`.
-- Vistas bajo demanda (MCP Apps) y la equivalencia vista ↔ capacidad.
-- Conexión con OSYR: copiar la biblioteca y las aplicaciones en la imagen y exponer el anfitrión en la CLI (`osyr app call …`, o un espacio nuevo, porque `osyr app` ya lanza aplicaciones gráficas).
+**References the user can say.** What is shown has numbers the user can speak ("delete the third one"): a note's text is cut in parts (a paragraph, a heading, each list item, a block of code), and the same numbers are the arguments of the capabilities that change it. The numbers are shown by default; `n` hides them.
+
+**A capability's free text is apart.** The parameter that carries text written by the user or the agent (a note's content) is marked in its JSON Schema with `contentMediaType`. A host that turns capabilities into command lines (OSYR's `osyr notes add <note> --text ...`) knows from it which argument must never go among the command's words.
+
+**What a model reads is written for a small one.** The manifest's `description`, each capability's `description` and the parameters' `title` (the placeholder a command line shows: `<n>`, `<words>`) are all a host has to tell a model what the application can do. The user's words are never matched against fixed phrases: the model chooses the capability.
+
+## What Notes taught
+
+- MCP's annotations do not tell `modify` from `delete`: both are `destructiveHint`. Hence `falken/risk`.
+- A note is named by what the user said: its id, its title or a few words of the title, capitals and accents aside. Several matches come back as `AMBIGUOUS` with the candidates; none, as `NOT_FOUND` with the titles there are.
+- The id is the file's name and follows the title; an old id keeps working after a rename, so a view that is showing the note, or an agent that learnt the id earlier, still find it. Notes written by hand in `~/Notes` appear like the rest.
+- A short line added next to a list item joins the list (the secretary writes "eggs", the note gets "- eggs"); numbered lists are renumbered.
+- A search answers with the parts where it found the words, under their numbers, and still answers when one word too many was given.
+- `say` and `hint` are in English, as in the `osyr` CLI. How what is said aloud is localised is still open (principle 9).
+
+## Pending
+
+- The agent must not be able to change the log: the operating system has to guarantee it (another user, or `chattr +a`). Today the user writes it.
+- Export the log to OCSF and OpenTelemetry.
+- Ask the first time a capability with `falken/network` is used.
+- Views beyond a document and a list (a table, a form to confirm or choose among options), and MCP Apps for hosts that have a browser.
+- Choosing in a view by voice ("the second one"): today the agent does it through the capability.

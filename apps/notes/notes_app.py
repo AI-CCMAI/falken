@@ -27,7 +27,9 @@ from falken.result import fail, ok
 
 app = App("notes", "0.2.0", title="Notes",
           instructions="<note> is a note's id, its title or a few words of the title. A part is a "
-                       "paragraph, a heading or one list item; the window shows the same part numbers.")
+                       "paragraph, a heading or one list item: get gives each one's number, and the window "
+                       "shows the same numbers. Before changing or taking out something, get the note to "
+                       "know its part. Write what the user dictates in their own words and language.")
 
 MAX_LIST = 20       # notes in one answer
 MAX_GET = 3000      # characters of a note's text in one answer
@@ -411,7 +413,8 @@ N = {"type": "integer", "title": "n"}  # the number of a part
 
 @app.capability(
     risk="read", idempotent=True, name="list",
-    description="the user's notes, newest first (--query: search their titles and text for these words)",
+    description="their notes, newest first; --query searches all the notes for words (to find something "
+                "they wrote down, when they do not say in which note)",
     params={"query": {"type": "string", "title": "words"}, "offset": {"type": "integer", "title": "n"}})
 def list_notes(query=None, offset=0):
     limit = MAX_LIST
@@ -452,7 +455,7 @@ def list_notes(query=None, offset=0):
 
 @app.capability(
     risk="read", idempotent=True,
-    description="read a note: its text in numbered parts",
+    description="read a note yourself: to tell the user what it says, or to see its parts",
     params={"note": NOTE, "start": {**N, "description": "first part to give, in a long note"}},
     required=["note"])
 def get(note, start=1):
@@ -495,7 +498,7 @@ def state(id):
 
 @app.capability(
     risk="read", idempotent=True, view=True,
-    description="open a window with the note, for the user to look at",
+    description="put a note on the screen: when the user asks to see it, look at it or open it",
     params={"note": NOTE}, required=["note"])
 def show(note):
     n, err = find(note)
@@ -510,7 +513,7 @@ def show(note):
 
 @app.capability(
     risk="read", idempotent=True, view=True,
-    description="open a window with the list of notes")
+    description="put the list of their notes on the screen")
 def browse():
     notes = [read_note(i) for i in all_ids()]
     return ok({"notes": len(notes)}, say="The list of notes is on the screen.",
@@ -524,7 +527,7 @@ def browse():
 # --- Writing ---------------------------------------------------------------------------
 
 @app.capability(
-    risk="create", description="a new note; the text is its content",
+    risk="create", description="a new note: a short title, and what it says as text",
     params={"title": {"type": "string"}, "text": TEXT}, required=["title"],
     postcondition={"call": "state", "args": {"id": "$result.data.id"},
                    "expect": {"ok": True, "data": {"exists": True, "title": "$result.data.title",
@@ -548,7 +551,8 @@ def create(title, text=""):
 
 @app.capability(
     risk="modify",
-    description="add the text at the end of a note (--after n: after part n; 0 = at the start)",
+    description="add text to a note, e.g. one more item to a list (at the end; --after n: after part n, "
+                "0 = at the start)",
     params={"note": NOTE, "text": TEXT, "after": N}, required=["note", "text"],
     postcondition=WRITTEN)
 def add(note, text, after=None):
@@ -576,11 +580,11 @@ def add(note, text, after=None):
     if counted:
         renumber(parts, list_run(parts, at), first)
     return saved(n, body=join_parts(parts, gaps), part=at + 1, total=len(parts),
-                 say=f"Added to '{n['title']}'.")
+                 say=f"Added to '{n['title']}': {short(text)}")
 
 
 @app.capability(
-    risk="modify", description="replace part n with the text",
+    risk="modify", description="replace part n with text",
     params={"note": NOTE, "part": N, "text": TEXT}, required=["note", "part", "text"],
     postcondition=WRITTEN)
 def change(note, part, text):
@@ -627,7 +631,7 @@ def remove(note, part):
 
 
 @app.capability(
-    risk="modify", description="replace the whole content with the text",
+    risk="modify", description="replace everything the note says with text",
     params={"note": NOTE, "text": TEXT}, required=["note", "text"], postcondition=WRITTEN)
 def rewrite(note, text):
     n, err = find(note)
@@ -675,7 +679,7 @@ def preview_delete(note):
 
 
 @app.capability(
-    risk="delete", description="move it to the trash",
+    risk="delete", description="move the whole note to the trash",
     params={"note": NOTE}, required=["note"], preview=preview_delete,
     postcondition={"call": "state", "args": {"id": "$result.data.id"},
                    "expect": {"ok": True, "data": {"exists": False, "trash": True}}})
@@ -692,7 +696,7 @@ def delete(note):
 
 
 @app.capability(
-    risk="create", description="bring it back from the trash",
+    risk="create", description="bring a note back from the trash",
     params={"note": NOTE}, required=["note"],
     postcondition={"call": "state", "args": {"id": "$result.data.id"},
                    "expect": {"ok": True, "data": {"exists": True}}})
