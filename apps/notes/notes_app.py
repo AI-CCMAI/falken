@@ -26,10 +26,10 @@ from falken.app import App
 from falken.result import fail, ok
 
 app = App("notes", "0.2.0", title="Notes",
-          instructions="<note> is a note's id, its title or a few words of the title. A note's text is in "
-                       "numbered parts (each paragraph, heading and list item): the numbers the user sees.")
+          instructions="<note> is a note's id, its title or a few words of the title. A part is a "
+                       "paragraph, a heading or one list item; the window shows the same part numbers.")
 
-MAX_LIST = 50
+MAX_LIST = 20       # notes in one answer
 MAX_GET = 3000      # characters of a note's text in one answer
 MAX_VERSIONS = 30   # versions kept of each note
 # Words that say nothing about which note is meant ("the note about the car")
@@ -403,17 +403,17 @@ WRITTEN = {"call": "state", "args": {"id": "$result.data.id"},
            "expect": {"ok": True, "data": {"exists": True, "rev": "$result.data.rev"}}}
 NOTE = {"type": "string", "description": "the note: its id, its title or a few words of the title"}
 TEXT = {"type": "string", "contentMediaType": "text/markdown"}
+N = {"type": "integer", "title": "n"}  # the number of a part
 
 
 # --- Reading ---------------------------------------------------------------------------
 
 @app.capability(
     risk="read", idempotent=True, name="list",
-    description="the user's notes, newest first; with query, only those that have those words",
-    params={"query": {"type": "string"}, "limit": {"type": "integer"},
-            "offset": {"type": "integer"}})
-def list_notes(query=None, limit=20, offset=0):
-    limit = max(1, min(limit, MAX_LIST))
+    description="the user's notes, newest first (--query: only those with these words)",
+    params={"query": {"type": "string", "title": "words"}, "offset": {"type": "integer", "title": "n"}})
+def list_notes(query=None, offset=0):
+    limit = MAX_LIST
     words = re.findall(r"\w+", fold(query or ""))
     found = []
     for note_id in all_ids():
@@ -428,14 +428,14 @@ def list_notes(query=None, limit=20, offset=0):
         data["next_offset"] = offset + limit
         hint = f"More notes: notes list --offset {offset + limit}"
     what = f" with '{query}'" if query else ""
-    say = f"{len(found)} notes{what}." if found else f"No notes{what}."
+    say = f"{len(found)} note{'' if len(found) == 1 else 's'}{what}." if found else f"No notes{what}."
     return ok(data, say=say, hint=hint)
 
 
 @app.capability(
     risk="read", idempotent=True,
-    description="read a note: its parts, numbered",
-    params={"note": NOTE, "start": {"type": "integer", "description": "first part to give, in a long note"}},
+    description="read a note: its text in numbered parts",
+    params={"note": NOTE, "start": {**N, "description": "first part to give, in a long note"}},
     required=["note"])
 def get(note, start=1):
     n, err = find(note)
@@ -477,7 +477,7 @@ def state(id):
 
 @app.capability(
     risk="read", idempotent=True, view=True,
-    description="put a note in a window for the user to look at (they see the part numbers)",
+    description="open a window with the note, for the user to look at",
     params={"note": NOTE}, required=["note"])
 def show(note):
     n, err = find(note)
@@ -492,7 +492,7 @@ def show(note):
 
 @app.capability(
     risk="read", idempotent=True, view=True,
-    description="put the list of all the notes in a window; the user can open one from it")
+    description="open a window with the list of notes")
 def browse():
     notes = [read_note(i) for i in all_ids()]
     return ok({"notes": len(notes)}, say="The list of notes is on the screen.",
@@ -506,7 +506,7 @@ def browse():
 # --- Writing ---------------------------------------------------------------------------
 
 @app.capability(
-    risk="create", description="a new note with that title; its content is the text",
+    risk="create", description="a new note; the text is its content",
     params={"title": {"type": "string"}, "text": TEXT}, required=["title"],
     postcondition={"call": "state", "args": {"id": "$result.data.id"},
                    "expect": {"ok": True, "data": {"exists": True, "title": "$result.data.title",
@@ -530,9 +530,8 @@ def create(title, text=""):
 
 @app.capability(
     risk="modify",
-    description="add the text to a note: at the end, or after part n with --after (0 = at the start); "
-                "a short line added after a list item joins the list",
-    params={"note": NOTE, "text": TEXT, "after": {"type": "integer"}}, required=["note", "text"],
+    description="add the text at the end of a note (--after n: after part n; 0 = at the start)",
+    params={"note": NOTE, "text": TEXT, "after": N}, required=["note", "text"],
     postcondition=WRITTEN)
 def add(note, text, after=None):
     n, err = find(note)
@@ -563,8 +562,8 @@ def add(note, text, after=None):
 
 
 @app.capability(
-    risk="modify", description="replace part n of a note with the text",
-    params={"note": NOTE, "part": {"type": "integer"}, "text": TEXT}, required=["note", "part", "text"],
+    risk="modify", description="replace part n with the text",
+    params={"note": NOTE, "part": N, "text": TEXT}, required=["note", "part", "text"],
     postcondition=WRITTEN)
 def change(note, part, text):
     n, err = find(note)
@@ -583,8 +582,9 @@ def change(note, part, text):
 
 
 @app.capability(
-    risk="modify", description="take part n out of a note (several at once: 3-5 or 2,4)",
-    params={"note": NOTE, "part": {"type": "string", "description": "a number, a range 3-5 or a list 2,4"}},
+    risk="modify", description="take part n out (several: 3-5 or 2,4)",
+    params={"note": NOTE, "part": {"type": "string", "title": "n", "pattern": "[0-9][0-9, -]*",
+                                   "description": "a number, a range 3-5 or a list 2,4"}},
     required=["note", "part"], postcondition=WRITTEN)
 def remove(note, part):
     n, err = find(note)
@@ -609,7 +609,7 @@ def remove(note, part):
 
 
 @app.capability(
-    risk="modify", description="replace the whole text of a note with the text (the title stays)",
+    risk="modify", description="replace the whole content with the text",
     params={"note": NOTE, "text": TEXT}, required=["note", "text"], postcondition=WRITTEN)
 def rewrite(note, text):
     n, err = find(note)
@@ -620,8 +620,8 @@ def rewrite(note, text):
 
 
 @app.capability(
-    risk="modify", description="change a note's title",
-    params={"note": NOTE, "title": {"type": "string"}}, required=["note", "title"],
+    risk="modify", description="change its title",
+    params={"note": NOTE, "title": {"type": "string", "title": "new title"}}, required=["note", "title"],
     postcondition={"call": "state", "args": {"id": "$result.data.id"},
                    "expect": {"ok": True, "data": {"exists": True, "title": "$result.data.title"}}})
 def rename(note, title):
@@ -657,7 +657,7 @@ def preview_delete(note):
 
 
 @app.capability(
-    risk="delete", description="move a note to the trash (restore brings it back)",
+    risk="delete", description="move it to the trash",
     params={"note": NOTE}, required=["note"], preview=preview_delete,
     postcondition={"call": "state", "args": {"id": "$result.data.id"},
                    "expect": {"ok": True, "data": {"exists": False, "trash": True}}})
@@ -674,7 +674,7 @@ def delete(note):
 
 
 @app.capability(
-    risk="create", description="bring a note back from the trash",
+    risk="create", description="bring it back from the trash",
     params={"note": NOTE}, required=["note"],
     postcondition={"call": "state", "args": {"id": "$result.data.id"},
                    "expect": {"ok": True, "data": {"exists": True}}})

@@ -175,6 +175,15 @@ class NotesTest(Sandbox):
         second = self.good("notes.get", note="long", start=nxt).data
         self.assertEqual(list(second["parts"])[0], str(nxt))
 
+    def test_many_notes_are_listed_in_pages(self):
+        for i in range(notes_app.MAX_LIST + 3):
+            self.write(f"n{i:02d}", f"# Note {i}\n")
+        first = self.good("notes.list")
+        self.assertEqual((len(first.data["notes"]), first.data["total"]), (notes_app.MAX_LIST, notes_app.MAX_LIST + 3))
+        self.assertIn(f"--offset {notes_app.MAX_LIST}", first.hint)
+        self.assertEqual(len(self.good("notes.list", offset=first.data["next_offset"]).data["notes"]), 3)
+        self.assertEqual(self.good("notes.list", query="note 07").say, "1 note with 'note 07'.")
+
     def test_list_and_search_without_capitals_or_accents(self):
         self.good("notes.create", title="Compra")
         self.good("notes.create", title="Ideas", text="un estándar para apps")
