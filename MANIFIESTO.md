@@ -1,6 +1,6 @@
 # Falken — Manifiesto de las aplicaciones nativas de agente
 
-*Borrador · octubre de 2026 · Carlos Carrillo · [English version](MANIFESTO.md)*
+*Borrador · octubre de 2026, revisado en diciembre de 2026 · Carlos Carrillo · [English version](MANIFESTO.md)*
 
 Borrador. En un sistema operativo con un agente de IA, las aplicaciones dejan de ser pantallas llenas de botones y pasan a ser capacidades que el agente usa en nombre del usuario. Este manifiesto fija los principios de esas aplicaciones, para OSYR y newos y para cualquier sistema que quiera adoptarlos.
 
@@ -10,9 +10,9 @@ El estándar se llama **Falken**, por el profesor Falken, creador de la IA de *W
 
 Durante cuarenta años, usar un ordenador ha significado traducir lo que queremos a una secuencia de clics: abrir la aplicación, encontrar el menú, rellenar el formulario. La interfaz gráfica fue la mejor forma de hacer accesible la máquina a quien no sabía programarla. Con un agente de IA en el sistema operativo, esa traducción la hace la máquina: el usuario dice qué quiere y el agente lo consigue.
 
-Eso cambia lo que es una aplicación. Ya no es, ante todo, una pantalla; es **un conjunto de capacidades bien definidas sobre unos datos**, que el agente combina para cumplir lo que el usuario pide. La pantalla sigue existiendo, pero cambia de papel: deja de ser la puerta de entrada y pasa a ser una superficie para confirmar, elegir y afinar.
+Eso cambia lo que es una aplicación. Ya no es, ante todo, una pantalla; es **un conjunto de capacidades bien definidas sobre unos datos**, que el agente combina para cumplir lo que el usuario pide. La pantalla sigue existiendo, pero cambia de papel: deja de ser la puerta de entrada y pasa a ser una superficie para ver el trabajo, confirmar y elegir.
 
-Los botones no desaparecen del todo. La manipulación directa sigue siendo mejor para ajustes espaciales (recortar una foto, colocar un elemento), para comparar muchas opciones de un vistazo, para acciones rápidas que se repiten y para entornos donde no se puede hablar. El paradigma no es "sin interfaz", es **intención primero, interfaz bajo demanda**.
+El agente trabaja como un secretario a la antigua usanza: el usuario dicta y el agente hace el trabajo. Por defecto no hace falta pantalla; cuando el usuario pide ver el trabajo, el sistema muestra una vista. En esa vista el usuario mira, confirma y elige entre opciones, con el teclado, el ratón o la voz, pero no edita: los cambios se le piden al agente («corrige el título, pon eso en negrita, borra esa frase, de la página 10 a la 20 en apaisado, un índice al inicio»). Dejar fuera la edición manual quita una capa entera de cada aplicación. Y nadie queda atrapado: el trabajo se guarda en formatos estándar, así que siempre se puede continuar con un programa habitual. El paradigma no es "sin interfaz", es **intención primero, interfaz bajo demanda**.
 
 Las grandes plataformas ya se mueven en esta dirección, pero cada una con su mecanismo propio y cerrado. Este manifiesto propone las bases comunes y abiertas para que una aplicación escrita una vez funcione bien con cualquier agente, en cualquier sistema, también con modelos pequeños que corren sin red en hardware modesto.
 
@@ -31,13 +31,13 @@ Menos capas no es una preferencia estética: es lo que permite que un sistema co
 Una aplicación nativa de agente cumple estos once principios. Cada uno resuelve un problema concreto que aparece cuando un agente, y no una persona, es quien usa la aplicación.
 
 1. **Capacidades antes que pantallas.** La aplicación declara qué sabe hacer: acciones con nombre, una descripción corta y parámetros tipados. Todo lo que se puede hacer con su interfaz se puede hacer también con sus capacidades.
-2. **Los datos son del usuario y están a la vista.** La aplicación guarda sus documentos en formatos abiertos y documentados. El agente trabaja sobre los datos, no simulando clics sobre una interfaz.
+2. **Los datos son del usuario y están a la vista.** La aplicación guarda sus documentos en formatos abiertos y documentados y, siempre que exista, en un formato estándar que los programas habituales ya abren (texto o Markdown para notas, OpenDocument para documentos y hojas de cálculo, PNG o JPEG para imágenes, iCalendar, vCard), de modo que el usuario pueda continuar el trabajo fuera de la aplicación. El agente trabaja sobre los datos, no simulando clics sobre una interfaz.
 3. **Cada acción declara su riesgo.** Leer, crear, modificar, borrar, gastar dinero, enviar a terceros: cada capacidad dice a qué categoría pertenece, y el sistema operativo, no el modelo, aplica los permisos y pide confirmación cuando toca.
 4. **Lo irreversible se confirma con el usuario.** Una acción destructiva no se ejecuta a la primera: devuelve qué va a hacer y espera un sí explícito del usuario. El agente no puede confirmar por su cuenta.
 5. **Cada acción se puede verificar.** Junto a cada capacidad, la aplicación ofrece cómo comprobar que funcionó (su postcondición). Así el agente no afirma lo que no ha ocurrido, y los resultados se pueden medir y mejorar.
 6. **Todo queda registrado y se puede auditar.** Cada acción deja un registro: qué pidió el usuario, qué capacidad usó el agente y con qué parámetros, qué se confirmó y quién lo hizo, y qué dio la verificación. El registro pertenece al usuario, se guarda en su equipo, se lee en lenguaje claro y el agente no puede modificarlo ni borrarlo. Los secretos (contraseñas, claves) nunca se escriben en él. Cuando la acción lo permite, el registro sirve también para deshacerla. Y se puede exportar en formatos abiertos ([OCSF](https://venturebeat.com/ai/ocsf-explained-the-shared-data-language-security-teams-have-been-missing) para auditoría y seguridad, OpenTelemetry para observabilidad), de modo que cualquier organización lo lleve a sus propias herramientas.
 7. **Respuestas cortas y estables.** Resultados compactos y estructurados, errores con código estable y una pista del siguiente paso. Lo que funciona para un modelo de 4.000 millones de parámetros funciona para cualquier modelo mayor.
-8. **Interfaz bajo demanda.** La aplicación puede ofrecer vistas para confirmar, elegir o ajustar, que el sistema muestra solo cuando hacen falta. La vista y la capacidad hacen lo mismo: no hay funciones escondidas solo en los botones.
+8. **Interfaz bajo demanda.** La aplicación puede ofrecer vistas para ver el trabajo, confirmar o elegir, que el sistema muestra solo cuando hacen falta o cuando el usuario lo pide. Una vista no edita: todo cambio pasa por una capacidad, pedida al agente. Las vistas llevan referencias visibles (párrafo, página, línea) para que el usuario pueda señalar con palabras. La vista y la capacidad hacen lo mismo: no hay funciones escondidas solo en los botones.
 9. **Cualquier modalidad.** El mismo resultado debe poder decirse por voz, leerse en texto o mostrarse en pantalla. La aplicación indica qué es lo esencial de cada respuesta.
 10. **Local primero.** Las capacidades funcionan sin conexión siempre que la tarea lo permita. Lo que necesite red, o enviar datos fuera del equipo, lo declara.
 11. **Usa los servicios del sistema, no traigas los tuyos.** La aplicación delega en el sistema operativo los permisos, la confirmación, el registro, la voz y la presentación de vistas, en lugar de incluir sus propias versiones. Así cada aplicación es más pequeña, y todas se comportan igual ante el usuario.
@@ -54,7 +54,7 @@ flowchart TB
     user --> agent
     agent -- MCP --> os
     subgraph app["Aplicación nativa de agente (servidor MCP)"]
-        views["<b>Vistas a demanda</b><br/>Confirmar, elegir o ajustar,<br/>solo cuando hace falta"]
+        views["<b>Vistas a demanda</b><br/>Ver, confirmar o elegir,<br/>solo cuando hace falta"]
         caps["<b>Capacidades</b><br/>Acciones con nombre y parámetros<br/>Respuestas cortas"]
         risk["<b>Riesgo declarado</b><br/>Leer, crear, borrar,<br/>gastar, enviar… en cada acción"]
         checks["<b>Postcondiciones</b><br/>Cómo comprobar que funcionó;<br/>base de las pruebas"]
@@ -64,7 +64,7 @@ flowchart TB
     views -. "vista solo si hace falta" .-> user
 ```
 
-El agente nunca toca la aplicación directamente: pasa por el sistema operativo, que aplica los permisos según el riesgo declarado de cada acción. La vista solo aparece ante el usuario cuando hay algo que confirmar, elegir o ajustar.
+El agente nunca toca la aplicación directamente: pasa por el sistema operativo, que aplica los permisos según el riesgo declarado de cada acción. La vista solo aparece ante el usuario cuando hay algo que ver, confirmar o elegir.
 
 ## Relación con MCP y otros estándares
 
@@ -106,4 +106,5 @@ El estándar avanza como un hilo paralelo y ligero, sin retrasar los hitos de OS
 - [ ] Idioma de la especificación: inglés para la adopción, con versión en español.
 - [ ] Lista cerrada de categorías de riesgo y quién decide la categoría de cada acción.
 - [ ] Cómo se describe una postcondición para que la compruebe un programa y no solo un modelo.
-- [ ] Qué formato abierto usa cada tipo de dato (documentos, notas, calendario, contactos).
+- [ ] Qué formato estándar usa cada tipo de dato, y qué hacer donde no exista uno común.
+- [ ] Cómo se deshace cada acción («deshaz eso»), ya que el usuario no edita a mano.

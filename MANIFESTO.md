@@ -1,6 +1,6 @@
 # Falken — Manifesto for agent-native applications
 
-*Draft · October 2026 · Carlos Carrillo · [Versión en español](MANIFIESTO.md)*
+*Draft · October 2026, revised December 2026 · Carlos Carrillo · [Versión en español](MANIFIESTO.md)*
 
 Draft. In an operating system with an AI agent, applications stop being screens full of buttons and become capabilities the agent uses on the user’s behalf. This manifesto sets out the principles of those applications, for OSYR and newos and for any system that wants to adopt them.
 
@@ -10,9 +10,9 @@ The standard is called **Falken**, after Professor Falken, creator of the AI in 
 
 For forty years, using a computer has meant translating what we want into a sequence of clicks: open the application, find the menu, fill in the form. The graphical interface was the best way to make the machine accessible to people who could not program it. With an AI agent in the operating system, the machine does that translation: the user says what they want and the agent gets it done.
 
-That changes what an application is. It is no longer, first of all, a screen; it is **a set of well-defined capabilities over some data**, which the agent combines to deliver what the user asks for. The screen still exists, but its role changes: it stops being the way in and becomes a surface to confirm, choose and fine-tune.
+That changes what an application is. It is no longer, first of all, a screen; it is **a set of well-defined capabilities over some data**, which the agent combines to deliver what the user asks for. The screen still exists, but its role changes: it stops being the way in and becomes a surface to look at the work, confirm and choose.
 
-Buttons do not disappear completely. Direct manipulation is still better for spatial adjustments (cropping a photo, placing an element), for comparing many options at a glance, for quick repeated actions and for places where you cannot speak. The paradigm is not “no interface”; it is **intent first, interface on demand**.
+The agent works like a secretary of the old school: the user dictates and the agent does the work. By default no screen is needed; when the user asks to see the work, the system shows a view of it. In that view the user looks, confirms and chooses among options, with the keyboard, the mouse or the voice, but does not edit: changes are asked of the agent (“correct the title, put that in bold, delete that sentence, pages 10 to 20 in landscape, a table of contents at the start”). Leaving manual editing out removes a whole layer from every application. And nobody is locked in: the work is kept in standard formats, so it can always be continued with an ordinary program. The paradigm is not “no interface”; it is **intent first, interface on demand**.
 
 The major platforms are already moving in this direction, but each with its own closed mechanism. This manifesto proposes common, open foundations so that an application written once works well with any agent, on any system, including small models running offline on modest hardware.
 
@@ -31,13 +31,13 @@ Fewer layers is not an aesthetic preference: it is what lets a complete system, 
 An agent-native application follows these eleven principles. Each one solves a concrete problem that appears when an agent, not a person, is the one using the application.
 
 1. **Capabilities before screens.** The application declares what it can do: named actions, a short description and typed parameters. Everything that can be done through its interface can also be done through its capabilities.
-2. **The data belongs to the user and is in plain sight.** The application stores its documents in open, documented formats. The agent works on the data, not by simulating clicks on an interface.
+2. **The data belongs to the user and is in plain sight.** The application stores its documents in open, documented formats and, wherever one exists, in a standard format that ordinary programs already open (plain text or Markdown for notes, OpenDocument for documents and spreadsheets, PNG or JPEG for images, iCalendar, vCard), so the user can continue the work outside the application. The agent works on the data, not by simulating clicks on an interface.
 3. **Every action declares its risk.** Read, create, modify, delete, spend money, send to third parties: each capability states its category, and the operating system, not the model, enforces permissions and asks for confirmation when needed.
 4. **Irreversible actions are confirmed with the user.** A destructive action does not run on the first call: it returns what it is about to do and waits for an explicit yes from the user. The agent cannot confirm on its own.
 5. **Every action can be verified.** Alongside each capability, the application provides a way to check that it worked (its postcondition). The agent does not claim what has not happened, and results can be measured and improved.
 6. **Everything is logged and can be audited.** Every action leaves a record: what the user asked for, which capability the agent used and with which parameters, what was confirmed and by whom, and what the verification returned. The log belongs to the user, is kept on their device, reads in plain language, and the agent cannot modify or delete it. Secrets (passwords, keys) are never written to it. When the action allows it, the log also makes it possible to undo it. And it can be exported in open formats ([OCSF](https://venturebeat.com/ai/ocsf-explained-the-shared-data-language-security-teams-have-been-missing) for auditing and security, OpenTelemetry for observability), so any organisation can bring it into its own tools.
 7. **Short, stable responses.** Compact, structured results, errors with stable codes and a hint for the next step. What works for a 4-billion-parameter model works for any larger model.
-8. **Interface on demand.** The application may offer views to confirm, choose or adjust, which the system shows only when they are needed. The view and the capability do the same thing: no functions hidden behind buttons alone.
+8. **Interface on demand.** The application may offer views to look at the work, confirm or choose, which the system shows only when they are needed or when the user asks. A view does not edit: every change goes through a capability, asked of the agent. Views carry visible references (paragraph, page, line) so the user can point with words. The view and the capability do the same thing: no functions hidden behind buttons alone.
 9. **Any modality.** The same result must be able to be spoken, read as text or shown on screen. The application indicates what is essential in each response.
 10. **Local first.** Capabilities work offline whenever the task allows. Anything that needs the network, or sends data off the device, declares it.
 11. **Use the system's services; do not bring your own.** The application relies on the operating system for permissions, confirmation, logging, voice and the presentation of views, instead of shipping its own versions. Each application is smaller, and they all behave the same way for the user.
@@ -54,7 +54,7 @@ flowchart TB
     user --> agent
     agent -- MCP --> os
     subgraph app["Agent-native application (MCP server)"]
-        views["<b>Views on demand</b><br/>Confirm, choose or adjust,<br/>only when needed"]
+        views["<b>Views on demand</b><br/>Look, confirm or choose,<br/>only when needed"]
         caps["<b>Capabilities</b><br/>Named actions with typed parameters<br/>Short responses"]
         risk["<b>Declared risk</b><br/>Read, create, delete,<br/>spend, send… on every action"]
         checks["<b>Postconditions</b><br/>How to check it worked;<br/>basis for the tests"]
@@ -64,7 +64,7 @@ flowchart TB
     views -. "view only when needed" .-> user
 ```
 
-The agent never touches the application directly: it goes through the operating system, which enforces permissions according to the declared risk of each action. The view only reaches the user when there is something to confirm, choose or adjust.
+The agent never touches the application directly: it goes through the operating system, which enforces permissions according to the declared risk of each action. The view only reaches the user when there is something to look at, confirm or choose.
 
 ## Relationship to MCP and other standards
 
@@ -106,4 +106,5 @@ The standard moves forward as a light, parallel thread, without delaying the OSY
 - [ ] Language of the specification: English for adoption, with a Spanish version.
 - [ ] Closed list of risk categories, and who decides the category of each action.
 - [ ] How to describe a postcondition so that a program can check it, not just a model.
-- [ ] Which open format each type of data uses (documents, notes, calendar, contacts).
+- [ ] Which standard format each type of data uses, and what to do where no common one exists.
+- [ ] How every action is undone (“undo that”), since the user does not edit by hand.
