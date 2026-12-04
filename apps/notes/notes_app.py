@@ -418,6 +418,8 @@ def text(description):
 
 # (In a hint a capability is written as the host knows it, notes.show: each host spells it the way
 # it offers it to whoever reads, a tool's name or a command.)
+NOT_HERE = ("No note has any of those words, so fewer of the same words will find nothing either. If the user "
+            "spoke of a file or a document, it is not a note.")
 WHAT_NEXT = ("If the user asked to see it or to have it shown: notes.show with its id. To tell them what it "
              "says: notes.get.")
 
@@ -466,6 +468,8 @@ def list_notes(query=None, offset=0):
         hint = f"More notes: {more} and offset {offset + limit}"
     if found:  # the two things that can be done with one of them, where the choice is made
         hint = ((hint + ". ") if hint else "") + WHAT_NEXT
+    elif words:  # (a model searches again with fewer of the same words, time after time)
+        hint = NOT_HERE
     count = f"{len(found)} note{'' if len(found) == 1 else 's'}"
     if some:
         say = f"No note has all of '{query}'; {count} {'has' if len(found) == 1 else 'have'} part of it."

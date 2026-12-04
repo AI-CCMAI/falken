@@ -221,6 +221,14 @@ class NotesTest(Sandbox):
         self.assertIn("notes.delete", r.hint)
         self.assertEqual(self.text("viaje"), "# Viaje\n")
 
+    def test_a_search_that_finds_nothing_says_not_to_try_fewer_words(self):
+        self.write("compra", "# Compra\n\n- pan\n")
+        r = self.good("notes.find", words="seguro del coche")
+        self.assertEqual(r.data["total"], 0)
+        self.assertIn("fewer of the same words will find nothing", r.hint)
+        self.assertNotIn("fewer", self.good("notes.find", words="pan integral").hint)   # one of the words is there
+        self.assertIsNone(self.good("notes.list").hint if not self.good("notes.list").data["total"] else None)
+
     def test_hints_name_capabilities_as_the_host_knows_them(self):
         """notes.show, never a command of one host ('notes show <id>')."""
         import re
