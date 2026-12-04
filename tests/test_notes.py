@@ -182,7 +182,7 @@ class NotesTest(Sandbox):
         self.assertEqual((len(first.data["notes"]), first.data["total"]), (notes_app.MAX_LIST, notes_app.MAX_LIST + 3))
         self.assertIn(f"--offset {notes_app.MAX_LIST}", first.hint)
         self.assertEqual(len(self.good("notes.list", offset=first.data["next_offset"]).data["notes"]), 3)
-        self.assertEqual(self.good("notes.list", query="note 07").say, "1 note with 'note 07'.")
+        self.assertEqual(self.good("notes.list", query="note 11").say, "1 note with 'note 11'.")
 
     def test_list_and_search_without_capitals_or_accents(self):
         self.good("notes.create", title="Compra")
