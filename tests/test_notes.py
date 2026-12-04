@@ -175,6 +175,25 @@ class NotesTest(Sandbox):
         second = self.good("notes.get", note="long", start=nxt).data
         self.assertEqual(list(second["parts"])[0], str(nxt))
 
+    def test_a_search_says_where_it_found_the_words(self):
+        self.write("coche", "# Coche\n\nITV antes del 30 de marzo.\n\nMatrícula 4821 KLM.\n")
+        self.write("compra", "# Lista de la compra\n\n- pan\n- leche\n")
+        r = self.good("notes.list", query="matricula")
+        self.assertEqual([(n["id"], n["found"]) for n in r.data["notes"]], [("coche", {"2": "Matrícula 4821 KLM."})])
+        # the words that say nothing ("de", "mi") do not count; a title is searched too
+        r = self.good("notes.list", query="la matrícula de mi coche")
+        self.assertEqual([n["id"] for n in r.data["notes"]], ["coche"])
+        self.assertEqual(r.say, "1 note with 'la matrícula de mi coche'.")
+        self.assertNotIn("found", self.good("notes.list").data["notes"][0])
+
+    def test_a_search_with_a_word_too_many_still_finds(self):
+        self.write("coche", "# Coche\n\nMatrícula 4821 KLM.\n")
+        self.write("compra", "# Lista de la compra\n\n- pan\n")
+        r = self.good("notes.list", query="number plate matrícula coche")
+        self.assertEqual([n["id"] for n in r.data["notes"]], ["coche"])
+        self.assertEqual(r.say, "No note has all of 'number plate matrícula coche'; 1 note has part of it.")
+        self.assertEqual(self.good("notes.list", query="nothing like this").say, "No notes with 'nothing like this'.")
+
     def test_many_notes_are_listed_in_pages(self):
         for i in range(notes_app.MAX_LIST + 3):
             self.write(f"n{i:02d}", f"# Note {i}\n")

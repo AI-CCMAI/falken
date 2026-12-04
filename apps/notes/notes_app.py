@@ -31,6 +31,7 @@ app = App("notes", "0.2.0", title="Notes",
 
 MAX_LIST = 20       # notes in one answer
 MAX_GET = 3000      # characters of a note's text in one answer
+MAX_FOUND = 3       # parts shown of each note that a search finds
 MAX_VERSIONS = 30   # versions kept of each note
 # Words that say nothing about which note is meant ("the note about the car")
 STOP = {"the", "a", "an", "my", "of", "for", "about", "note", "notes", "on", "in", "to",
@@ -410,25 +411,42 @@ N = {"type": "integer", "title": "n"}  # the number of a part
 
 @app.capability(
     risk="read", idempotent=True, name="list",
-    description="the user's notes, newest first (--query: only those with these words)",
+    description="the user's notes, newest first (--query: search their titles and text for these words)",
     params={"query": {"type": "string", "title": "words"}, "offset": {"type": "integer", "title": "n"}})
 def list_notes(query=None, offset=0):
     limit = MAX_LIST
-    words = re.findall(r"\w+", fold(query or ""))
+    said = re.findall(r"\w+", fold(query or ""))
+    words = [w for w in said if w not in STOP and len(w) > 1] or said
+    notes = [read_note(note_id) for note_id in all_ids()]
+    some = False  # no note has every word: the ones that have some of them, the fullest first
+    if words:
+        hits = [(sum(w in fold(n["title"] + "\n" + n["body"]) for w in words), n) for n in notes]
+        notes = [n for count, n in hits if count == len(words)]
+        if not notes:
+            notes = [n for count, n in sorted(hits, key=lambda h: -h[0]) if count]
+            some = bool(notes)
     found = []
-    for note_id in all_ids():
-        n = read_note(note_id)
-        if words and not all(w in fold(n["title"] + "\n" + n["body"]) for w in words):
-            continue
-        found.append({"id": n["id"], "title": n["title"], "modified": n["modified"]})
+    for n in notes:
+        entry = {"id": n["id"], "title": n["title"], "modified": n["modified"]}
+        if words:  # where it says so: the parts with the words, under their numbers
+            parts, _ = split_parts(n["body"])
+            where = [(i, p) for i, p in enumerate(parts, 1) if any(w in fold(p) for w in words)]
+            if where:
+                entry["found"] = {str(i): short(p, 160) for i, p in where[:MAX_FOUND]}
+        found.append(entry)
     page = found[max(offset, 0):max(offset, 0) + limit]
     data = {"notes": page, "total": len(found)}
     hint = None
     if offset + limit < len(found):
         data["next_offset"] = offset + limit
         hint = f"More notes: notes list --offset {offset + limit}"
-    what = f" with '{query}'" if query else ""
-    say = f"{len(found)} note{'' if len(found) == 1 else 's'}{what}." if found else f"No notes{what}."
+    count = f"{len(found)} note{'' if len(found) == 1 else 's'}"
+    if some:
+        say = f"No note has all of '{query}'; {count} {'has' if len(found) == 1 else 'have'} part of it."
+    elif found:
+        say = f"{count} with '{query}'." if query else f"{count}."
+    else:
+        say = f"No notes with '{query}'." if query else "No notes."
     return ok(data, say=say, hint=hint)
 
 
