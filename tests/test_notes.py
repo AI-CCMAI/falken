@@ -97,7 +97,7 @@ class ProfileTest(Sandbox):
         self.assertEqual(tools["show"]["_meta"]["falken/risk"], "read")
         # The plumbing of checks and of undo is not offered to the agent
         self.assertEqual({n for n, t in tools.items() if t["_meta"].get("falken/listed") is False},
-                         {"state", "revert"})
+                         {"state", "revert", "browse"})
         listed = [c["name"] for c in host.list_caps("notes").data["notes"]]
         self.assertNotIn("revert", listed)
         self.assertIn("add", listed)
@@ -483,6 +483,20 @@ class ViewTest(Sandbox):
         r = host.call("notes.browse", {}, views=False)
         self.assertEqual(r.view["kind"], "list")
         self.assertEqual(r.view["items"][0]["choose"], {"call": "show", "args": {"note": "compra"}})
+        # With no note, show puts all of them on the screen and says how to go on to one
+        for args in ({}, {"note": " "}):
+            r = host.call("notes.show", args, views=False)
+            self.assertEqual(r.view["kind"], "list")
+            self.assertEqual(r.data, {"notes": 1})
+            self.assertIn("notes show <id", r.hint)
+
+    def test_a_list_says_what_can_be_done_with_a_note(self):
+        self.assertIsNone(self.good("notes.list").hint)
+        self.good("notes.create", title="Compra", text=SHOPPING)
+        for args in ({}, {"query": "leche"}):
+            hint = self.good("notes.list", **args).hint
+            self.assertIn("notes get <id>", hint)
+            self.assertIn("notes show <id>", hint)
 
     def test_showing_opens_a_window_and_the_agent_gets_the_short_answer(self):
         os.environ["FALKEN_VIEW_CMD"] = json.dumps([sys.executable, "-c", FAKE_VIEW, "{app}"])

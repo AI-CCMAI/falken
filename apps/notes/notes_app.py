@@ -26,10 +26,11 @@ from falken.app import App
 from falken.result import fail, ok
 
 app = App("notes", "0.2.0", title="Notes",
-          instructions="<note> is a note's id, its title or a few words of the title. A part is a "
-                       "paragraph, a heading or one list item: get gives each one's number, and the window "
-                       "shows the same numbers. Before changing or taking out something, get the note to "
-                       "know its part. Write what the user dictates in their own words and language.")
+          instructions="<note> is a note's id, its title or a few words of the title (for 'Summer "
+                       "holidays': holidays). A part is a paragraph, a heading or one list item: get gives "
+                       "each one's number, and the window shows the same numbers. Before changing or taking "
+                       "out something, get the note to know its part. Write what the user dictates in their "
+                       "own words and language.")
 
 MAX_LIST = 20       # notes in one answer
 MAX_GET = 3000      # characters of a note's text in one answer
@@ -413,7 +414,7 @@ N = {"type": "integer", "title": "n"}  # the number of a part
 
 @app.capability(
     risk="read", idempotent=True, name="list",
-    description="their notes, newest first; --query searches all the notes for words (to find something "
+    description="their notes, newest first; with <words>, the notes that say them (to find something "
                 "they wrote down, when they do not say in which note)",
     params={"query": {"type": "string", "title": "words"}, "offset": {"type": "integer", "title": "n"}})
 def list_notes(query=None, offset=0):
@@ -443,6 +444,9 @@ def list_notes(query=None, offset=0):
     if offset + limit < len(found):
         data["next_offset"] = offset + limit
         hint = f"More notes: notes list --offset {offset + limit}"
+    if found:  # the two things that can be done with one of them, where the choice is made
+        hint = ((hint + ". ") if hint else "") + ("notes get <id>: read one yourself. "
+                                                  "notes show <id>: put it on the user's screen.")
     count = f"{len(found)} note{'' if len(found) == 1 else 's'}"
     if some:
         say = f"No note has all of '{query}'; {count} {'has' if len(found) == 1 else 'have'} part of it."
@@ -455,8 +459,8 @@ def list_notes(query=None, offset=0):
 
 @app.capability(
     risk="read", idempotent=True,
-    description="read a note yourself, to answer in words what it says or to see its parts (when the user "
-                "asks to see the note or to be shown it, use show)",
+    description="read a note yourself (the user sees nothing): to tell them what it says, or to know the "
+                "numbers of its parts",
     params={"note": NOTE, "start": {**N, "description": "first part to give, in a long note"}},
     required=["note"])
 def get(note, start=1):
@@ -499,10 +503,12 @@ def state(id):
 
 @app.capability(
     risk="read", idempotent=True, view=True,
-    description="put a note on the screen for the user: whenever they say show me, let me see, open it "
-                "or display it",
-    params={"note": NOTE}, required=["note"])
-def show(note):
+    description="put a note on the user's screen: when they ask to see it or look at it, or that you show "
+                "it or open it (with no <note>: all their notes, to choose one)",
+    params={"note": NOTE})
+def show(note=None):
+    if not (note or "").strip():
+        return browse()
     n, err = find(note)
     if err:
         return err
@@ -514,11 +520,12 @@ def show(note):
 
 
 @app.capability(
-    risk="read", idempotent=True, view=True,
-    description="put the list of their notes on the screen")
+    risk="read", idempotent=True, view=True, listed=False,
+    description="all the notes on the screen, to choose one (what show does with no note)")
 def browse():
     notes = [read_note(i) for i in all_ids()]
-    return ok({"notes": len(notes)}, say="The list of notes is on the screen.",
+    return ok({"notes": len(notes)}, say="The user's notes are on the screen, to choose one.",
+              hint="For one note: notes show <id, or a few words of its title>." if notes else None,
               view={"kind": "list", "title": "Notes",
                     "status": f"{len(notes)} note{'' if len(notes) == 1 else 's'}",
                     "items": [{"ref": str(i), "text": n["title"], "detail": n["modified"],
@@ -542,7 +549,7 @@ def create(title, text=""):
         n = read_note(note_id)
         if fold(n["title"]) == fold(title):
             return fail("TITLE_EXISTS", f"There is already a note called '{n['title']}'. To put more in it: "
-                                        f"notes add {n['id']}. For a separate note, give another title.",
+                                        f"notes add {n['id']} <text>. For a separate note, give another title.",
                         {"id": n["id"], "title": n["title"]})
     note_id = unique_id(title)
     content = compose(title, text)
