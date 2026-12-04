@@ -201,6 +201,9 @@ def find(note, trash=False):
     data = {"note": said, "notes": [n["title"] for n in notes[:12]]}
     if any(folded in (fold(i), fold(read_note(i, True)["title"])) for i in all_ids(True)):
         return None, fail("NOT_FOUND", "That note is in the trash: notes.restore brings it back.", data)
+    if re.search(r"[/\\]|\.[A-Za-z0-9]{1,5}$", said.strip()):  # (a small model asks Notes for 'list.txt', 'Documents/list')
+        return None, fail("NOT_FOUND", f"'{said.strip()}' is the name of a file, and a file is not a note: it is "
+                                       "not here.", data)
     return None, fail("NOT_FOUND", "No note matches. The user's notes are in data.notes; if none is the "
                                    "one, say so (notes.create starts a new one).", data)
 

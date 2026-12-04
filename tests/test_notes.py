@@ -221,6 +221,17 @@ class NotesTest(Sandbox):
         self.assertIn("notes.delete", r.hint)
         self.assertEqual(self.text("viaje"), "# Viaje\n")
 
+    def test_a_file_name_is_not_a_note(self):
+        self.write("compra", "# Compra\n\n- pan\n")
+        for said in ("apuntes-lunes.txt", "Documents/maleta.txt", "Documentos/maleta", "reunion.docx "):
+            r = self.call("notes.get", note=said)
+            self.assertEqual(r.code, "NOT_FOUND")
+            self.assertIn("is the name of a file", r.hint)
+        self.assertNotIn("name of a file", self.call("notes.get", note="la reunión del lunes").hint)
+        self.assertNotIn("name of a file", self.call("notes.get", note="v. 2").hint)
+        self.assertNotIn("name of a file", self.call("notes.get", note="reunion.md").hint)   # (a note's own file)
+        self.assertEqual(self.good("notes.get", note="compra").data["id"], "compra")
+
     def test_a_search_that_finds_nothing_says_not_to_try_fewer_words(self):
         self.write("compra", "# Compra\n\n- pan\n")
         r = self.good("notes.find", words="seguro del coche")
