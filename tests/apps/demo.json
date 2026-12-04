@@ -1,0 +1,1 @@
+{"name": "demo", "description": "fixture", "command": ["python3", "{dir}/demo/demo_app.py"]}
