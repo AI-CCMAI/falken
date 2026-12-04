@@ -194,6 +194,14 @@ class NotesTest(Sandbox):
         self.assertEqual(r.say, "No note has all of 'number plate matrícula coche'; 1 note has part of it.")
         self.assertEqual(self.good("notes.list", query="nothing like this").say, "No notes with 'nothing like this'.")
 
+    def test_changing_a_part_for_the_same_text_says_nothing_was_changed(self):
+        self.write("compra", "# Compra\n\n- pan\n- leche\n")
+        for text in ("- leche", "leche"):
+            r = self.call("notes.change", note="compra", part=2, text=text)
+            self.assertEqual(r.code, "NO_CHANGE")
+            self.assertIn("notes remove compra 2", r.hint)
+        self.assertEqual(self.text("compra"), "# Compra\n\n- pan\n- leche\n")
+
     def test_rewriting_with_nothing_is_refused(self):
         self.write("viaje", "# Viaje\n\n- bicis\n- museo\n")
         r = self.call("notes.rewrite", note="viaje", text="  \n")

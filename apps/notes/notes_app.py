@@ -607,6 +607,9 @@ def change(note, part, text):
     if not text.strip():
         return fail("BAD_ARGS", f"The text is empty. To take the part out: notes remove {n['id']} {part}")
     new, new_gaps = split_parts(keep_marker(text, parts[part - 1]))
+    if new == [parts[part - 1]]:  # the same text: most times a part that was to be taken out
+        return fail("NO_CHANGE", f"Part {part} already says that: nothing was changed. To take the part out: "
+                                 f"notes remove {n['id']} {part}")
     parts, gaps = splice(parts, gaps, part - 1, part, new, new_gaps)
     return saved(n, body=join_parts(parts, gaps), part=part, total=len(parts),
                  say=f"Part {part} of '{n['title']}' changed.")
