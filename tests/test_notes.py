@@ -275,6 +275,37 @@ class NotesTest(Sandbox):
             source = f.read()
         self.assertEqual(re.findall(r"notes (?:show|get|add|remove|delete|find|list|create|change|restore|rewrite) ", source), [])
 
+    def test_a_title_is_given_to_the_agent_clean_and_short(self):
+        raw = "Viaje\u202e a Roma\u200b " + "muy " * 40 + "largo"
+        self.write("viaje", f"# {raw}\n\nx\n")
+        shown = notes_app.shown(raw)
+        self.assertLessEqual(len(shown), 80)
+        self.assertTrue(shown.endswith("…") and shown.startswith("Viaje a Roma muy"))
+        self.assertNotIn("\u202e", shown)
+        self.assertEqual(notes_app.shown("a\tb\x00c\x1b[0m"), "a bc[0m")
+        shown_view = host.call("notes.show", {"note": "viaje"}, views=False)
+        self.assertEqual(shown_view.view["title"], shown)
+        for r in (self.good("notes.get", note="viaje"), shown_view):
+            self.assertEqual(r.data["title"], shown)
+            self.assertIn(shown, r.say)
+            self.assertNotIn("\u202e", json.dumps(host.as_dict(r), ensure_ascii=False))
+        r = self.good("notes.list")
+        self.assertEqual(r.data["notes"][0]["title"], shown)
+        r = self.call("notes.change", note="viaje", part=9, text="y")
+        self.assertIn(shown, r.hint)
+        self.good("notes.add", note="viaje", text="y")
+        self.assertTrue(self.text("viaje").startswith(f"# {raw}\n"))  # the file is not changed
+        r = self.call("notes.delete", note="viaje")
+        self.assertEqual(r.data["will"], f"Move the note '{shown}' to the trash")
+
+    def test_a_long_title_made_by_the_agent_is_answered_short_and_verified(self):
+        r = self.good("notes.create", title="T" * 120)
+        self.assertEqual(len(r.data["title"]), 80)
+        self.assertIs(r.verified, True)
+        r = self.good("notes.rename", note=r.data["id"], title="U\u200b" * 100)
+        self.assertEqual(len(r.data["title"]), 80)
+        self.assertIs(r.verified, True)
+
     def test_the_trash_never_loses_a_note_to_another_with_the_same_id(self):
         trash = os.path.join(self.env["NOTES_DIR"], ".trash")
         for text in ("one", "two", "three"):

@@ -35,6 +35,7 @@ app = App("notes", "0.2.0", title="Notes",
 MAX_LIST = 20       # notes in one answer
 MAX_GET = 3000      # characters of a note's text in one answer
 MAX_FOUND = 3       # parts shown of each note that a search finds
+TITLE_SHOWN = 80    # characters of a title the agent is given
 MAX_VERSIONS = 30   # versions kept of each note (the ones of the last week are never cut for this)
 RECENT = 7 * 86400  # seconds: a version this young is never deleted to keep to MAX_VERSIONS
 CEILING = 200       # files kept of each note, whatever their age
@@ -175,8 +176,18 @@ def read_note(note_id, trash=False):
     title = first[2:].strip() if has_title else note_id
     body = (rest if has_title else text).strip("\n")
     modified = time.strftime("%Y-%m-%d %H:%M", time.localtime(mtime))
-    return {"id": note_id, "title": title or note_id, "body": body, "has_title": has_title,
+    return {"id": note_id, "title": title or note_id, "name": shown(title or note_id), "body": body,
+            "has_title": has_title,
             "modified": modified, "rev": rev_of(text)}
+
+
+def shown(title):
+    """A title as the agent gets it: no control or invisible characters, at most 80 long.
+    (The file keeps what it has; this is only what is handed to the agent.)"""
+    clean = "".join(" " if c == "\t" else c for c in str(title)
+                    if c == "\t" or unicodedata.category(c) not in ("Cc", "Cf"))
+    clean = " ".join(clean.split())
+    return clean if len(clean) <= TITLE_SHOWN else clean[:TITLE_SHOWN - 1].rstrip() + "…"
 
 
 def compose(title, body, has_title=True):
@@ -293,10 +304,10 @@ def find(note, trash=False):
         return same[0], None
     if same:
         return None, fail("AMBIGUOUS", "Several notes match. Ask the user which one, then use its id.",
-                          {"notes": [{"id": n["id"], "title": n["title"]} for n in same[:8]]})
+                          {"notes": [{"id": n["id"], "title": n["name"]} for n in same[:8]]})
     if trash:
         return None, fail("NOT_IN_TRASH", "No note in the trash matches.", {"note": said})
-    data = {"note": said, "notes": [n["title"] for n in notes[:12]]}
+    data = {"note": said, "notes": [n["name"] for n in notes[:12]]}
     if any(folded in (fold(i), fold(read_note(i, True)["title"])) for i in all_ids(True)):
         return None, fail("NOT_FOUND", "That note is in the trash: notes.restore brings it back.", data)
     if re.search(r"[/\\]|\.[A-Za-z0-9]{1,5}$", said.strip()):  # (a small model asks Notes for 'list.txt', 'Documents/list')
@@ -553,7 +564,7 @@ def list_notes(query=None, offset=0):
             some = bool(notes)
     found = []
     for n in notes:
-        entry = {"id": n["id"], "title": n["title"], "modified": n["modified"]}
+        entry = {"id": n["id"], "title": n["name"], "modified": n["modified"]}
         if words:  # where it says so: the parts with the words, under their numbers
             parts, _ = split_parts(n["body"])
             where = [(i, p) for i, p in enumerate(parts, 1) if any(w in fold(p) for w in words)]
@@ -593,7 +604,7 @@ def get(note, start=1):
     if err:
         return err
     data, hint = read_parts(n, start)
-    return ok(data, say=f"{n['title']}: {short(n['body'], 200)}" if n["body"] else f"{n['title']} is empty.",
+    return ok(data, say=f"{n['name']}: {short(n['body'], 200)}" if n["body"] else f"{n['name']} is empty.",
               hint=hint)
 
 
@@ -609,7 +620,7 @@ def read_parts(n, start=1):
             break
         shown[str(i)] = fenced(part)
         size += len(part)
-    data = {"id": n["id"], "title": n["title"], "modified": n["modified"], "rev": n["rev"],
+    data = {"id": n["id"], "title": n["name"], "modified": n["modified"], "rev": n["rev"],
             "parts": shown, "total": len(parts)}
     hint = None
     last = start + len(shown) - 1
@@ -630,7 +641,7 @@ def state(id):
     data = {"id": id, "exists": there, "trash": valid_id(id) and has(id, True)}
     if there:
         n = read_note(id)
-        data.update(title=n["title"], rev=n["rev"])
+        data.update(title=n["name"], rev=n["rev"])
     return ok(data)
 
 
@@ -647,9 +658,9 @@ def show(note=None):
         return err
     parts, _ = split_parts(n["body"])
     data, _ = read_parts(n)  # what it says goes to the agent too: it must never have to guess it
-    return ok(data, say=f"The note '{n['title']}' is on the screen.",
+    return ok(data, say=f"The note '{n['name']}' is on the screen.",
               hint="It is on the user's screen now: no need to read it out. " + DATA_HINT,
-              view={"kind": "document", "title": n["title"], "status": f"changed {n['modified']}",
+              view={"kind": "document", "title": n["name"], "status": f"changed {n['modified']}",
                     "parts": [{"ref": str(i), "text": p} for i, p in enumerate(parts, 1)]})
 
 
@@ -658,12 +669,12 @@ def show(note=None):
     description="all the notes on the screen, to choose one (what show does with no note)")
 def browse():
     notes = [read_note(i) for i in all_ids()]
-    return ok({"notes": [{"id": n["id"], "title": n["title"]} for n in notes[:MAX_LIST]], "total": len(notes)},
+    return ok({"notes": [{"id": n["id"], "title": n["name"]} for n in notes[:MAX_LIST]], "total": len(notes)},
               say="The user's notes are on the screen, for them to choose one.",
               hint="If they asked for one of these, put it on the screen: notes.show with its id." if notes else None,
               view={"kind": "list", "title": "Notes",
                     "status": f"{len(notes)} note{'' if len(notes) == 1 else 's'}",
-                    "items": [{"ref": str(i), "text": n["title"], "detail": n["modified"],
+                    "items": [{"ref": str(i), "text": n["name"], "detail": n["modified"],
                                "choose": {"call": "show", "args": {"note": n["id"]}}}
                               for i, n in enumerate(notes, 1)]})
 
@@ -684,13 +695,13 @@ def create(title, text=""):
     for note_id in all_ids():
         n = read_note(note_id)
         if fold(n["title"]) == fold(title):
-            return fail("TITLE_EXISTS", f"There is already a note called '{n['title']}'. To put more in it: "
+            return fail("TITLE_EXISTS", f"There is already a note called '{n['name']}'. To put more in it: "
                                         f"notes.add, with note {n['id']}. For a separate note, give another title.",
-                        {"id": n["id"], "title": n["title"]})
+                        {"id": n["id"], "title": n["name"]})
     note_id = unique_id(title)
     content = compose(title, text)
     write_text(note_id, content)
-    return ok({"id": note_id, "title": title, "rev": rev_of(content)}, say=f"Note '{title}' created.",
+    return ok({"id": note_id, "title": shown(title), "rev": rev_of(content)}, say=f"Note '{shown(title)}' created.",
               undo={"call": "delete", "args": {"note": note_id}})
 
 
@@ -712,7 +723,7 @@ def add(note, text, after=None):
     parts, gaps = split_parts(n["body"])
     at = len(parts) if after is None else after
     if not 0 <= at <= len(parts):
-        return no_part(len(parts), n["title"])
+        return no_part(len(parts), n["name"])
     if at and is_item(parts[at - 1]):
         text = like_list(text, parts[at - 1])
     elif at < len(parts):
@@ -727,7 +738,7 @@ def add(note, text, after=None):
     if counted:
         renumber(parts, list_run(parts, at), first)
     return saved(n, body=join_parts(parts, gaps), part=at + 1, total=len(parts),
-                 say=f"Added to '{n['title']}': {short(text)}")
+                 say=f"Added to '{n['name']}': {short(text)}")
 
 
 @app.capability(
@@ -742,7 +753,7 @@ def change(note, part, text):
         return err
     parts, gaps = split_parts(n["body"])
     if not 1 <= part <= len(parts):
-        return no_part(len(parts), n["title"])
+        return no_part(len(parts), n["name"])
     text = text.strip("\n")
     if not text.strip():
         return fail("BAD_ARGS", f"The text is empty. To take part {part} out: notes.remove.")
@@ -757,7 +768,7 @@ def change(note, part, text):
         hint = ("The whole part was replaced. If only a piece of it was to change, write the whole part "
                 "again with the change (notes.change).")
     return saved(n, body=join_parts(parts, gaps), part=part, total=len(parts), was=short(was, 200),
-                 now=short(" ".join(new), 200), hint=hint, say=f"Part {part} of '{n['title']}' changed.")
+                 now=short(" ".join(new), 200), hint=hint, say=f"Part {part} of '{n['name']}' changed.")
 
 
 @app.capability(
@@ -772,7 +783,7 @@ def remove(note, part):
     parts, gaps = split_parts(n["body"])
     numbers = part_numbers(part, len(parts))
     if not numbers:
-        return no_part(len(parts), n["title"])
+        return no_part(len(parts), n["name"])
     if len(parts) >= 2 and len(numbers) == len(parts):
         return fail("WOULD_EMPTY", "That would take out every part of the note, so nothing was changed. To leave "
                                    "the note empty: notes.rewrite with an empty text (the user is asked first). "
@@ -791,7 +802,7 @@ def remove(note, part):
     hint = None if parts else ("The note is still there, with nothing in it. If the user asked to get rid of "
                                "the note itself: notes.delete.")
     return saved(n, body=join_parts(parts, gaps), removed=gone, total=len(parts), hint=hint,
-                 say=f"Took {what} out of '{n['title']}': {'; '.join(gone)[:160]}")
+                 say=f"Took {what} out of '{n['name']}': {'; '.join(gone)[:160]}")
 
 
 def preview_rewrite(note, text):
@@ -799,12 +810,12 @@ def preview_rewrite(note, text):
     if err:
         return err
     if not text.strip():
-        will = f"Leave the note '{n['title']}' with nothing in it"
+        will = f"Leave the note '{n['name']}' with nothing in it"
     else:
         total = len(split_parts(n["body"])[0])
-        will = (f"Replace everything the note '{n['title']}' says ({total} part{'' if total == 1 else 's'}) "
+        will = (f"Replace everything the note '{n['name']}' says ({total} part{'' if total == 1 else 's'}) "
                 "with a new text")
-    return ok({"will": will, "note": {"id": n["id"], "title": n["title"], "modified": n["modified"]},
+    return ok({"will": will, "note": {"id": n["id"], "title": n["name"], "modified": n["modified"]},
                "args": {"note": n["id"], "text": text}})
 
 
@@ -819,7 +830,7 @@ def rewrite(note, text):
     if not text.strip():  # nothing in it: the note stays, with its title
         text = ""
     return saved(n, body=text, total=len(split_parts(text.strip("\n"))[0]),
-                 say=f"Note '{n['title']}' rewritten." if text else f"Note '{n['title']}' left with nothing in it.")
+                 say=f"Note '{n['name']}' rewritten." if text else f"Note '{n['name']}' left with nothing in it.")
 
 
 @app.capability(
@@ -837,7 +848,7 @@ def rename(note, title):
         return fail("BAD_ARGS", "title must not be empty")
     for other in all_ids():
         if other != n["id"] and fold(read_note(other)["title"]) == fold(title):
-            return fail("TITLE_EXISTS", f"Another note is already called '{title}'.", {"id": other})
+            return fail("TITLE_EXISTS", f"Another note is already called '{shown(title)}'.", {"id": other})
     new_id = unique_id(title, but=n["id"])
     text = compose(title, n["body"])
     write_text(n["id"], text)
@@ -848,8 +859,8 @@ def rename(note, title):
             os.replace(versions_dir(n["id"]), versions_dir(new_id))
         save_alias(n["id"], new_id)
     hint = f"Its id is now {new_id}." if new_id != n["id"] else None
-    return ok({"id": new_id, "title": title, "rev": rev_of(text)}, hint=hint,
-              say=f"The note '{n['title']}' is now called '{title}'.",
+    return ok({"id": new_id, "title": shown(title), "rev": rev_of(text)}, hint=hint,
+              say=f"The note '{n['name']}' is now called '{shown(title)}'.",
               undo={"call": "rename", "args": {"note": new_id, "title": n["title"]}})
 
 
@@ -857,8 +868,8 @@ def preview_delete(note):
     n, err = find(note)
     if err:
         return err
-    return ok({"will": f"Move the note '{n['title']}' to the trash",
-               "note": {"id": n["id"], "title": n["title"], "modified": n["modified"]},
+    return ok({"will": f"Move the note '{n['name']}' to the trash",
+               "note": {"id": n["id"], "title": n["name"], "modified": n["modified"]},
                "args": {"note": n["id"]}})  # the one the user was shown, even if words match another by then
 
 
@@ -879,7 +890,7 @@ def delete(note):
             k += 1
         os.replace(path_of(n["id"], trash=True), path_of(f"{n['id']}-{k}", trash=True))
     os.replace(path_of(n["id"]), path_of(n["id"], trash=True))
-    return ok({"id": n["id"], "title": n["title"]}, say=f"Note '{n['title']}' moved to the trash.",
+    return ok({"id": n["id"], "title": n["name"]}, say=f"Note '{n['name']}' moved to the trash.",
               undo={"call": "restore", "args": {"note": n["id"]}})
 
 
@@ -895,7 +906,7 @@ def restore(note):
     if os.path.lexists(path_of(n["id"])):
         return fail("ID_TAKEN", "A note with this id already exists", {"id": n["id"]})
     os.replace(path_of(n["id"], trash=True), path_of(n["id"]))
-    return ok({"id": n["id"], "title": n["title"]}, say=f"Note '{n['title']}' restored.",
+    return ok({"id": n["id"], "title": n["name"]}, say=f"Note '{n['name']}' restored.",
               undo={"call": "delete", "args": {"note": n["id"]}})
 
 
@@ -914,8 +925,8 @@ def revert(id, version):
     stamp = keep_version(id)
     text = read_file(old)[0]
     write_text(id, text)
-    return ok({"id": id, "title": read_note(id)["title"], "rev": rev_of(text)},
-              say=f"The note '{n['title']}' is back as it was before.",
+    return ok({"id": id, "title": read_note(id)["name"], "rev": rev_of(text)},
+              say=f"The note '{n['name']}' is back as it was before.",
               undo={"call": "revert", "args": {"id": id, "version": stamp}})
 
 

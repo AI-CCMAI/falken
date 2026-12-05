@@ -81,6 +81,7 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
 - MCP's annotations do not tell `modify` from `delete`: both are `destructiveHint`. Hence `falken/risk`.
 - A note is named by what the user said: its id, its title or a few words of the title, capitals and accents aside. Several matches come back as `AMBIGUOUS` with the candidates; none, as `NOT_FOUND` with the titles there are.
 - The id is the file's name and follows the title; an old id keeps working after a rename, so a view that is showing the note, or an agent that learnt the id earlier, still find it. Notes written by hand in `~/Notes` appear like the rest.
+- A title reaches the agent cut to 80 characters and without control or invisible characters (the file is not changed): a note's title is text anyone could have written.
 - A short line added next to a list item joins the list (the secretary writes "eggs", the note gets "- eggs"); numbered lists are renumbered.
 - A search answers with the parts where it found the words, under their numbers, and still answers when one word too many was given.
 - Showing and reading are two capabilities (`show`, `get`) that answer with the same parts: a model asked to show a note that only got "it is on the screen" back made up what the note said.
