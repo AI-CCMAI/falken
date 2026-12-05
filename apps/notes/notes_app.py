@@ -35,7 +35,9 @@ app = App("notes", "0.2.0", title="Notes",
 MAX_LIST = 20       # notes in one answer
 MAX_GET = 3000      # characters of a note's text in one answer
 MAX_FOUND = 3       # parts shown of each note that a search finds
-MAX_VERSIONS = 30   # versions kept of each note
+MAX_VERSIONS = 30   # versions kept of each note (the ones of the last week are never cut for this)
+RECENT = 7 * 86400  # seconds: a version this young is never deleted to keep to MAX_VERSIONS
+CEILING = 200       # files kept of each note, whatever their age
 # Words that say nothing about which note is meant ("the note about the car")
 STOP = {"the", "a", "an", "my", "of", "for", "about", "note", "notes", "on", "in", "to",
         "la", "el", "los", "las", "de", "del", "mi", "mis", "un", "una", "nota", "notas", "sobre", "en"}
@@ -218,9 +220,26 @@ def keep_version(note_id):
         n += 1
     stamp = f"{base}-{n:02d}"
     write_file(os.path.join(folder, stamp + ".md"), read_file(path_of(note_id))[0])
-    for old in sorted(f for f in os.listdir(folder) if f.endswith(".md"))[:-MAX_VERSIONS]:
+    files = sorted(f for f in os.listdir(folder) if f.endswith(".md"))
+    young = time.time() - RECENT
+    for old in files[:-MAX_VERSIONS]:  # past the limit, only the old ones go
+        if made_at(folder, old) < young:
+            os.remove(os.path.join(folder, old))
+    files = sorted(f for f in os.listdir(folder) if f.endswith(".md"))
+    for old in files[:-CEILING]:  # a note edited all day cannot fill the disk
         os.remove(os.path.join(folder, old))
     return stamp
+
+
+def made_at(folder, name):
+    """When a version was made: its name says (YYYYMMDD-HHMMSS-nn.md); the file's time if it does not."""
+    try:
+        return time.mktime(time.strptime(name[:15], "%Y%m%d-%H%M%S"))
+    except ValueError:
+        try:
+            return os.lstat(os.path.join(folder, name)).st_mtime
+        except OSError:
+            return 0
 
 
 # --- Old names -----------------------------------------------------------------------

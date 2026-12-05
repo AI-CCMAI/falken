@@ -583,16 +583,51 @@ class UndoTest(Sandbox):
                 versions.append(fh.read())
         self.assertIn("# A\n\nescrito a mano\n", versions)
 
-    def test_only_so_many_versions_are_kept(self):
+    def versions(self, note_id="a"):
+        return sorted(os.listdir(os.path.join(self.env["NOTES_DIR"], ".versions", note_id)))
+
+    def with_limits(self, **limits):
+        old = {k: getattr(notes_app, k) for k in limits}
+        for k, v in limits.items():
+            setattr(notes_app, k, v)
+        self.addCleanup(lambda: [setattr(notes_app, k, v) for k, v in old.items()])
+        os.environ["NOTES_DIR"] = self.env["NOTES_DIR"]
+
+    def old_versions(self, n, year=2020):
+        folder = os.path.join(self.env["NOTES_DIR"], ".versions", "a")
+        os.makedirs(folder, exist_ok=True)
+        for k in range(n):
+            with open(os.path.join(folder, f"{year}0101-0000{k:02d}-00.md"), "w") as fh:
+                fh.write("old")
+
+    def test_only_so_many_old_versions_are_kept(self):
         self.good("notes.create", title="A", text="x")
-        old, notes_app.MAX_VERSIONS = notes_app.MAX_VERSIONS, 3
-        try:
-            os.environ["NOTES_DIR"] = self.env["NOTES_DIR"]
-            for _ in range(5):
-                notes_app.keep_version("a")
-        finally:
-            notes_app.MAX_VERSIONS = old
-        self.assertEqual(len(os.listdir(os.path.join(self.env["NOTES_DIR"], ".versions", "a"))), 3)
+        self.with_limits(MAX_VERSIONS=3)
+        self.old_versions(5)
+        notes_app.keep_version("a")
+        names = self.versions()
+        self.assertEqual(len(names), 3)  # the newest 2 old ones and the one just made
+        self.assertEqual(names[0], "20200101-000003-00.md")
+
+    def test_a_version_of_the_last_week_is_never_cut(self):
+        self.good("notes.create", title="A", text="x")
+        self.with_limits(MAX_VERSIONS=3)
+        for _ in range(6):
+            notes_app.keep_version("a")
+        self.assertEqual(len(self.versions()), 6)  # all are from now: past the limit, and kept
+        self.old_versions(2)
+        notes_app.keep_version("a")
+        self.assertEqual(len(self.versions()), 7)  # the old ones go first, the recent stay
+        self.assertTrue(all(not n.startswith("2020") for n in self.versions()))
+
+    def test_a_note_never_has_more_than_the_ceiling_of_versions(self):
+        self.good("notes.create", title="A", text="x")
+        self.with_limits(CEILING=5)
+        for _ in range(8):
+            notes_app.keep_version("a")
+        names = self.versions()
+        self.assertEqual(len(names), 5)
+        self.assertEqual(names, sorted(names))  # the oldest were the ones dropped
 
 
 class ViewTest(Sandbox):
