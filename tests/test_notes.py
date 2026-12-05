@@ -275,6 +275,20 @@ class NotesTest(Sandbox):
             source = f.read()
         self.assertEqual(re.findall(r"notes (?:show|get|add|remove|delete|find|list|create|change|restore|rewrite) ", source), [])
 
+    def test_the_trash_never_loses_a_note_to_another_with_the_same_id(self):
+        trash = os.path.join(self.env["NOTES_DIR"], ".trash")
+        for text in ("one", "two", "three"):
+            self.write("viaje", f"# Viaje\n\n{text}\n")
+            self.sure("notes.delete", note="viaje")
+        self.assertEqual(sorted(os.listdir(trash)), ["viaje-2.md", "viaje-3.md", "viaje.md"])
+        said = {n: open(os.path.join(trash, n)).read().split("\n")[2] for n in os.listdir(trash)}
+        self.assertEqual(said, {"viaje.md": "three", "viaje-2.md": "one", "viaje-3.md": "two"})
+        self.assertEqual(len(notes_app.all_ids(trash=True)), 3)
+        r = self.good("notes.restore", note="viaje-2")  # a renamed one is an ordinary id
+        self.assertEqual(r.data["id"], "viaje-2")
+        self.assertIn("one", self.text("viaje-2"))
+        self.assertEqual(sorted(os.listdir(trash)), ["viaje-3.md", "viaje.md"])
+
     def test_rewriting_with_nothing_leaves_the_note_empty_once_the_user_says_yes(self):
         self.write("viaje", "# Viaje\n\n- bicis\n- museo\n")
         r = self.call("notes.rewrite", note="viaje", text="  \n")

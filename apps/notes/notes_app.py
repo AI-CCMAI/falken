@@ -873,7 +873,11 @@ def delete(note):
         return err
     real_dir(trash_dir())
     if os.path.lexists(path_of(n["id"], trash=True)):
-        os.remove(path_of(n["id"], trash=True))
+        # An older note with this id is already in the trash: it is kept there under a name that is free
+        k = 2
+        while os.path.lexists(path_of(f"{n['id']}-{k}", trash=True)):
+            k += 1
+        os.replace(path_of(n["id"], trash=True), path_of(f"{n['id']}-{k}", trash=True))
     os.replace(path_of(n["id"]), path_of(n["id"], trash=True))
     return ok({"id": n["id"], "title": n["title"]}, say=f"Note '{n['title']}' moved to the trash.",
               undo={"call": "restore", "args": {"note": n["id"]}})
