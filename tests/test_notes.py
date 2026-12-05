@@ -572,6 +572,45 @@ class UndoTest(Sandbox):
         r = host.undo("notes", session="a")
         self.assertEqual(r.hint, "There is no change left to take back. Tell the user.")
 
+    def test_the_log_keeps_the_start_of_a_long_text_and_its_length(self):
+        long_text = "- " + "palabra " * 100
+        self.good("notes.create", title="Larga", text=long_text)
+        e = [x for x in self.audit() if x["event"] == "call"][-1]
+        self.assertEqual(e["args"]["title"], "Larga")
+        self.assertEqual(e["args"]["text"], {"cut": long_text[:60] + "…", "chars": len(long_text)})
+        self.assertLess(len(json.dumps(e["args"])), 200)
+        self.assertIn(long_text.strip()[:30], self.text("larga"))  # the note itself has all of it
+        self.good("notes.add", note="larga", text="eggs")
+        e = [x for x in self.audit() if x["event"] == "call"][-1]
+        self.assertEqual(e["args"]["text"], {"cut": "eggs", "chars": 4})
+        self.assertIn("text=", host.describe(e))
+
+    def test_a_confirmation_waiting_for_a_long_text_still_runs_it_whole(self):
+        long_text = "x" * 300
+        self.good("notes.create", title="Larga", text="a")
+        r = self.call("notes.rewrite", note="larga", text=long_text)
+        asked = [x for x in self.audit() if x["event"] == "confirmation_requested"][-1]
+        self.assertEqual(asked["args"]["text"]["chars"], 300)
+        self.good("notes.rewrite", r.confirm, note="larga", text=long_text)
+        self.assertIn(long_text, self.text("larga"))
+        ran = [x for x in self.audit() if x["event"] == "call"][-1]
+        self.assertEqual(ran["args"]["text"]["chars"], 300)
+
+    def test_expired_confirmations_are_dropped_from_the_file(self):
+        os.makedirs(self.env["FALKEN_STATE"])
+        path = os.path.join(self.env["FALKEN_STATE"], "pending.json")
+        with open(path, "w") as fh:
+            json.dump({"old": {"target": "notes.delete", "args": {}, "expires": time.time() - 5}}, fh)
+        self.good("notes.create", title="A")
+        r = self.call("notes.delete", note="a")
+        with open(path) as fh:
+            kept = json.load(fh)
+        self.assertEqual(len(kept), 1)
+        self.assertNotIn("old", kept)
+        host._save_pending({"old": {"target": "x", "args": {}, "expires": 1}, **kept})
+        with open(path) as fh:
+            self.assertEqual(len(json.load(fh)), 1)
+
     def test_the_command_line_takes_the_session(self):
         with contextlib.redirect_stdout(io.StringIO()):
             host.main(["call", "notes.create", "--args", '{"title": "Uno"}', "--session", "s1"])

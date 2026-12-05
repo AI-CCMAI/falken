@@ -143,22 +143,42 @@ def _load_pending():
             pending = json.load(fh)
     except (OSError, ValueError):
         return {}
+    return _alive(pending)
+
+
+def _alive(pending):
+    """Without the confirmations that have expired (or are not what they should be)."""
     now = time.time()
-    return {t: p for t, p in pending.items() if p["expires"] > now}
+    return {t: p for t, p in pending.items()
+            if isinstance(p, dict) and isinstance(p.get("expires"), (int, float)) and p["expires"] > now}
 
 
 def _save_pending(pending):
     os.makedirs(state_dir(), mode=0o700, exist_ok=True)
     tmp = _pending_file() + ".tmp"
     with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
-        json.dump(pending, fh)
+        json.dump(_alive(pending), fh)
     os.replace(tmp, _pending_file())
 
 
 # --- Audit log ---------------------------------------------------------------------
 
-def redact(args, secret_names):
-    return {k: ("[secret]" if k in secret_names else v) for k, v in args.items()}
+LOG_TEXT = 60  # characters of a long text the log keeps
+
+
+def redact(args, secret_names, props=None):
+    """What the log keeps of the arguments: no secrets, and of a capability's long text (the
+    parameter marked with contentMediaType) only its start and its length. What the user
+    said is in `request`; a note's whole text is in the note, not in the log."""
+    out = {}
+    for k, v in args.items():
+        if k in secret_names:
+            out[k] = "[secret]"
+        elif isinstance(v, str) and "contentMediaType" in ((props or {}).get(k) or {}):
+            out[k] = {"cut": v[:LOG_TEXT] + ("…" if len(v) > LOG_TEXT else ""), "chars": len(v)}
+        else:
+            out[k] = v
+    return out
 
 
 def audit(entry):
@@ -427,9 +447,10 @@ def _call(client, app_name, cap_name, args, token, request, views=True, undoes=N
     meta = tool.get("_meta") or {}
     risk = meta.get(META_RISK, "unknown")
     secret_names = meta.get(META_SECRETS, [])
+    props = (tool.get("inputSchema") or {}).get("properties") or {}
     needs_confirm = risk in CONFIRM_RISKS or risk == "unknown" or meta.get(META_CONFIRM) is True
     entry = {"app": app_name, "capability": cap_name, "risk": risk,
-             "args": redact(args, secret_names), "request": request, "session": session}
+             "args": redact(args, secret_names, props), "request": request, "session": session}
     if undoes:
         entry["undoes"] = undoes
 
@@ -471,7 +492,7 @@ def _call(client, app_name, cap_name, args, token, request, views=True, undoes=N
         if isinstance(p.get("run"), dict):
             # What the preview fixed is what runs (the words of this call only had to match the ask)
             args = p["run"]
-            entry["args"] = redact(args, secret_names)
+            entry["args"] = redact(args, secret_names, props)
 
     try:
         body = _structured(client.call_tool(cap_name, args))
