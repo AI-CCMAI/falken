@@ -2,8 +2,8 @@
 
     falken-host apps
     falken-host caps [APP]
-    falken-host call APP.CAPABILITY [--args JSON] [--confirm TOKEN] [--request TEXT]
-    falken-host undo [APP] [--confirm TOKEN]
+    falken-host call APP.CAPABILITY [--args JSON] [--confirm TOKEN] [--request TEXT] [--session ID]
+    falken-host undo [APP] [--confirm TOKEN] [--session ID]
     falken-host hide APP
     falken-host log [--last N] [--json]
 
@@ -396,8 +396,9 @@ def hide(app_name):
 
 # --- Calling a capability -------------------------------------------------------------
 
-def call(target, args=None, token=None, request=None, views=True):
-    """Runs APP.CAPABILITY. With views=False a view is returned instead of shown."""
+def call(target, args=None, token=None, request=None, views=True, session=None):
+    """Runs APP.CAPABILITY. With views=False a view is returned instead of shown.
+    `session` is the conversation the call belongs to (undo is kept apart by it)."""
     args = args or {}
     if "." not in target:
         return fail("BAD_TARGET", "Use APP.CAPABILITY, e.g. notes.list")
@@ -410,14 +411,14 @@ def call(target, args=None, token=None, request=None, views=True):
     except (OSError, mcp.RPCError) as e:
         return fail("APP_BROKEN", "The application does not start.", {"error": str(e)})
     try:
-        return _call(client, app_name, cap_name, args, token, request, views=views)
+        return _call(client, app_name, cap_name, args, token, request, views=views, session=session)
     except mcp.RPCError as e:
         return fail("APP_ERROR", e.message)
     finally:
         client.close()
 
 
-def _call(client, app_name, cap_name, args, token, request, views=True, undoes=None):
+def _call(client, app_name, cap_name, args, token, request, views=True, undoes=None, session=None):
     tools = {t["name"]: t for t in client.list_tools()}
     tool = tools.get(cap_name)
     if tool is None:
@@ -428,7 +429,7 @@ def _call(client, app_name, cap_name, args, token, request, views=True, undoes=N
     secret_names = meta.get(META_SECRETS, [])
     needs_confirm = risk in CONFIRM_RISKS or risk == "unknown" or meta.get(META_CONFIRM) is True
     entry = {"app": app_name, "capability": cap_name, "risk": risk,
-             "args": redact(args, secret_names), "request": request}
+             "args": redact(args, secret_names), "request": request, "session": session}
     if undoes:
         entry["undoes"] = undoes
 
@@ -510,29 +511,35 @@ def _call(client, app_name, cap_name, args, token, request, views=True, undoes=N
 
 # --- Undo ----------------------------------------------------------------------------
 
-def last_undoable(app_name=None):
+def last_undoable(app_name=None, session=None):
     """The latest action that can still be taken back: it went well, the application said
-    how to undo it, and no undo has taken it back yet. An undo is not undone in turn."""
+    how to undo it, and no undo has taken it back yet. An undo is not undone in turn.
+    With a session, only what that conversation did can be taken back."""
     entries = read_log(500)
     undone = {e["undoes"] for e in entries
               if e.get("undoes") and e.get("event") == "call" and e["result"]["ok"]}
     for e in reversed(entries):
         if (e.get("event") == "call" and e.get("undo") and e.get("id") and not e.get("undoes")
                 and e["result"]["ok"] and e["id"] not in undone
-                and (app_name is None or e.get("app") == app_name)):
+                and (app_name is None or e.get("app") == app_name)
+                and (session is None or e.get("session") == session)):
             return e
     return None
 
 
-def undo(app_name=None, token=None, request=None):
+def undo(app_name=None, token=None, request=None, session=None):
     """Takes back the latest action (of one application, or of any). Asked again, it takes
     back the one before. The undo goes through the same door as any call: if what it does
-    is a delete, the user confirms it."""
+    is a delete, the user confirms it. With a session, only changes of that conversation
+    are taken back: what another one did stays."""
     apps = load_manifests()
     if app_name and app_name not in apps:
         return fail("UNKNOWN_APP", "Run: falken-host apps")
-    target = last_undoable(app_name)
+    target = last_undoable(app_name, session)
     if target is None or target["app"] not in apps:
+        if session is not None and target is None and last_undoable(app_name) is not None:
+            return fail("NOTHING_TO_UNDO",
+                        "There is no change of this conversation left to take back. Tell the user.")
         return fail("NOTHING_TO_UNDO", "There is no change left to take back. Tell the user.")
     how = target["undo"]
     try:
@@ -541,7 +548,7 @@ def undo(app_name=None, token=None, request=None):
         return fail("APP_BROKEN", "The application does not start.", {"error": str(e)})
     try:
         r = _call(client, target["app"], how["call"], how.get("args") or {}, token, request,
-                  undoes=target["id"])
+                  undoes=target["id"], session=session)
     except mcp.RPCError as e:
         return fail("APP_ERROR", e.message)
     finally:
@@ -616,11 +623,15 @@ def main(argv=None):
     c.add_argument("--args", default="{}")
     c.add_argument("--confirm", metavar="TOKEN")
     c.add_argument("--request", help="what the user asked, for the audit log")
+    c.add_argument("--session", default=os.environ.get("FALKEN_SESSION") or None,
+                   help="the conversation, to keep undo apart (default: $FALKEN_SESSION)")
     c.add_argument("--print-view", action="store_true", help="print a view instead of showing it")
     c = sub.add_parser("undo")
     c.add_argument("app", nargs="?")
     c.add_argument("--confirm", metavar="TOKEN")
     c.add_argument("--request")
+    c.add_argument("--session", default=os.environ.get("FALKEN_SESSION") or None,
+                   help="only changes of this conversation are taken back (default: $FALKEN_SESSION)")
     c = sub.add_parser("hide")
     c.add_argument("app")
     c = sub.add_parser("log")
@@ -639,9 +650,9 @@ def main(argv=None):
             return emit(fail("BAD_ARGS", "--args must be a JSON object"))
         if not isinstance(args, dict):
             return emit(fail("BAD_ARGS", "--args must be a JSON object"))
-        return emit(call(a.target, args, a.confirm, a.request, views=not a.print_view))
+        return emit(call(a.target, args, a.confirm, a.request, views=not a.print_view, session=a.session))
     if a.cmd == "undo":
-        return emit(undo(a.app, a.confirm, a.request))
+        return emit(undo(a.app, a.confirm, a.request, session=a.session))
     if a.cmd == "hide":
         return emit(hide(a.app))
     if a.cmd == "log":

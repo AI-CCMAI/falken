@@ -2,6 +2,8 @@
 
     python3 -m unittest discover -s tests
 """
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -530,6 +532,43 @@ class UndoTest(Sandbox):
         self.write("a", "# A\n\nx\n")
         self.good("notes.get", note="a")
         self.assertEqual(host.undo().code, "NOTHING_TO_UNDO")
+
+    def test_undo_belongs_to_one_conversation(self):
+        host.call("notes.create", {"title": "Uno"}, session="a")
+        host.call("notes.create", {"title": "Dos"}, session="b")
+        host.call("notes.add", {"note": "uno", "text": "x"}, session="a")
+        self.assertEqual({e["session"] for e in self.audit()}, {"a", "b"})
+        self.assertEqual(host.last_undoable(session="b")["capability"], "create")
+        self.assertEqual(host.last_undoable(session="a")["capability"], "add")
+        self.assertEqual(host.last_undoable()["capability"], "add")  # no session: as before
+        self.assertIsNone(host.last_undoable(session="c"))
+        r = host.undo("notes", session="b")  # b's create is a delete when taken back: it asks, a's add is not touched
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        self.assertIn("Dos", r.data["will"])
+        self.assertIn("x", self.text("uno"))
+        r = host.undo("notes", session="a")  # takes back its own add, not b's create
+        self.assertEqual(r.data["undid"]["action"], "notes.add")
+        self.assertEqual(self.text("uno"), "# Uno\n")
+        r = host.undo("notes", session="c")  # others have changes, this one has none
+        self.assertEqual(r.code, "NOTHING_TO_UNDO")
+        self.assertEqual(r.hint, "There is no change of this conversation left to take back. Tell the user.")
+        self.assertTrue(os.path.exists(os.path.join(self.env["NOTES_DIR"], "dos.md")))
+
+    def test_nothing_to_undo_at_all_keeps_its_hint(self):
+        r = host.undo("notes", session="a")
+        self.assertEqual(r.hint, "There is no change left to take back. Tell the user.")
+
+    def test_the_command_line_takes_the_session(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            host.main(["call", "notes.create", "--args", '{"title": "Uno"}', "--session", "s1"])
+            self.assertEqual(self.audit()[-1]["session"], "s1")
+            os.environ["FALKEN_SESSION"] = "s2"
+            try:
+                host.main(["call", "notes.create", "--args", '{"title": "Dos"}'])
+            finally:
+                del os.environ["FALKEN_SESSION"]
+        self.assertEqual(self.audit()[-1]["session"], "s2")
+        self.assertIsNone(host.call("notes.create", {"title": "Tres"}) and self.audit()[-1]["session"])
 
     def test_a_change_made_by_hand_is_not_lost_by_an_undo(self):
         self.good("notes.create", title="A", text="uno")
