@@ -38,7 +38,7 @@ import sys
 import tempfile
 import time
 
-from . import (META_DRY_RUN, META_LISTED, META_POSTCONDITION, META_PREVIEW, META_RISK, META_SECRETS,
+from . import (META_CONFIRM, META_DRY_RUN, META_LISTED, META_POSTCONDITION, META_PREVIEW, META_RISK, META_SECRETS,
                META_VIEW, mcp)
 from .result import Result, fail
 
@@ -426,7 +426,7 @@ def _call(client, app_name, cap_name, args, token, request, views=True, undoes=N
     meta = tool.get("_meta") or {}
     risk = meta.get(META_RISK, "unknown")
     secret_names = meta.get(META_SECRETS, [])
-    needs_confirm = risk in CONFIRM_RISKS or risk == "unknown"
+    needs_confirm = risk in CONFIRM_RISKS or risk == "unknown" or meta.get(META_CONFIRM) is True
     entry = {"app": app_name, "capability": cap_name, "risk": risk,
              "args": redact(args, secret_names), "request": request}
     if undoes:

@@ -633,6 +633,68 @@ class PartsTest(unittest.TestCase):
             self.assertIsNone(notes_app.part_numbers(bad, 5), bad)
 
 
+# A small application of its own, to try what the host does with a capability's meta
+STUB = (
+    "import os, sys\n"
+    "from falken.app import App\n"
+    "from falken.result import ok\n"
+    "app = App('stub', '0.0.1')\n"
+    "def log(what):\n"
+    "    with open(os.environ['STUB_OUT'], 'a') as fh:\n"
+    "        fh.write(what + '\\n')\n"
+    "    return ok({'did': what})\n"
+    "@app.capability(risk='modify', confirm=True, description='x', params={'w': {'type': 'string'}}, required=['w'],\n"
+    "                preview=lambda w: ok({'will': 'do ' + w}))\n"
+    "def asks(w):\n"
+    "    return log('asks ' + w)\n"
+    "@app.capability(risk='modify', description='x', params={'w': {'type': 'string'}}, required=['w'])\n"
+    "def plain(w):\n"
+    "    return log('plain ' + w)\n"
+    "@app.capability(risk='delete', description='x', params={'w': {'type': 'string'}}, required=['w'],\n"
+    "                preview=lambda w: ok({'will': 'drop ' + w.upper(), 'args': {'w': w.upper()}}))\n"
+    "def drop(w):\n"
+    "    return log('drop ' + w)\n"
+    "if __name__ == '__main__':\n"
+    "    app.run()\n")
+
+
+class StubTest(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.apps = os.path.join(self.tmp.name, "stubapps")
+        os.makedirs(self.apps)
+        with open(os.path.join(self.apps, "stub.py"), "w") as fh:
+            fh.write(STUB)
+        with open(os.path.join(self.apps, "stub.json"), "w") as fh:
+            json.dump({"name": "stub", "command": [sys.executable, "{dir}/stub.py"]}, fh)
+        self.out = os.path.join(self.tmp.name, "stub.out")
+        self.extra = {"FALKEN_APPS": self.apps, "STUB_OUT": self.out}
+        self.old.update({k: os.environ.get(k) for k in self.extra})
+        os.environ.update(self.extra)
+
+    def done(self):
+        try:
+            with open(self.out) as fh:
+                return fh.read().split("\n")[:-1]
+        except OSError:
+            return []
+
+    def test_a_capability_can_ask_whatever_its_risk(self):
+        tools = {t["name"]: t for t in host.describe_app("stub")["tools"]}
+        self.assertIs(tools["asks"]["_meta"]["falken/confirm"], True)
+        self.assertNotIn("falken/confirm", tools["plain"]["_meta"])
+        r = self.call("stub.plain", w="a")
+        self.assertTrue(r.ok)
+        r = self.call("stub.asks", w="a")
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        self.assertEqual(r.data, {"will": "do a"})
+        self.assertEqual(self.done(), ["plain a"])  # the one that asks has not run
+        self.good("stub.asks", r.confirm, w="a")
+        self.assertEqual(self.done(), ["plain a", "asks a"])
+        asked = [e for e in self.audit() if e["event"] == "confirmation_requested"]
+        self.assertEqual(asked[0]["risk"], "modify")  # the risk is still what it is
+
+
 class MatchTest(unittest.TestCase):
     def test_matches(self):
         self.assertTrue(host.matches({"ok": True, "data": {"a": 1, "b": 2}}, {"data": {"a": 1}}))

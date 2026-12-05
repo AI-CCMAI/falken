@@ -20,6 +20,7 @@ META_SECRETS = "falken/secrets"
 META_DRY_RUN = "falken/dry_run"
 META_VIEW = "falken/view"      # the capability's result carries something for the user to look at
 META_LISTED = "falken/listed"  # false: it can be called, but the host does not offer it to the agent
+META_CONFIRM = "falken/confirm"  # true: the user is asked whatever the risk is
 
 # Risk categories (proposed for v0.1, to be validated with the applications).
 RISKS = ("read", "create", "modify", "delete", "send", "spend")

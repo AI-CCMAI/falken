@@ -24,7 +24,7 @@ import sys
 import traceback
 
 from . import (META_DRY_RUN, META_LISTED, META_NETWORK, META_POSTCONDITION, META_PREVIEW, META_RISK,
-               META_SECRETS, META_VIEW, RISKS, mcp)
+               META_SECRETS, META_VIEW, META_CONFIRM, RISKS, mcp)
 from .result import Result, fail
 
 # MCP's standard annotations, derived from each risk category.
@@ -43,7 +43,7 @@ JSON_TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": 
 
 class Capability:
     def __init__(self, fn, name, description, risk, params, required, postcondition,
-                 preview, network, secrets, idempotent, view=False, listed=True):
+                 preview, network, secrets, idempotent, view=False, listed=True, confirm=False):
         if risk not in RISKS:
             raise ValueError(f"unknown risk {risk!r}; use one of {RISKS}")
         if view and risk != "read":
@@ -61,6 +61,7 @@ class Capability:
         self.idempotent = idempotent
         self.view = view
         self.listed = listed
+        self.confirm = confirm
 
     def tool(self):
         annotations = dict(ANNOTATIONS[self.risk])
@@ -79,6 +80,8 @@ class Capability:
             meta[META_VIEW] = True
         if not self.listed:
             meta[META_LISTED] = False
+        if self.confirm:
+            meta[META_CONFIRM] = True
         return {
             "name": self.name,
             "description": self.description,
@@ -117,10 +120,10 @@ class App:
 
     def capability(self, risk, description, params=None, required=None, postcondition=None,
                    preview=None, network=False, secrets=None, idempotent=None, name=None,
-                   view=False, listed=True):
+                   view=False, listed=True, confirm=False):
         def wrap(fn):
             cap = Capability(fn, name or fn.__name__, description, risk, params, required,
-                             postcondition, preview, network, secrets, idempotent, view, listed)
+                             postcondition, preview, network, secrets, idempotent, view, listed, confirm)
             self.caps[cap.name] = cap
             return fn
         return wrap

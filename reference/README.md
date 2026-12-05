@@ -40,9 +40,10 @@ python3 -m unittest discover -s tests
 | `falken/network` | it needs the network or takes data off the machine |
 | `falken/secrets` | parameters that are never written in the log |
 | `falken/view` | its answer is something to show the user, not only data (below) |
+| `falken/confirm` | `true`: the user is asked before it runs, whatever its risk (Notes' `rewrite`) |
 | `falken/listed` | `false`: plumbing the agent is not offered (what undo and the checks call) |
 
-**Safety is the host's, not the application's nor the model's.** The host asks for confirmation for `delete`, `send`, `spend` and any capability with no declared risk. Before asking, it calls the capability with `_meta["falken/dry_run"]` to get a preview ("Move the note 'Shopping' to the trash"). The token is good once, for five minutes, and only for that capability with those same arguments. It is the convention `osyr update` already uses (`CONFIRM_REQUIRED` + `confirm`).
+**Safety is the host's, not the application's nor the model's.** The host asks for confirmation for `delete`, `send`, `spend`, any capability with no declared risk and any capability that declares `falken/confirm` (`@app.capability(..., confirm=True)`); the risk stays what it is in the log. Before asking, it calls the capability with `_meta["falken/dry_run"]` to get a preview ("Move the note 'Shopping' to the trash"). The token is good once, for five minutes, and only for that capability with those same arguments. It is the convention `osyr update` already uses (`CONFIRM_REQUIRED` + `confirm`).
 
 **Postconditions a program checks** (an open question of the manifesto). A postcondition is a call to a read capability and what is expected of it:
 
