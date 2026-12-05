@@ -236,6 +236,17 @@ class NotesTest(Sandbox):
         self.assertIn("notes.delete", r.hint)
         self.assertEqual(self.text("viaje"), "# Viaje\n")
 
+    def test_taking_out_every_part_of_a_note_with_several_is_refused(self):
+        self.write("viaje", "# Viaje\n\n- bicis\n- museo\n")
+        for part in ("1-2", "2,1"):
+            r = self.call("notes.remove", note="viaje", part=part)
+            self.assertEqual(r.code, "WOULD_EMPTY")
+            self.assertIn("notes.rewrite with an empty text", r.hint)
+            self.assertIn("notes.delete", r.hint)
+        self.assertEqual(self.text("viaje"), "# Viaje\n\n- bicis\n- museo\n")
+        self.assertFalse(os.path.exists(os.path.join(self.env["NOTES_DIR"], ".versions")))
+        self.good("notes.remove", note="viaje", part="1")  # one part less is fine
+
     def test_a_file_name_is_not_a_note(self):
         self.write("compra", "# Compra\n\n- pan\n")
         for said in ("apuntes-lunes.txt", "Documents/maleta.txt", "Documentos/maleta", "reunion.docx "):
@@ -406,7 +417,8 @@ class NotesTest(Sandbox):
                                               "Preguntar por el queso de oveja.\n")
         self.good("notes.remove", note="compra", part="1, 4")
         self.assertEqual(self.parts("compra"), ["- pan", "- tomates"])
-        self.good("notes.remove", note="compra", part="1-2")
+        self.good("notes.remove", note="compra", part="1")
+        self.good("notes.remove", note="compra", part="1")
         self.assertEqual(self.text("compra"), "# Compra\n")
         for bad in ("0", "3", "2-1", "x", ""):
             self.assertEqual(self.call("notes.remove", note="compra", part=bad).code, "NO_SUCH_PART", bad)

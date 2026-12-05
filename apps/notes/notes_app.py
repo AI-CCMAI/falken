@@ -754,6 +754,10 @@ def remove(note, part):
     numbers = part_numbers(part, len(parts))
     if not numbers:
         return no_part(len(parts), n["title"])
+    if len(parts) >= 2 and len(numbers) == len(parts):
+        return fail("WOULD_EMPTY", "That would take out every part of the note, so nothing was changed. To leave "
+                                   "the note empty: notes.rewrite with an empty text (the user is asked first). "
+                                   "To get rid of the note itself: notes.delete.", {"parts": len(parts)})
     gone = [short(parts[k - 1]) for k in numbers]
     for k in reversed(numbers):
         run = list_run(parts, k - 1)

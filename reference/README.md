@@ -74,7 +74,7 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
 
 **A hint where the choice is made.** What a small model does next depends on the last answer it read more than on the instructions at the top. Notes says what can be done with a note in the answer that lists it, that a note emptied part by part is still there (and what deletes it), that a part written again much shorter was replaced whole.
 
-**Replacing a whole note asks first.** Notes' `rewrite` declares `falken/confirm` and a preview ("Replace everything the note 'Compra' says (5 parts) with a new text"); an empty text is allowed and leaves the note, with its title, with nothing in it.
+**Replacing a whole note asks first.** Notes' `rewrite` declares `falken/confirm` and a preview ("Replace everything the note 'Compra' says (5 parts) with a new text"); an empty text is allowed and leaves the note, with its title, with nothing in it. `remove` never takes out every part of a note that has two or more (`WOULD_EMPTY`, nothing changed): to leave it empty the agent uses `rewrite` with an empty text (the user is asked), to get rid of it `delete`.
 
 ## What Notes taught
 
