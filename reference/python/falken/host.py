@@ -435,6 +435,7 @@ def _call(client, app_name, cap_name, args, token, request, views=True, undoes=N
     confirmed = False
     if needs_confirm:
         pending = _load_pending()
+        run_args = None
         if token is None:
             # A preview: what is going to happen, without doing it
             if meta.get(META_PREVIEW):
@@ -443,11 +444,15 @@ def _call(client, app_name, cap_name, args, token, request, views=True, undoes=N
                     return Result(False, preview.get("code", "ERROR"), preview.get("data"),
                                   preview.get("hint"))
                 will = preview.get("data")
+                if isinstance(will, dict) and isinstance(will.get("args"), dict):
+                    # The preview fixes what will run: the user is shown that, and that is what the yes is for
+                    run_args = will["args"]
+                    will = {k: v for k, v in will.items() if k != "args"}
             else:
                 will = {"will": f"run {app_name}.{cap_name}", "args": entry["args"]}
             token = secrets.token_hex(4)
-            pending[_key(token)] = {"target": f"{app_name}.{cap_name}", "args": args,
-                              "expires": time.time() + TOKEN_TTL}
+            pending[_key(token)] = {"target": f"{app_name}.{cap_name}", "args": args, "run": run_args,
+                                    "expires": time.time() + TOKEN_TTL}
             _save_pending(pending)
             audit({"event": "confirmation_requested", **entry})
             r = Result(False, "CONFIRM_REQUIRED", will,
@@ -462,6 +467,10 @@ def _call(client, app_name, cap_name, args, token, request, views=True, undoes=N
             return fail("CONFIRM_INVALID",
                         "The token is wrong, expired or for other arguments. Run without --confirm.")
         confirmed = True
+        if isinstance(p.get("run"), dict):
+            # What the preview fixed is what runs (the words of this call only had to match the ask)
+            args = p["run"]
+            entry["args"] = redact(args, secret_names)
 
     try:
         body = _structured(client.call_tool(cap_name, args))

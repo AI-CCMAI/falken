@@ -668,7 +668,7 @@ class StubTest(Sandbox):
         with open(os.path.join(self.apps, "stub.json"), "w") as fh:
             json.dump({"name": "stub", "command": [sys.executable, "{dir}/stub.py"]}, fh)
         self.out = os.path.join(self.tmp.name, "stub.out")
-        self.extra = {"FALKEN_APPS": self.apps, "STUB_OUT": self.out}
+        self.extra = {"FALKEN_APPS": self.apps + os.pathsep + os.path.join(ROOT, "apps"), "STUB_OUT": self.out}
         self.old.update({k: os.environ.get(k) for k in self.extra})
         os.environ.update(self.extra)
 
@@ -693,6 +693,27 @@ class StubTest(Sandbox):
         self.assertEqual(self.done(), ["plain a", "asks a"])
         asked = [e for e in self.audit() if e["event"] == "confirmation_requested"]
         self.assertEqual(asked[0]["risk"], "modify")  # the risk is still what it is
+
+    def test_what_the_preview_fixes_is_what_runs(self):
+        r = self.call("stub.drop", w="a")
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        self.assertEqual(r.data, {"will": "drop A"})  # the args are for the host, not for the question
+        r2 = self.call("stub.drop", r.confirm, w="b")  # other words than the ask: refused
+        self.assertEqual(r2.code, "CONFIRM_INVALID")
+        r = self.call("stub.drop", w="a")
+        self.good("stub.drop", r.confirm, w="a")
+        self.assertEqual(self.done(), ["drop A"])
+        done = [e for e in self.audit() if e["event"] == "call"][-1]
+        self.assertEqual(done["args"], {"w": "A"})  # the log says what ran
+
+    def test_a_confirmed_delete_is_for_the_note_that_was_shown(self):
+        self.good("notes.create", title="Trip to Rome", text="x")
+        r = self.call("notes.delete", note="trip note")
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        self.good("notes.create", title="Trip to Paris", text="y")  # the same words now match two notes
+        self.good("notes.delete", r.confirm, note="trip note")
+        self.assertFalse(os.path.exists(os.path.join(self.env["NOTES_DIR"], "trip-to-rome.md")))
+        self.assertTrue(os.path.exists(os.path.join(self.env["NOTES_DIR"], "trip-to-paris.md")))
 
 
 class MatchTest(unittest.TestCase):

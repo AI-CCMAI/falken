@@ -823,7 +823,8 @@ def preview_delete(note):
     if err:
         return err
     return ok({"will": f"Move the note '{n['title']}' to the trash",
-               "note": {"id": n["id"], "title": n["title"], "modified": n["modified"]}})
+               "note": {"id": n["id"], "title": n["title"], "modified": n["modified"]},
+               "args": {"note": n["id"]}})  # the one the user was shown, even if words match another by then
 
 
 @app.capability(
