@@ -771,20 +771,32 @@ def remove(note, part):
                  say=f"Took {what} out of '{n['title']}': {'; '.join(gone)[:160]}")
 
 
+def preview_rewrite(note, text):
+    n, err = find(note)
+    if err:
+        return err
+    if not text.strip():
+        will = f"Leave the note '{n['title']}' with nothing in it"
+    else:
+        total = len(split_parts(n["body"])[0])
+        will = (f"Replace everything the note '{n['title']}' says ({total} part{'' if total == 1 else 's'}) "
+                "with a new text")
+    return ok({"will": will, "note": {"id": n["id"], "title": n["title"], "modified": n["modified"]},
+               "args": {"note": n["id"], "text": text}})
+
+
 @app.capability(
-    risk="modify", description="replace everything a note says",
+    risk="modify", confirm=True, description="replace everything a note says",
     params={"note": NOTE, "text": text("all that the note must say now")}, required=["note", "text"],
-    postcondition=WRITTEN)
+    preview=preview_rewrite, postcondition=WRITTEN)
 def rewrite(note, text):
     n, err = find(note)
     if err:
         return err
-    if not text.strip():  # an empty text is, most times, a note that was to be deleted
-        total = len(split_parts(n["body"])[0])
-        return fail("BAD_ARGS", "The text is empty. To get rid of the whole note: notes.delete. "
-                                f"To leave it empty: notes.remove with part 1-{max(total, 1)}.")
+    if not text.strip():  # nothing in it: the note stays, with its title
+        text = ""
     return saved(n, body=text, total=len(split_parts(text.strip("\n"))[0]),
-                 say=f"Note '{n['title']}' rewritten.")
+                 say=f"Note '{n['title']}' rewritten." if text else f"Note '{n['title']}' left with nothing in it.")
 
 
 @app.capability(

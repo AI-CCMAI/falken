@@ -67,6 +67,12 @@ class Sandbox(unittest.TestCase):
         self.assertTrue(r.ok, host.as_dict(r))
         return r
 
+    def sure(self, target, **args):
+        """A call that asks first: the user says yes."""
+        r = self.call(target, **args)
+        self.assertEqual(r.code, "CONFIRM_REQUIRED", host.as_dict(r))
+        return self.good(target, r.confirm, **args)
+
     def audit(self):
         with open(self.env["FALKEN_AUDIT"]) as fh:
             return [json.loads(line) for line in fh]
@@ -256,13 +262,24 @@ class NotesTest(Sandbox):
             source = f.read()
         self.assertEqual(re.findall(r"notes (?:show|get|add|remove|delete|find|list|create|change|restore|rewrite) ", source), [])
 
-    def test_rewriting_with_nothing_is_refused(self):
+    def test_rewriting_with_nothing_leaves_the_note_empty_once_the_user_says_yes(self):
         self.write("viaje", "# Viaje\n\n- bicis\n- museo\n")
         r = self.call("notes.rewrite", note="viaje", text="  \n")
-        self.assertEqual(r.code, "BAD_ARGS")
-        self.assertIn("notes.delete", r.hint)
-        self.assertIn("notes.remove with part 1-2", r.hint)
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        self.assertEqual(r.data["will"], "Leave the note 'Viaje' with nothing in it")
         self.assertIn("- bicis", self.text("viaje"))
+        self.good("notes.rewrite", r.confirm, note="viaje", text="  \n")
+        self.assertEqual(self.text("viaje"), "# Viaje\n")
+
+    def test_rewrite_asks_first_and_says_what_it_will_replace(self):
+        self.good("notes.create", title="Compra", text=SHOPPING)
+        r = self.call("notes.rewrite", note="compra", text="Nada.")
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        self.assertEqual(r.data["will"], "Replace everything the note 'Compra' says (5 parts) with a new text")
+        self.assertIn("tomates", self.text("compra"))
+        r = self.good("notes.rewrite", r.confirm, note="compra", text="Nada.")
+        self.assertIs(r.verified, True)
+        self.assertEqual(self.text("compra"), "# Compra\n\nNada.\n")
 
     def test_many_notes_are_listed_in_pages(self):
         for i in range(notes_app.MAX_LIST + 3):
@@ -405,7 +422,7 @@ class NotesTest(Sandbox):
 
     def test_rewrite_replaces_the_text_and_keeps_the_title(self):
         self.good("notes.create", title="Compra", text=SHOPPING)
-        r = self.good("notes.rewrite", note="compra", text="Nada que comprar.")
+        r = self.sure("notes.rewrite", note="compra", text="Nada que comprar.")
         self.assertIs(r.verified, True)
         self.assertEqual(self.text("compra"), "# Compra\n\nNada que comprar.\n")
 
@@ -470,7 +487,7 @@ class UndoTest(Sandbox):
         host.undo("notes")
         self.assertEqual(self.text("compra"), "# Compra\n\n- pan\n")
         # A new change after undoing is the next thing undone
-        self.good("notes.rewrite", note="compra", text="Otra cosa.")
+        self.sure("notes.rewrite", note="compra", text="Otra cosa.")
         self.assertEqual(host.undo("notes").data["undid"]["action"], "notes.rewrite")
         self.assertEqual(self.text("compra"), "# Compra\n\n- pan\n")
 
