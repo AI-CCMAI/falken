@@ -55,6 +55,11 @@ class FrameTest(unittest.TestCase):
         assert_fits(self, out, w, h)
         return rows(out)
 
+    def test_invisible_format_characters_are_dropped_like_control_ones(self):
+        text = "a\u200bb\u202ec\u2066d\ufeffe\x1b[31mf\tg"
+        got = "".join(ch for ch, _ in view.cells_of(text))
+        self.assertEqual(got, "abcde[31mf    g")  # (the escape itself is gone, as before)
+
     def test_document_layout(self):
         r = self.plain(DOC)
         self.assertEqual(r[0], "")
@@ -195,6 +200,48 @@ class FrameTest(unittest.TestCase):
         row = next(ln for ln in r if "cannot" in ln)
         self.assertEqual(len(row) - len(row.lstrip()), (60 - 21) // 2)
         self.assertIn("\x1b[2m", view.frame(None, 60, 20, message="x"))
+
+
+class RuntimeFolderTest(unittest.TestCase):
+    """The fallback folder in /tmp is used only if it is the user's own, real and private."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old = (dict(os.environ), tempfile.tempdir)
+        for k in ("FALKEN_RUNTIME", "XDG_RUNTIME_DIR"):
+            os.environ.pop(k, None)
+        tempfile.tempdir = self.tmp.name
+        self.path = os.path.join(self.tmp.name, f"falken-{os.getuid()}")
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.old[0])
+        tempfile.tempdir = self.old[1]
+        self.tmp.cleanup()
+
+    def test_it_is_made_private_and_then_used(self):
+        self.assertEqual(host.runtime_dir(), self.path)
+        self.assertEqual(os.stat(self.path).st_mode & 0o7777, 0o700)
+        self.assertEqual(host.runtime_dir(), self.path)
+
+    def test_a_link_or_a_wider_folder_is_refused(self):
+        os.mkdir(self.path, 0o755)
+        os.chmod(self.path, 0o755)
+        with self.assertRaises(OSError) as e:
+            host.runtime_dir()
+        self.assertIn("private folder", str(e.exception))
+        os.rmdir(self.path)
+        other = os.path.join(self.tmp.name, "other")
+        os.mkdir(other, 0o700)
+        os.symlink(other, self.path)
+        with self.assertRaises(OSError):
+            host.runtime_dir()
+
+    def test_a_view_that_cannot_use_it_says_so(self):
+        os.mkdir(self.path, 0o755)
+        os.chmod(self.path, 0o755)
+        self.assertIn("no safe place", host.open_view("notes", "Notes", "browse", {}))
+        self.assertEqual(host.read_view_request("notes"), None)
 
 
 class InputTest(unittest.TestCase):

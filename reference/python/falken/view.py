@@ -60,14 +60,14 @@ def text_width(s):
 
 
 def cells_of(s, attr=0):
-    """Cells of a string; tabs become spaces, control characters are dropped (an application
+    """Cells of a string; tabs become spaces, control and format characters are dropped (an application
     must not be able to send escape sequences to the terminal)."""
     out = []
     for ch in s:
         if ch == "\t":
             out.extend((" ", attr) for _ in range(4))
-        elif unicodedata.category(ch) == "Cc":
-            continue
+        elif unicodedata.category(ch) in ("Cc", "Cf"):
+            continue  # (zero-width and direction marks can hide or reorder what the user reads)
         else:
             out.append((ch, attr))
     return out
@@ -973,7 +973,11 @@ def main(argv=None):
 
     lock_fd = None  # kept open for the whole life: the lock goes with it
     if not args.once:
-        lock_fd = os.open(host.view_lock_path(args.app), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            lock_fd = os.open(host.view_lock_path(args.app), os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as e:
+            print(f"falken.view: {e}", file=sys.stderr)
+            return 2
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:

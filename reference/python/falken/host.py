@@ -34,6 +34,7 @@ import os
 import secrets
 import shlex
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -74,10 +75,28 @@ def runtime_dir():
     base = os.environ.get("FALKEN_RUNTIME")
     if not base:
         xdg = os.environ.get("XDG_RUNTIME_DIR")
-        base = os.path.join(xdg, "falken") if xdg else os.path.join(tempfile.gettempdir(),
-                                                                    f"falken-{os.getuid()}")
+        if xdg:
+            base = os.path.join(xdg, "falken")
+        else:
+            return own_private_dir(os.path.join(tempfile.gettempdir(), f"falken-{os.getuid()}"))
     os.makedirs(base, mode=0o700, exist_ok=True)
     return base
+
+
+def own_private_dir(path):
+    """A folder in a place anyone can write to (/tmp) is used only if it is a real folder (not a
+    link), is the user's and nobody else's can enter it. One that is there in another shape
+    may have been put by someone else: it is not used, and the error says why."""
+    try:
+        os.mkdir(path, 0o700)
+        os.chmod(path, 0o700)  # (a umask must not narrow it)
+    except FileExistsError:
+        pass
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
+        raise OSError(f"{path} is not a private folder of this user (a real folder, owned by them, "
+                      "mode 700): it is not used. Remove it, or set FALKEN_RUNTIME or XDG_RUNTIME_DIR.")
+    return path
 
 
 # --- The installed applications -------------------------------------------------
@@ -382,7 +401,10 @@ def start_apart(cmd, env):
 
 def open_view(app_name, title, cap_name, args):
     """Puts a view on the screen. None when it is there, or the reason it is not."""
-    write_view_request(app_name, {"call": cap_name, "args": args})
+    try:
+        write_view_request(app_name, {"call": cap_name, "args": args})
+    except OSError as e:
+        return f"there is no safe place for the window's files: {e}"
     if view_alive(app_name):
         return None  # the open window reads the new request by itself
     cmd = view_command(app_name, title)
@@ -409,7 +431,10 @@ def hide(app_name):
     if app_name not in load_manifests():
         return fail("UNKNOWN_APP", "Run: falken-host apps")
     was_open = view_alive(app_name)
-    write_view_request(app_name, {"close": True})
+    try:
+        write_view_request(app_name, {"close": True})
+    except OSError as e:
+        return fail("NO_RUNTIME", f"There is no safe place for the window's files: {e}")
     return Result(data={"closed": was_open},
                   say="Closed." if was_open else "Nothing was on the screen.")
 
