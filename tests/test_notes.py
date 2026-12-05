@@ -27,6 +27,15 @@ FAKE_VIEW = ("import fcntl, json, os, sys, time\n"
              "    time.sleep(0.05)\n")
 
 
+def bare(parts):
+    """The parts of a note without the fence the agent gets them in (and it must be there)."""
+    out = {}
+    for ref, text in parts.items():
+        assert text.startswith("<note-text>") and text.endswith("</note-text>"), text
+        out[ref] = text[len("<note-text>"):-len("</note-text>")]
+    return out
+
+
 class Sandbox(unittest.TestCase):
     """Every test has its own notes folder, log and state."""
 
@@ -72,7 +81,7 @@ class Sandbox(unittest.TestCase):
             fh.write(text)
 
     def parts(self, note):
-        return list(self.good("notes.get", note=note).data["parts"].values())
+        return list(bare(self.good("notes.get", note=note).data["parts"]).values())
 
 
 class ProfileTest(Sandbox):
@@ -160,7 +169,7 @@ class NotesTest(Sandbox):
     def test_get_gives_numbered_parts(self):
         self.good("notes.create", title="Compra", text=SHOPPING)
         d = self.good("notes.get", note="compra").data
-        self.assertEqual(d["parts"], {"1": "Para el sábado, en el mercado.", "2": "- pan", "3": "- leche",
+        self.assertEqual(bare(d["parts"]), {"1": "Para el sábado, en el mercado.", "2": "- pan", "3": "- leche",
                                       "4": "- tomates", "5": "Preguntar por el queso de oveja."})
         self.assertEqual((d["total"], d["title"]), (5, "Compra"))
 
@@ -179,7 +188,7 @@ class NotesTest(Sandbox):
         self.write("coche", "# Coche\n\nITV antes del 30 de marzo.\n\nMatrícula 4821 KLM.\n")
         self.write("compra", "# Lista de la compra\n\n- pan\n- leche\n")
         r = self.good("notes.find", words="matricula")
-        self.assertEqual([(n["id"], n["found"]) for n in r.data["notes"]], [("coche", {"2": "Matrícula 4821 KLM."})])
+        self.assertEqual([(n["id"], bare(n["found"])) for n in r.data["notes"]], [("coche", {"2": "Matrícula 4821 KLM."})])
         # the words that say nothing ("de", "mi") do not count; a title is searched too
         r = self.good("notes.find", words="la matrícula de mi coche")
         self.assertEqual([n["id"] for n in r.data["notes"]], ["coche"])
@@ -531,7 +540,7 @@ class ViewTest(Sandbox):
         self.assertEqual(r.view["kind"], "document")
         self.assertEqual(r.view["title"], "Compra")
         self.assertEqual({p["ref"]: p["text"] for p in r.view["parts"]},
-                         self.good("notes.get", note="compra").data["parts"])
+                         bare(self.good("notes.get", note="compra").data["parts"]))
         self.assertEqual(r.data, self.good("notes.get", note="compra").data)  # the agent never has to guess it
         r = host.call("notes.browse", {}, views=False)
         self.assertEqual(r.view["kind"], "list")
@@ -548,7 +557,7 @@ class ViewTest(Sandbox):
         self.good("notes.create", title="Compra", text=SHOPPING)
         r = self.good("notes.find", words="la matrícula del coche")
         self.assertEqual([n["id"] for n in r.data["notes"]], ["coche"])
-        self.assertEqual(r.data["notes"][0]["found"], {"1": "Matrícula 4821 KLM"})
+        self.assertEqual(bare(r.data["notes"][0]["found"]), {"1": "Matrícula 4821 KLM"})
         self.assertEqual(self.call("notes.find").code, "BAD_ARGS")
         tools = {t["name"]: t for t in host.describe_app("notes")["tools"]}
         self.assertEqual(list(tools["list"]["inputSchema"]["properties"]), ["offset"])

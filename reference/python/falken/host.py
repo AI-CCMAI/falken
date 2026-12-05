@@ -28,6 +28,7 @@ plus `say` (a summary to be spoken), `verified` and `undo` when there are any.
 """
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import secrets
@@ -129,6 +130,13 @@ def _pending_file():
     return os.path.join(state_dir(), "pending.json")
 
 
+def _key(token):
+    """What is kept of a token: its hash. A pending confirmation is a file of the user's
+    folder, which a program of the assistant may manage to read; the token itself only
+    travels to the one who asks the user (osyr-chat), so what is on disk is no use to repeat it."""
+    return hashlib.sha256(str(token).encode("utf-8")).hexdigest()
+
+
 def _load_pending():
     try:
         with open(_pending_file(), encoding="utf-8") as fh:
@@ -142,7 +150,7 @@ def _load_pending():
 def _save_pending(pending):
     os.makedirs(state_dir(), mode=0o700, exist_ok=True)
     tmp = _pending_file() + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
         json.dump(pending, fh)
     os.replace(tmp, _pending_file())
 
@@ -438,7 +446,7 @@ def _call(client, app_name, cap_name, args, token, request, views=True, undoes=N
             else:
                 will = {"will": f"run {app_name}.{cap_name}", "args": entry["args"]}
             token = secrets.token_hex(4)
-            pending[token] = {"target": f"{app_name}.{cap_name}", "args": args,
+            pending[_key(token)] = {"target": f"{app_name}.{cap_name}", "args": args,
                               "expires": time.time() + TOKEN_TTL}
             _save_pending(pending)
             audit({"event": "confirmation_requested", **entry})
@@ -446,7 +454,7 @@ def _call(client, app_name, cap_name, args, token, request, views=True, undoes=N
                        f"Ask the user. Only if they say yes, run again with --confirm {token}")
             r.confirm = token
             return r
-        p = pending.pop(token, None)
+        p = pending.pop(_key(token), None)
         _save_pending(pending)
         if p is None or p["target"] != f"{app_name}.{cap_name}" or p["args"] != args:
             audit({"event": "confirmation_rejected", **entry,
