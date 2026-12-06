@@ -7,6 +7,7 @@ reference/python/falken/
   app.py      helper to write an application (an MCP server over stdio)
   host.py     the host: permission by risk, confirmation, checks, log, undo, views
   view.py     the window of a view: a terminal that draws what a capability answers
+  picture.py  pictures in that window: scaled by ffmpeg, written as sixel
   mcp.py      JSON-RPC over stdio, written by hand (no MCP SDK)
   result.py   the short answer: the contract of `osyr --json` plus say, undo and view
 apps/
@@ -14,6 +15,8 @@ apps/
   notes/notes_app.py    Notes: Markdown files in ~/Notes
   agenda.json           manifest of Agenda
   agenda/agenda_app.py  Agenda: one iCalendar file, ~/Calendar/agenda.ics
+  photos.json           manifest of Photos
+  photos/photos_app.py  Photos: the photos in ~/Pictures, albums as lists in ~/Pictures/Albums
 bin/falken-host         launcher from the repository
 tests/                  end-to-end tests over real MCP
 ```
@@ -106,3 +109,35 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
 - **Reminders are the event's alarm** (`VALARM`); a whole-day one is counted from 9:00 of its day. Showing them is the host's: the application gives `notices(from, to)` to whoever keeps the clock.
 - **Undo per change.** Each change keeps the events it touched as they were (`~/Calendar/.versions/<stamp>.json`); its undo puts them back, and undoing that is a change too.
 - Deleting asks, with what will go said whole ("every day it repeats", or the one day); nothing else asks. Two appointments at the same time are allowed: the answer says so.
+
+## What Photos decided (6 Dec 2026)
+
+- **The photos are never changed.** Photos only reads them: no rename, no move, no rotation written back. An album is
+  a list, `~/Pictures/Albums/<name>.m3u8` (`#EXTM3U`, `#PLAYLIST:<name>`, a path per line, relative to the album
+  when the photo is inside Pictures), so a photo can be in several albums and nothing is copied. Folders the user
+  made are not albums but are found by their names.
+- **When, from the photo itself.** The Exif block (DateTimeOriginal, GPS), read by hand from JPEG, PNG (`eXIf`),
+  WebP and TIFF; else a date in the name (`IMG_20250812_...`, WhatsApp's); else the file's time, and then the answer
+  says that date may be when it was copied. HEIC has no reader yet: its date is the name's or the file's.
+- **Where, from names.** No map offline: a place is the words of the folders and the file's name ("Playa 2025"). A
+  short table of words that name the same thing in several languages (beach, playa, plage...) lets "the beach" find
+  "Playa 2025". GPS is given only as coordinates, and a hint says so.
+- **Dates in words** (English, Spanish, some French and German): August, agosto de 2024, last summer, el año pasado,
+  12 August 2025. A month or a season without its year is the newest one that has photos, and the hint says which
+  year it took. A date among the words is read too ("beach in August").
+- **"These" and "the third one" are numbers.** Every answer numbers the photos; the last ones found or shown are
+  remembered (`~/.cache/falken/photos-last.json`), and `album_add` takes them, all or by number. The window's repeated
+  calls do not change them: the window starts the application with `FALKEN_CALLER=view` (a rule for any application
+  that remembers what the agent asked last). Showing one photo by number keeps "these" as they were.
+- **Six capabilities offered** (`find`, `show`, `albums`, `album_add`, `album_remove`, `album_delete`), names that
+  are not words of the user's photos. Deleting an album asks and says the photos stay. Every album change keeps the
+  album as it was (`~/Pictures/Albums/.versions`), and undo puts it back.
+- **An index** (`~/.cache/falken/photos-index.json`, by path, size and time of the file) so that thousands are
+  listed without reading them again. Hidden folders and links are left out; a photo is a regular file.
+- **Pictures in the view.** A part of a document may carry an `image` (an absolute path). When the terminal shows
+  sixel (asked with `CSI c`, or `FALKEN_SIXEL=1`/`0`) and ffmpeg is there (`FALKEN_FFMPEG` names another), the window
+  leaves rows for it, ffmpeg scales it into them (it also turns it as its Exif says), and the window writes sixel
+  itself: a fixed palette (6x6x6 and 24 greys), only the rows on the screen. Otherwise the part shows its file's name.
+  ffmpeg gets the photo as a file the window opened (`pipe:N`, no link followed) and the reader its first bytes name
+  (`jpeg_pipe`, `png_pipe`...): never the name on a command line, never a format that opens other files. Every other
+  view is drawn as before.
