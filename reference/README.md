@@ -12,6 +12,8 @@ reference/python/falken/
 apps/
   notes.json            manifest: name, description and the command that starts the application
   notes/notes_app.py    Notes: Markdown files in ~/Notes
+  agenda.json           manifest of Agenda
+  agenda/agenda_app.py  Agenda: one iCalendar file, ~/Calendar/agenda.ics
 bin/falken-host         launcher from the repository
 tests/                  end-to-end tests over real MCP
 ```
@@ -95,3 +97,12 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
 - Ask the first time a capability with `falken/network` is used.
 - Views beyond a document and a list (a table, a form to confirm or choose among options), and MCP Apps for hosts that have a browser.
 - Choosing in a view by voice ("the second one"): today the agent does it through the capability.
+
+## What Agenda decided (6 Dec 2026)
+
+- **One standard file.** `~/Calendar/agenda.ics`, iCalendar as every calendar program writes it; what Agenda does not use (time zones, to-dos, other programs' fields) is written back as it was read, and an event another program wrote is read like the rest (a time zone, a UTC time, a repeating one with days moved or taken out).
+- **Days and times as the user said them.** `when` takes "tuesday 17:00", "mañana a las 5 de la tarde", "15 décembre", "2026-12-15 17:00" (English, Spanish, French, German), and every answer writes the date out whole ("Tue 2026-12-08 17:00-18:00"): the model never has to know what day it is, nor count days. What cannot be read is refused with an example; a weekday that does not match the date given ("martes 9" when the 9th is a Wednesday) is refused with "ask the user".
+- **An appointment is named by a short id** (a hash of its UID, the same for every day of a repeating one) or by words of its title; `day` picks one of several, and for a repeating one names the one day meant. Changing one day of a repeating one writes it apart as the standard says (`RECURRENCE-ID`); taking one day out, an `EXDATE`; both in the form of the event's own start, so other programs see them.
+- **Reminders are the event's alarm** (`VALARM`); a whole-day one is counted from 9:00 of its day. Showing them is the host's: the application gives `notices(from, to)` to whoever keeps the clock.
+- **Undo per change.** Each change keeps the events it touched as they were (`~/Calendar/.versions/<stamp>.json`); its undo puts them back, and undoing that is a change too.
+- Deleting asks, with what will go said whole ("every day it repeats", or the one day); nothing else asks. Two appointments at the same time are allowed: the answer says so.

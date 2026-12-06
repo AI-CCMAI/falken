@@ -1,0 +1,5 @@
+{
+  "name": "agenda",
+  "description": "the user's agenda: appointments, meetings, birthdays and anything with a day. For what they ask to put on a day, what they have on a day, when something is, and to move or delete an appointment",
+  "command": ["python3", "{dir}/agenda/agenda_app.py"]
+}
