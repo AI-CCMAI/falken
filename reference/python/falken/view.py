@@ -7,6 +7,11 @@ list); this program calls that capability again and again, as the request file s
 (host.view_request_path), and draws what comes back. Only the terminal's own colours are
 used: bold, dim, italic and reverse.
 
+A part of a document may carry an `image`: the path of a picture. When the terminal shows
+pictures (sixel: foot does) and ffmpeg is there, the picture is drawn above the part's text
+(falken.picture); otherwise the part shows the file's name. FALKEN_SIXEL=0 or 1 says it
+instead of asking the terminal.
+
 Rendering is pure (`layout`, `frame`) and knows nothing about the terminal; `Viewer` holds
 the state (scroll, selection, back stack); `Screen` is the only part that touches termios.
 Python standard library only, no curses.
@@ -25,7 +30,7 @@ import time
 import tty
 import unicodedata
 
-from . import META_RISK, META_VIEW, host, mcp
+from . import META_RISK, META_VIEW, host, mcp, picture
 
 POLL = 0.3          # seconds between two calls of the capability
 MARK_SECONDS = 4.0  # how long a changed part stays marked
@@ -310,11 +315,12 @@ def render_block(kind, data, tw):
 
 class Line:
     """One row of the body. `part` is the index of the part or item it belongs to (-1 for a
-    blank separator); `ref` is set on the first row of a part only."""
-    __slots__ = ("cells", "ref", "part")
+    blank separator); `ref` is set on the first row of a part only. `image` is (path, row,
+    rows) on the rows a picture takes."""
+    __slots__ = ("cells", "ref", "part", "image")
 
-    def __init__(self, cells, ref=None, part=-1):
-        self.cells, self.ref, self.part = cells, ref, part
+    def __init__(self, cells, ref=None, part=-1, image=None):
+        self.cells, self.ref, self.part, self.image = cells, ref, part, image
 
     @property
     def text(self):
@@ -327,8 +333,28 @@ def _items(view):
     return [p for p in got if isinstance(p, dict)] if isinstance(got, list) else []
 
 
-def layout(view, width_, numbers=True):
-    """The body of a view as a list of Line, for a window `width_` columns wide."""
+def image_of(part):
+    img = part.get("image")
+    return img if isinstance(img, str) and img else None
+
+
+def image_rows(path, text, tw, pictures):
+    """The rows of a part with a picture: `pictures` empty rows for it, and its text below; with no
+    pictures, its file's name with the text."""
+    caption = " ".join(text.split())
+    if pictures > 0:
+        rows = [([], (path, i, pictures)) for i in range(pictures)]
+        if caption:
+            rows += [(ln, None) for ln in wrap(cells_of(caption, DIM), tw)]
+        return rows
+    name = " ".join(os.path.basename(path).split())
+    label = caption if name and name in caption else (name + ("  " + caption if caption else ""))
+    return [(ln, None) for ln in wrap(cells_of("▣ ", DIM) + cells_of(label), tw)]
+
+
+def layout(view, width_, numbers=True, pictures=0):
+    """The body of a view as a list of Line, for a window `width_` columns wide. pictures: the rows a
+    part's picture takes (0: its file's name instead)."""
     tw = max(1, width_ - LEFT - RIGHT)
     items = _items(view)
     out = []
@@ -349,6 +375,15 @@ def layout(view, width_, numbers=True):
         return out
     prev_last = None
     for k, part in enumerate(items):
+        img = image_of(part)
+        if img:
+            if prev_last is not None:
+                out.append(Line([]))
+            prev_last = "image"
+            for n, (cells, image) in enumerate(image_rows(img, str(part.get("text", "")), tw, pictures)):
+                ref = str(part.get("ref", "")) if n == 0 and numbers else None
+                out.append(Line(cells, ref, k, image))
+            continue
         bl = blocks(str(part.get("text", "")))
         rows = []
         for n, (kind, data) in enumerate(bl):
@@ -389,9 +424,9 @@ def fit_scroll(scroll, rows, body_h, selected_row=None):
 # --- A frame ---------------------------------------------------------------------------
 
 def frame(view, width_, height, *, numbers=True, scroll=0, selected=0, marked=(), back=False,
-          message=None, plain=False):
+          message=None, plain=False, pictures=0):
     """The whole window as one string of exactly `height` lines. With plain=True there are no
-    escape sequences at all."""
+    escape sequences at all. The rows of pictures are left empty (Screen draws them)."""
     width_, height = max(1, width_), max(1, height)
     view = view if isinstance(view, dict) else None
     is_list = bool(view) and view.get("kind") == "list"
@@ -417,7 +452,7 @@ def frame(view, width_, height, *, numbers=True, scroll=0, selected=0, marked=()
     tw = width_ - LEFT - RIGHT
     body_h = body_height(height)
     rows[1] = pad_to_and(rows[1], LEFT, cut(title, tw))
-    lines = [] if message else (layout(view, width_, numbers) if view else [])
+    lines = [] if message else (layout(view, width_, numbers, pictures) if view else [])
     if message:
         text = cut(cells_of(" ".join(message.split()), DIM), width_ - 2)
         r = body_h // 2
@@ -586,7 +621,8 @@ class Source:
             args = {}
         try:
             if self.client is None:
-                self.client = host.connect(self.manifest)
+                # (the application is told these calls are the window's: they are not the agent's requests)
+                self.client = host.connect(self.manifest, {"FALKEN_CALLER": "view"})
             if self.tools is None:
                 self.tools = {t.get("name"): t for t in self.client.list_tools()}
             meta = (self.tools.get(call) or {}).get("_meta") or {}
@@ -625,6 +661,7 @@ class Viewer:
         self.numbers = True
         self.refetch = False   # call the capability now, do not wait for the next poll
         self.dirty = True
+        self.sixel = False     # the terminal shows pictures
         self._reset(None)
 
     def _reset(self, req):
@@ -661,11 +698,38 @@ class Viewer:
             self.dirty = True
 
     def lines(self):
-        key = (id(self.view), self.size[0], self.numbers)
+        pictures = self.picture_rows()
+        key = (id(self.view), self.size[0], self.numbers, pictures)
         if self._lines_key != key:
-            self._lines = layout(self.view, self.size[0], self.numbers) if self.view else []
+            self._lines = layout(self.view, self.size[0], self.numbers, pictures) if self.view else []
             self._lines_key = key
         return self._lines
+
+    def picture_rows(self):
+        """Rows a picture takes: the whole window for one, half of it each for several; 0 when the
+        terminal shows no pictures."""
+        w, h = self.size
+        if not self.sixel or not self.view or self.view.get("kind") != "document" or w < 30 or h < 8:
+            return 0
+        n = sum(1 for p in _items(self.view) if image_of(p))
+        if not n:
+            return 0
+        bh = body_height(h)
+        return max(3, bh - 2) if n == 1 else max(3, (bh - 3) // 2)
+
+    def placements(self):
+        """The pictures on the screen now: [(screen row from 0, path, first row of the picture, rows
+        shown, rows it takes)]."""
+        if self.message or not self.picture_rows():
+            return []
+        bh = body_height(self.size[1])
+        out = {}
+        for k, ln in enumerate(self.lines()[self.scroll:self.scroll + bh]):
+            if ln.image:
+                path, i, total = ln.image
+                got = out.setdefault((ln.part, path), [3 + k, i, 0, total])
+                got[2] += 1
+        return [(row, path, first, count, total) for (_, path), (row, first, count, total) in out.items()]
 
     def body_h(self):
         return max(1, body_height(self.size[1]))
@@ -783,7 +847,8 @@ class Viewer:
         self._clamp()
         w, h = self.size
         return frame(self.view, w, h, numbers=self.numbers, scroll=self.scroll, selected=self.selected,
-                     marked=self.marks.keys(), back=bool(self.back), message=self.message)
+                     marked=self.marks.keys(), back=bool(self.back), message=self.message,
+                     pictures=self.picture_rows())
 
 
 # --- The terminal ----------------------------------------------------------------------
@@ -801,6 +866,41 @@ def terminal_size(fd=1):
         except OSError:
             continue
     return 80, 24
+
+
+def cell_pixels(fd=1):
+    """(width, height) of a character cell in pixels, if the terminal says it; else None."""
+    try:
+        rows, cols, xp, yp = struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8))
+    except OSError:
+        return None
+    if rows and cols and xp and yp:
+        return max(1, xp // cols), max(1, yp // rows)
+    return None
+
+
+DA1 = re.compile(rb"\x1b\[\?([\d;]*)c")
+CELL = re.compile(rb"\x1b\[6;(\d+);(\d+)t")
+
+
+def read_probe(data):
+    """(sixel?, cell size or None, the rest) of what a terminal answered to CSI 16 t and CSI c."""
+    m = DA1.search(data)
+    sixel = bool(m) and "4" in m.group(1).decode("ascii").split(";")
+    c = CELL.search(data)
+    cell = (int(c.group(2)), int(c.group(1))) if c and int(c.group(1)) and int(c.group(2)) else None
+    rest = CELL.sub(b"", DA1.sub(b"", data))
+    return sixel, cell, rest
+
+
+def wants_pictures():
+    """True or False when FALKEN_SIXEL says it, None to ask the terminal."""
+    v = (os.environ.get("FALKEN_SIXEL") or "").strip().lower()
+    if v in ("1", "yes", "on", "true"):
+        return True
+    if v in ("0", "no", "off", "false"):
+        return False
+    return None
 
 
 def write_all(fd, text):
@@ -824,6 +924,72 @@ class Screen:
         self.viewer = Viewer(app_name)
         self.saved = None
         self.wake_r = self.wake_w = None
+        self.cell = (10, 20)   # pixels of a character cell
+        self.pending = b""     # keys read while asking the terminal
+        self.pixels = {}       # (path, size, time, box) -> (w, h, rgb) or None
+        self.sixels = {}       # (that, top, rows) -> the sixel text
+
+    def _probe(self):
+        """Whether the terminal shows pictures, and the size of its cells: asked once, at the start."""
+        said = wants_pictures()
+        cell = cell_pixels()
+        sixel = said
+        if said is not False and picture.ffmpeg():
+            write_all(1, "\x1b[16t\x1b[c")
+            data, deadline = b"", time.monotonic() + 0.5
+            while time.monotonic() < deadline and not DA1.search(data):
+                ready, _, _ = select.select([0], [], [], max(0.0, deadline - time.monotonic()))
+                if not ready:
+                    break
+                chunk = os.read(0, 4096)
+                if not chunk:
+                    break
+                data += chunk
+            asked, told, self.pending = read_probe(data)
+            sixel = asked if said is None else said
+            cell = cell or told
+        self.viewer.sixel = bool(sixel) and bool(picture.ffmpeg())
+        self.cell = cell or self.cell
+
+    def _picture(self, path, box_w, box_h):
+        try:
+            st = os.stat(path)
+        except (OSError, ValueError, TypeError):
+            return None, None
+        key = (path, st.st_size, st.st_mtime_ns, box_w, box_h)
+        if key not in self.pixels:
+            if len(self.pixels) > 32:
+                self.pixels.clear()
+                self.sixels.clear()
+            self.pixels[key] = picture.load(path, box_w, box_h)
+        return key, self.pixels[key]
+
+    def _draw_pictures(self):
+        """Draws the pictures over the empty rows the text left for them: only the rows on the screen
+        (a band of six pixel rows never reaches the row below)."""
+        cw, ch = cell_pixels() or self.cell
+        w = self.viewer.size[0]
+        tw = max(1, w - LEFT - RIGHT)
+        out = []
+        for row, path, first, count, total in self.viewer.placements():
+            key, px = self._picture(path, tw * cw, total * ch)
+            if px is None:
+                if first == 0:
+                    name = cut(cells_of(os.path.basename(str(path)), DIM), tw)
+                    out.append(f"\x1b[{row + 1};{LEFT + 1}H" + render_cells(cells_of("▣ ", DIM) + name, False))
+                continue
+            pw, ph, rgb = px
+            top = first * ch
+            rows = min(count * ch, ph - top)
+            rows -= rows % 6
+            if rows <= 0:
+                continue
+            skey = (key, top, rows)
+            if skey not in self.sixels:
+                self.sixels[skey] = picture.sixel(*picture.crop(pw, ph, rgb, top, rows))
+            out.append(f"\x1b[{row + 1};{LEFT + 1}H" + self.sixels[skey])
+        if out:
+            write_all(1, "".join(out))
 
     def _signals(self):
         def stop(signum, frame_):
@@ -848,6 +1014,7 @@ class Screen:
             self.saved = termios.tcgetattr(0)
             tty.setcbreak(0)
             write_all(1, self.ENTER)
+            self._probe()
             return self._loop()
         except Quit:
             return 0
@@ -872,11 +1039,13 @@ class Screen:
         text = self.viewer.render()
         if text != last:
             write_all(1, "\x1b[H" + text.replace("\n", "\r\n"))
+            if self.viewer.sixel:
+                self._draw_pictures()
         self.viewer.dirty = False
         return text
 
     def _loop(self):
-        v, buf, last, next_poll = self.viewer, b"", None, 0.0
+        v, buf, last, next_poll = self.viewer, self.pending, None, 0.0
         while True:
             now = time.monotonic()
             v.resize(*terminal_size())

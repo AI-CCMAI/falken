@@ -122,8 +122,9 @@ def load_manifests():
     return apps
 
 
-def connect(manifest):
+def connect(manifest, extra_env=None):
     env = dict(os.environ)
+    env.update(extra_env or {})
     env["PYTHONPATH"] = os.pathsep.join(p for p in (LIB_DIR, env.get("PYTHONPATH")) if p)
     return mcp.Client(manifest["command"], env=env)
 
