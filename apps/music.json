@@ -1,0 +1,5 @@
+{
+  "name": "music",
+  "description": "the user's music: their songs, artists, albums and playlists. To play something, to pause, skip or change the volume of what is playing, to know what is playing, and to make playlists",
+  "command": ["python3", "{dir}/music/music_app.py"]
+}

@@ -106,3 +106,25 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
 - **Reminders are the event's alarm** (`VALARM`); a whole-day one is counted from 9:00 of its day. Showing them is the host's: the application gives `notices(from, to)` to whoever keeps the clock.
 - **Undo per change.** Each change keeps the events it touched as they were (`~/Calendar/.versions/<stamp>.json`); its undo puts them back, and undoing that is a change too.
 - Deleting asks, with what will go said whole ("every day it repeats", or the one day); nothing else asks. Two appointments at the same time are allowed: the answer says so.
+
+## What Music decided (6 Dec 2026)
+
+- **The user's own files, never changed.** Songs are looked for in `~/Music` (`$MUSIC_DIR`) and on every stick
+  plugged in (`/run/media/<user>`, `$MUSIC_MEDIA`); links are not followed. Who sings, the album and the track come
+  from the file's own tags (ID3v2.2-2.4, FLAC and Ogg/Opus comments, read here with the standard library), or from
+  its folders (`Artist/Album/03 Title.mp3`). What was read is kept in `~/.cache/falken/music-index.json` by size
+  and time, so a big collection is read once.
+- **Find and play in one step.** `play` takes the user's own words (an artist, a song, an album, a playlist, or
+  nothing for a bit of everything): a small model does not have to search first and pass ids. A whole artist and
+  "a bit of everything" are mixed up; an album plays in its order.
+- **A player that outlives the command.** The only part of an application that does: `music_player.py`, started
+  as a systemd user unit (or a process of its own session), plays the list with ffmpeg straight to the sound
+  server (MP3, FLAC, Ogg, Opus, AAC in OSYR's image) and takes orders through a file and a signal. It ends by
+  itself at the end of the list, on `stop`, or after five songs in a row that cannot be played. A song's path
+  reaches ffmpeg as `file:<path>`: never read as an option or another protocol.
+- **One capability for what is playing.** `control` (pause, resume, next, previous, louder, quieter, stop):
+  louder and quieter move the computer's volume, as its keys do, up to 100 %.
+- **Playlists are `.m3u8` files** in `~/Music/Playlists`, which any player reads. Making one, or adding to it,
+  keeps the version before (`.versions`) and undoes; deleting one asks, and only the list goes, never a song.
+- **Seven capabilities** (find, play, control, playing, show, playlist, delete), named so that none is also a
+  word the user says about their music ("list" would be).
