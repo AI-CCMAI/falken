@@ -110,7 +110,10 @@ class ProfileTest(Sandbox):
         self.assertTrue(tools["press"]["_meta"]["falken/preview"])
         for name in ("open", "follow"):
             self.assertTrue(tools[name]["_meta"]["falken/address"], name)
+        # What a page says is the open world, not the user's own data (an OS searching the user's data leaves these out)
+        for name in ("open", "follow", "read", "find", "back", "forward", "reload"):
             self.assertTrue(tools[name]["_meta"]["falken/network"], name)
+            self.assertTrue(tools[name]["annotations"]["openWorldHint"], name)
 
 
 class AddressTest(unittest.TestCase):
