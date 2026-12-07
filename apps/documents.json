@@ -1,0 +1,5 @@
+{
+  "name": "documents",
+  "description": "the user's documents: letters, reports and other written documents (.odt, saved as PDF or Word when asked), and reading .docx, .pdf and .txt files in Documents and Downloads. For writing a letter or a document, changing it, how its pages look, and making a PDF of it",
+  "command": ["python3", "{dir}/documents/documents_app.py"]
+}

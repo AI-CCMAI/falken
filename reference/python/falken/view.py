@@ -221,13 +221,24 @@ TASK = re.compile(r"^\[([ xX])\](?:\s+(.*))?$")
 QUOTE = re.compile(r"^\s{0,3}>\s?(.*)$")
 
 
+TABLE_ROW = re.compile(r"^\s{0,3}\|")
+TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
+
+
 def _starts_block(line):
     return bool(HEADING.match(line) or RULE.match(line) or ITEM.match(line) or FENCE.match(line)
-                or QUOTE.match(line))
+                or QUOTE.match(line) or TABLE_ROW.match(line))
+
+
+def table_cells(line):
+    s = line.strip()
+    s = s[1:] if s.startswith("|") else s
+    s = s[:-1] if s.endswith("|") and not s.endswith("\\|") else s
+    return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", s)]
 
 
 def blocks(text):
-    """The blocks of a part: (kind, data) with kind in heading, item, quote, rule, code, para."""
+    """The blocks of a part: (kind, data) with kind in heading, item, quote, rule, code, table, para."""
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     out, i = [], 0
     while i < len(lines):
@@ -244,6 +255,17 @@ def blocks(text):
                 i += 1
             i += 1  # the closing fence
             out.append(("code", body))
+            continue
+        if TABLE_ROW.match(line):
+            rows, header = [], False
+            while i < len(lines) and TABLE_ROW.match(lines[i]):
+                if TABLE_SEP.match(lines[i]):
+                    header = header or len(rows) == 1
+                else:
+                    rows.append(table_cells(lines[i]))
+                i += 1
+            if rows:
+                out.append(("table", (rows, header)))
             continue
         if RULE.match(line):
             out.append(("rule", None))
@@ -293,6 +315,8 @@ def render_block(kind, data, tw):
     if kind == "quote":
         prefix = [("│", DIM), (" ", DIM)]
         return [prefix + ln for ln in wrap(with_attr(inline(data), DIM), tw - 2)]
+    if kind == "table":
+        return render_table(*data, tw)
     if kind == "item":
         indent, marker, text = data
         attr = 0
@@ -309,6 +333,29 @@ def render_block(kind, data, tw):
         lines = wrap(with_attr(inline(text), attr), tw - width(head))
         return [(head if k == 0 else pad) + ln for k, ln in enumerate(lines)]
     return [[]]
+
+
+def render_table(rows, header, tw):
+    """A table as aligned columns, two spaces apart; a column too wide for the window is cut, the widest first.
+    The header row is bold and underlined by a dim line."""
+    n = max(len(r) for r in rows)
+    cells = [[inline(" ".join(c.split())) for c in r] + [[]] * (n - len(r)) for r in rows]
+    widths = [max(width(r[k]) for r in cells) for k in range(n)]
+    room = max(n, tw - 2 * (n - 1))
+    while sum(widths) > room and max(widths) > 1:
+        widths[widths.index(max(widths))] -= 1
+    out = []
+    for k, r in enumerate(cells):
+        line = []
+        for j, c in enumerate(r):
+            c = cut(c, widths[j])
+            if k == 0 and header:
+                c = with_attr(c, BOLD)
+            line += c + [(" ", 0)] * (widths[j] - width(c) + (2 if j < n - 1 else 0))
+        out.append(clip(line, tw))
+        if k == 0 and header:
+            out.append([("─", DIM)] * min(tw, sum(widths) + 2 * (n - 1)))
+    return out
 
 
 # --- Layout ----------------------------------------------------------------------------

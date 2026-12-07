@@ -149,6 +149,19 @@ class FrameTest(unittest.TestCase):
         self.assertEqual(len(rows(out)), 12)
         self.assertTrue(all(ln.endswith("\x1b[K") for ln in rows(out)))
 
+    def test_a_table_is_drawn_as_aligned_columns(self):
+        r = self.plain(doc("| Proveedor | Precio |\n|---|---|\n| A | 100 € |\n| Bricolaje Sur | 1.200 € |"), w=60, h=12)
+        self.assertEqual(r[3][5:], "Proveedor      Precio")
+        self.assertEqual(r[4][5:], "─" * 22)
+        self.assertEqual(r[5][5:], "A              100 €")
+        self.assertEqual(r[6][5:], "Bricolaje Sur  1.200 €")
+        self.assertEqual(view.blocks("| a | b \\| c |")[0], ("table", ([["a", "b | c"]], False)))
+        narrow = self.plain(doc("| " + "x" * 50 + " | " + "y" * 50 + " |"), w=40, h=12)
+        self.assertLessEqual(len(narrow[3]), 40)
+        self.assertIn("…", narrow[3])
+        styled = view.frame(doc("| H |\n|---|\n| v |"), 40, 12)
+        self.assertIn("\x1b[1mH", styled)
+
     def test_code_block_is_cut_not_wrapped(self):
         r = self.plain(doc("```\n" + "y" * 100 + "\n```"), w=40, h=12)
         self.assertEqual(r[3][5:], "y" * 32 + "…")

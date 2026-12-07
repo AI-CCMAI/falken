@@ -17,6 +17,8 @@ apps/
   agenda/agenda_app.py  Agenda: one iCalendar file, ~/Calendar/agenda.ics
   photos.json           manifest of Photos
   photos/photos_app.py  Photos: the photos in ~/Pictures, albums as lists in ~/Pictures/Albums
+  documents.json        manifest of Documents
+  documents/            Documents: OpenDocument text (.odt) in ~/Documents; docodf.py writes and reads it
 bin/falken-host         launcher from the repository
 tests/                  end-to-end tests over real MCP
 ```
@@ -164,3 +166,33 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
   ffmpeg gets the photo as a file the window opened (`pipe:N`, no link followed) and the reader its first bytes name
   (`jpeg_pipe`, `png_pipe`...): never the name on a command line, never a format that opens other files. Every other
   view is drawn as before.
+
+## What Documents decided (7 Dec 2026)
+
+Built to OSYR's office plan (`docs/OFFICE-PLAN.md` there). Proposed, not yet confirmed.
+
+- **OpenDocument, written by hand.** A document is an `.odt` in `~/Documents` named after its title (`Letter to Ana.odt`),
+  written with `zipfile` and XML templates (no library): headings 1-3, paragraphs with their line ends (an address),
+  bold, italic, underline, links, bulleted and numbered lists (two levels), tables with a header row, page breaks, a
+  table of contents without page numbers, page size and orientation, margins, font and size, page numbers, and three
+  looks (plain, letter, report). The agent writes and reads Markdown; `meta:generator` is `Falken Office 1` and the
+  layout is kept in a `meta:user-defined` field, so the file reads back exactly. Checked against real LibreOffice
+  (`LibreOfficeTest`, run when `FALKEN_LO_CONVERT` names a converter): PDF and Word copies are made and say the same,
+  and the file LibreOffice saves again reads back as the same parts.
+- **Parts as in Notes.** Each paragraph, heading, list item and table is a numbered part; `add`, `change` (one part
+  or a run of them, form included: `## ...` makes a heading), `remove`, `layout`. Every change keeps the file before
+  it in `~/Documents/.versions/<name>/`; undo is `revert`. `delete` moves to `~/Documents/.trash` and asks.
+- **Documents from elsewhere are read, never changed.** `.docx`/`.docm` (zip and XML), `.odt` another program wrote
+  (another generator, or elements outside the subset), `.pdf` (pdftotext), `.txt`, and `.doc`/`.rtf` through the
+  converter; in `~/Documents` and `~/Downloads`. Only visible text reaches the agent: white, tiny, `vanish`/hidden text,
+  field codes, deleted tracked text, comments and control characters are dropped and counted; a link is its words
+  and its site, never a Markdown link. Macros are never run (the answer says they are there). `new` with `from`
+  makes an `.odt` copy and says what it lost. Zips are read with limits (size, members, ratio, names) and XML with a
+  DOCTYPE is refused.
+- **PDF and Word through a converter** (`$FALKEN_CONVERT`, a JSON command; OSYR: `osyr box convert FILE --to FMT
+  --out PATH --json`): a new file beside the document in `~/Documents`, which undo takes away (or puts back the one it
+  replaced). `.txt` is made here. Without a converter, or before LibreOffice is installed, the answer says so and
+  the `.odt` stays.
+- **The view.** Text, as Notes; a Markdown table is a table block of the window (aligned columns, header in bold).
+  `show` with `pages` draws the real pages: a PDF from the converter, `pdftoppm` (`$FALKEN_PDFTOPPM`) to PNG,
+  cached by the document's content, shown as pictures as Photos does.
