@@ -129,11 +129,11 @@ class Sandbox(unittest.TestCase):
         self.env = {"HOME": self.home, "SHEETS_DIR": "", "SHEETS_TODAY": "2026-04-10",
                     "FALKEN_APPS": os.path.join(ROOT, "apps"), "FALKEN_AUDIT": os.path.join(t, "audit.jsonl"),
                     "FALKEN_STATE": os.path.join(t, "state"), "FALKEN_RUNTIME": os.path.join(t, "run"),
-                    "FALKEN_VIEW_CMD": "none", "SHEETS_CONVERT_CMD": ""}
+                    "FALKEN_VIEW_CMD": "none", "FALKEN_CONVERT": ""}
         self.old = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
         os.environ.pop("SHEETS_DIR")
-        os.environ.pop("SHEETS_CONVERT_CMD")
+        os.environ.pop("FALKEN_CONVERT")
         self.docs = os.path.join(self.home, "Documents")
 
     def tearDown(self):
@@ -460,7 +460,7 @@ class UndoTest(Sandbox):
                      f"open({log!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
                      "open(out, 'xb').write(b'%PDF-1.4 fake' if fmt == 'pdf' else b'PK fake')\n"
                      "print(json.dumps({'ok': True, 'code': 'OK', 'data': {'file': out}}))\n")
-        os.environ["SHEETS_CONVERT_CMD"] = json.dumps([sys.executable, fake])
+        os.environ["FALKEN_CONVERT"] = json.dumps([sys.executable, fake])
         r = self.good(S.export("expenses", "pdf"))
         self.assertEqual(r.data["file"], "Expenses.pdf")
         with open(self.path("Expenses.pdf"), "rb") as fh:
@@ -472,14 +472,14 @@ class UndoTest(Sandbox):
         self.good(S.export("expenses", "xlsx"))
         self.assertTrue(os.path.exists(self.path("Expenses.xlsx")))
         # without the box (or offline): said, and the sheet stays as it was
-        os.environ["SHEETS_CONVERT_CMD"] = json.dumps([sys.executable, "-c",
+        os.environ["FALKEN_CONVERT"] = json.dumps([sys.executable, "-c",
                                                        "import json; print(json.dumps({'ok': False, 'code': "
                                                        "'NO_LIBREOFFICE', 'hint': 'LibreOffice is not in the box "
                                                        "yet'})); raise SystemExit(1)"])
         r = S.export("expenses", "pdf")
         self.assertEqual(r.code, "NOT_CONVERTED")
         self.assertIn("LibreOffice is not in the box yet", r.hint)
-        os.environ["SHEETS_CONVERT_CMD"] = json.dumps(["/nonexistent/osyr"])
+        os.environ["FALKEN_CONVERT"] = json.dumps(["/nonexistent/osyr"])
         self.assertEqual(S.export("expenses", "pdf").code, "NOT_CONVERTED")
 
 

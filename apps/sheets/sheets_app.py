@@ -1122,6 +1122,19 @@ class ConvertError(Exception):
     """The conversion did not happen: the message says why (for the person) and what to do."""
 
 
+def converter():
+    """The converter's command: $FALKEN_CONVERT (a JSON list of strings), else `osyr box convert`."""
+    raw = os.environ.get("FALKEN_CONVERT")
+    if raw:
+        try:
+            cmd = json.loads(raw)
+            if isinstance(cmd, list) and cmd and all(isinstance(c, str) for c in cmd):
+                return cmd
+        except ValueError:
+            pass
+    return ["osyr", "box", "convert"]
+
+
 def box_convert(src, fmt, out):
     """A copy of `src` in format `fmt` (pdf, xlsx) written to the new file `out`, made by LibreOffice in a one-off
     box. The command is OSYR's (OFFICE-PLAN 2.3):
@@ -1132,9 +1145,8 @@ def box_convert(src, fmt, out):
     network, macros off; the output must not exist yet (a folder: <folder>/<input's name>.<format>). It exits 0
     when the file is made; with --json its last line is OSYR's answer ({"ok", "code", "data", "hint"}), and a
     failure's hint says why (LibreOffice not installed in the box yet, and how to ask for it; offline...).
-    $SHEETS_CONVERT_CMD (a JSON list) stands in for `osyr box convert` (tests, the bench)."""
-    cmd = os.environ.get("SHEETS_CONVERT_CMD")
-    base = json.loads(cmd) if cmd else ["osyr", "box", "convert"]
+    $FALKEN_CONVERT (a JSON list), the converter of every Falken office application, replaces `osyr box convert`."""
+    base = converter()
     try:
         p = subprocess.run(base + [src, "--to", fmt, "--out", out, "--json"], capture_output=True, text=True,
                            timeout=600, stdin=subprocess.DEVNULL)

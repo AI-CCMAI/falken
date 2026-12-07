@@ -129,7 +129,7 @@ class Sandbox(unittest.TestCase):
                     "FALKEN_APPS": os.path.join(ROOT, "apps"), "FALKEN_AUDIT": os.path.join(t, "audit.jsonl"),
                     "FALKEN_STATE": os.path.join(t, "state"), "FALKEN_RUNTIME": os.path.join(t, "run"),
                     "FALKEN_VIEW_CMD": "none",
-                    "SLIDES_CONVERT_CMD": json.dumps([sys.executable, os.path.join(t, "convert.py")]),
+                    "FALKEN_CONVERT": json.dumps([sys.executable, os.path.join(t, "convert.py")]),
                     "SLIDES_PDFTOPPM": os.path.join(t, "pdftoppm"),
                     "FAKE_CONVERT_LOG": os.path.join(t, "convert.log"), "FAKE_CONVERT_FAIL": ""}
         with open(self.env["SLIDES_PDFTOPPM"], "w") as fh:
@@ -410,7 +410,7 @@ class ViewAndExportTest(Sandbox):
         self.assertEqual(r.code, "NOT_INSTALLED")
         self.assertEqual(sorted(f for f in os.listdir(self.path("Documents")) if not f.startswith(".")),
                          ["the-water-cycle.odp"])
-        os.environ["SLIDES_CONVERT_CMD"] = json.dumps(["/nonexistent/osyr"])
+        os.environ["FALKEN_CONVERT"] = json.dumps(["/nonexistent/osyr"])
         self.assertEqual(self.call("slides.export", presentation="water").code, "NO_CONVERTER")
 
     def test_a_converter_that_lies_is_not_believed(self):
@@ -418,7 +418,7 @@ class ViewAndExportTest(Sandbox):
         bad = self.path("bad.py")
         with open(bad, "w") as fh:
             fh.write("import json, sys\nprint(json.dumps({'ok': True, 'data': {'output': '/etc/passwd'}}))\n")
-        os.environ["SLIDES_CONVERT_CMD"] = json.dumps([sys.executable, bad])
+        os.environ["FALKEN_CONVERT"] = json.dumps([sys.executable, bad])
         self.assertEqual(self.call("slides.export", presentation="water").code, "CONVERT_FAILED")
 
 

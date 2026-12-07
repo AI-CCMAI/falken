@@ -1620,13 +1620,25 @@ def move(presentation, slide, to):
 
 # --- Export through the box ------------------------------------------------------------------
 
+def converter():
+    """The converter's command: $FALKEN_CONVERT (a JSON list of strings), else `osyr box convert`."""
+    raw = os.environ.get("FALKEN_CONVERT")
+    if raw:
+        try:
+            cmd = json.loads(raw)
+            if isinstance(cmd, list) and cmd and all(isinstance(c, str) for c in cmd):
+                return cmd
+        except ValueError:
+            pass
+    return ["osyr", "box", "convert"]
+
+
 def convert(src, fmt, out_dir):
     """LibreOffice in a one-off box, through OSYR: `osyr box convert <file> --to <fmt> --out <folder> --json`
-    (SLIDES_CONVERT_CMD, a JSON list, replaces 'osyr box convert'). It answers {ok, code, data: {output}, hint};
+    ($FALKEN_CONVERT, a JSON list, replaces 'osyr box convert'). It answers {ok, code, data: {output}, hint};
     without an answer, the file LibreOffice names <stem>.<fmt> in the folder is looked for.
     (path of the new file, None) or (None, failure)."""
-    cmd = json.loads(os.environ["SLIDES_CONVERT_CMD"]) if os.environ.get("SLIDES_CONVERT_CMD") \
-        else ["osyr", "box", "convert"]
+    cmd = converter()
     try:
         p = subprocess.run(cmd + [src, "--to", fmt, "--out", out_dir, "--json"], capture_output=True, text=True,
                            timeout=CONVERT_WAIT)

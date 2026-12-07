@@ -309,7 +309,8 @@ Built to OSYR's office plan (`docs/OFFICE-PLAN.md` there). Proposed, not yet con
   month when the labels are dates, by label when labels repeat: the sums go in a tab of their own (`By month`), made
   again from the data at every change. The view draws them as bars of blocks.
 - **PDF and Excel come from the box.** `export` runs `osyr box convert <sheet> --to <pdf|xlsx> --out <new file>
-  --json` (the box gets a copy, no network, macros off) for a new file beside the sheet; CSV is written here.
+  --json` (`$FALKEN_CONVERT` replaces it; the box gets a copy, no network, macros off) for a new file beside the
+  sheet; CSV is written here.
   Undo moves the copy to the trash, and only a copy it made, unchanged.
 - **What comes from elsewhere** is fenced (`<sheet-cells>`), without control or invisible characters, comments or
   hidden rows, columns and sheets; macros are never run (`Basic/`, `Scripts/`, `vbaProject.bin` are only said),
@@ -338,7 +339,7 @@ now its ODF code is its own (the shared `apps/office/` library comes when Docume
 - **Text that does not fit is refused**, with how much to cut: lines are counted, not pixels (8 lines of 60
   characters, half as wide beside a picture; the title 2 lines of 45).
 - **PDF and PowerPoint through the box.** `export` (and `show` with `pictures`) call `osyr box convert <file> --to
-  pdf|pptx --out <folder> --json` (`SLIDES_CONVERT_CMD` replaces it), LibreOffice in a one-off container with no
+  pdf|pptx --out <folder> --json` (`$FALKEN_CONVERT` replaces it, as for Documents and Sheets), LibreOffice in a one-off container with no
   network; the pictures of the slides are that PDF through `pdftoppm` (`SLIDES_PDFTOPPM`). An export is a new file
   in `~/Documents`; undo moves it to the trash. Old `.ppt` files are read through the same conversion.
 - **Capabilities offered:** `find`, `read`, `show`, `new`, `change`, `add`, `remove`, `move`, `export`, `delete`.
