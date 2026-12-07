@@ -567,6 +567,21 @@ class HostileTest(Sandbox):
         self.assertIsNone(mail_app.date_of("Fri, 31 Dec 9999 23:59:59 -2359"))
 
 
+class ProviderTest(unittest.TestCase):
+    """The app-password advice and the space stripping match the provider on a dot boundary."""
+
+    def test_advice(self):
+        self.assertIn("Gmail", net.app_password_help("imap.gmail.com"))
+        self.assertIn("iCloud", net.app_password_help("imap.mail.me.com"))
+        self.assertNotIn("iCloud", net.app_password_help("imap.acme.com"))
+        self.assertNotIn("Gmail", net.app_password_help("mail.notgmail.com"))
+
+    def test_spaces(self):
+        self.assertEqual(net.clean_password("imap.gmail.com", "abcd efgh ijkl mnop"), "abcdefghijklmnop")
+        self.assertEqual(net.clean_password("imap.xgmail.com", "a b"), "a b")
+        self.assertEqual(net.clean_password("imap.example.org", " a b "), " a b ")
+
+
 class AskTest(Sandbox):
     def test_long_text_cannot_hide_where_it_goes(self):
         os.environ["FALKEN_TYPED"] = "pedro@example.com"

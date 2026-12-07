@@ -197,18 +197,24 @@ NO_ACCOUNT_HINT = ("There is no mail account set up. Tell the user to type /mail
                    "there. Do not open a webmail page to connect the account, and never ask for the password here.")
 
 
+def _is(host, *domains):
+    """True if `host` is one of `domains` or a name under one (a dot boundary: acme.com is not me.com)."""
+    host = (host or "").lower().rstrip(".")
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
 def app_password_help(host):
     """One plain sentence for the person when the server refused the password: for the providers that need an
     application password, how to get one; else the usual advice. `host` is the mail server's name."""
     host = (host or "").lower()
-    if host.endswith("gmail.com"):
+    if _is(host, "gmail.com", "googlemail.com"):
         return ("Gmail needs an app password, not your normal one. Turn on 2-Step Verification, then create an app "
                 "password at https://myaccount.google.com/apppasswords and paste its 16 letters here (spaces do "
                 "not matter).")
-    if host.endswith("me.com") or host.endswith("icloud.com"):
+    if _is(host, "me.com", "icloud.com", "mac.com"):
         return ("iCloud needs an app-specific password, not your Apple password: sign in at appleid.apple.com, "
                 "open Sign-In and Security, App-Specific Passwords, create one and paste it here.")
-    if host.endswith("yahoo.com"):
+    if _is(host, "yahoo.com"):
         return ("Yahoo needs an app password, not your normal one: in Yahoo, Account security, Generate app "
                 "password, then paste it here.")
     return "Check the password (and that IMAP is turned on in your provider's settings)."
@@ -222,7 +228,7 @@ def refused_hint(acc):
 
 def clean_password(host, password):
     """Gmail shows an app password in four groups of four: the spaces are not part of it."""
-    if (host or "").lower().endswith("gmail.com"):
+    if _is(host, "gmail.com", "googlemail.com"):
         return "".join(password.split())
     return password
 
