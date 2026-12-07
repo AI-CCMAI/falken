@@ -400,9 +400,81 @@ def error_file(name):
                 os.replace(path, path + ".old")
         except FileNotFoundError:
             pass
-        return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):  # a FIFO or a device in its place: not ours to write
+            os.close(fd)
+            return None
+        return fd
     except OSError:
         return None
+
+
+def error_pipe(name):
+    """Like error_file, but the cap holds while the program runs: it gets the write end of a pipe and a small
+    relay (a process of its own, gone when the program closes its stderr) copies it into NAME.err, stepping the
+    file aside past ERR_MAX as it goes. Returns the write end (the caller closes it), or what error_file gives
+    when the relay cannot be started; None when the file cannot be opened."""
+    fd = error_file(name)
+    if fd is None:
+        return None
+    try:
+        r, w = os.pipe()
+    except OSError:
+        return fd
+    try:
+        pid = os.fork()
+    except OSError:
+        os.close(r)
+        os.close(w)
+        return fd
+    if pid:
+        os.waitpid(pid, 0)
+        os.close(r)
+        os.close(fd)
+        return w
+    status = 0
+    try:
+        os.setsid()
+        if os.fork() == 0:
+            status = 1
+            os.close(w)
+            null = os.open(os.devnull, os.O_RDWR)
+            for i in (0, 1, 2):
+                os.dup2(null, i)
+            keep = {r, fd}
+            for i in range(3, 256):
+                if i not in keep:
+                    try:
+                        os.close(i)
+                    except OSError:
+                        pass
+            written = os.fstat(fd).st_size
+            while True:
+                chunk = os.read(r, 8192)
+                if not chunk:
+                    break
+                if written + len(chunk) > ERR_MAX:
+                    os.close(fd)
+                    try:
+                        path = os.path.join(state_dir(), name + ".err")
+                        os.replace(path, path + ".old")
+                    except OSError:
+                        pass
+                    nfd = error_file(name)
+                    if nfd is None:
+                        fd = None
+                        break
+                    fd, written = nfd, 0
+                try:
+                    os.write(fd, chunk)
+                except OSError:
+                    break
+                written += len(chunk)
+            status = 0
+    except BaseException:
+        pass
+    finally:
+        os._exit(status)
 
 
 def start_apart(cmd, env, err_name=None):
@@ -419,7 +491,7 @@ def start_apart(cmd, env, err_name=None):
         if os.fork() == 0:
             status = 127  # only reached if the program cannot be started
             null = os.open(os.devnull, os.O_RDWR)
-            err = error_file(err_name) if err_name else None
+            err = error_pipe(err_name) if err_name else None
             for fd in (0, 1, 2):
                 os.dup2(err if fd == 2 and err is not None else null, fd)
             os.execvpe(cmd[0], cmd, env)

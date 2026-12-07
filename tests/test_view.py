@@ -533,6 +533,53 @@ class ErrorFileTest(unittest.TestCase):
         self.assertIn("Traceback (most recent call last)", text)
         self.assertIn("ValueError", text)
 
+    def test_a_fifo_in_place_of_the_file_is_skipped(self):
+        os.makedirs(os.environ["FALKEN_STATE"], mode=0o700)
+        os.mkfifo(os.path.join(os.environ["FALKEN_STATE"], "views.err"))
+        self.assertIsNone(host.error_file("views"))
+
+    def test_the_cap_holds_while_the_program_runs(self):
+        fd = host.error_pipe("views")
+        for _ in range(8):
+            os.write(fd, b"y" * (host.ERR_MAX // 4))
+        os.close(fd)
+        path = os.path.join(os.environ["FALKEN_STATE"], "views.err")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not os.path.exists(path + ".old"):
+            time.sleep(0.05)
+        time.sleep(0.2)
+        self.assertTrue(os.path.exists(path + ".old"))
+        self.assertLessEqual(os.path.getsize(path), host.ERR_MAX)
+        self.assertLessEqual(os.path.getsize(path + ".old"), host.ERR_MAX)
+
+    def test_start_apart_routes_stderr_to_the_err_file(self):
+        host.start_apart([sys.executable, "-c", "import sys; sys.stderr.write('hello-err\\n')"],
+                         dict(os.environ), err_name="views")
+        path = os.path.join(os.environ["FALKEN_STATE"], "views.err")
+        deadline = time.monotonic() + 10
+        text = ""
+        while time.monotonic() < deadline and "hello-err" not in text:
+            time.sleep(0.05)
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+        self.assertIn("hello-err", text)
+
+    def test_a_failing_write_does_not_hide_the_crash(self):
+        real, real_file = view._main, host.error_file
+
+        def broken(argv=None):
+            raise ValueError("boom")
+
+        def full(name):
+            raise OSError(28, "No space left on device")
+        view._main, host.error_file = broken, full
+        try:
+            with self.assertRaises(ValueError):
+                view.main(["notes"])
+        finally:
+            view._main, host.error_file = real, real_file
+
 
 if __name__ == "__main__":
     unittest.main()

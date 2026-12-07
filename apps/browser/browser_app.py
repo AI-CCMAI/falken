@@ -236,7 +236,7 @@ def error_output(name):
     the engine's messages can name the pages."""
     try:
         from falken import host
-        return host.error_file(name)
+        return host.error_pipe(name)
     except Exception:
         return None
 

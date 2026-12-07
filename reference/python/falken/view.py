@@ -1183,11 +1183,14 @@ def main(argv=None):
     try:
         return _main(argv)
     except Exception:
-        fd = host.error_file("views")
-        if fd is not None:
-            import traceback
-            with os.fdopen(fd, "a", encoding="utf-8", errors="replace") as fh:
-                fh.write(time.strftime("%Y-%m-%dT%H:%M:%S ") + "falken.view crashed\n" + traceback.format_exc())
+        try:
+            fd = host.error_file("views")
+            if fd is not None:
+                import traceback
+                with os.fdopen(fd, "a", encoding="utf-8", errors="replace") as fh:
+                    fh.write(time.strftime("%Y-%m-%dT%H:%M:%S ") + "falken.view crashed\n" + traceback.format_exc())
+        except OSError:
+            pass  # a full disk must not hide the crash it is about
         raise
 
 
