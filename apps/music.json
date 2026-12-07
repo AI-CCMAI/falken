@@ -1,5 +1,5 @@
 {
   "name": "music",
-  "description": "the user's music: their songs, artists, albums and playlists. To play something, to pause, skip or change the volume of what is playing, to know what is playing, and to make playlists (listas de reproducción: a list of songs is a playlist, not a note). 'next', 'skip', 'siguiente', 'pausa' with nothing else said are about what is playing",
+  "description": "the user's music: their songs, artists, albums and playlists. To play something, to pause, skip or change the volume of what is playing, to know what is playing, and to make playlists (listas de reproducción: a list of songs is a playlist, not a note). 'next', 'skip', 'the next one', 'the following song', 'siguiente', 'la que viene', 'sáltala', 'pausa' with nothing else said are about what is playing: never ask which one, open the music. 'What song is this', 'what is playing', 'qué suena' are the music's too",
   "command": ["python3", "{dir}/music/music_app.py"]
 }
