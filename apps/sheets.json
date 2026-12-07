@@ -1,0 +1,5 @@
+{
+  "name": "sheets",
+  "description": "the user's spreadsheets: tables of numbers such as expenses or a budget, with totals, sorting and charts; also a CSV or Excel file to read or to make a sheet from",
+  "command": ["python3", "{dir}/sheets/sheets_app.py"]
+}

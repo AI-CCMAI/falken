@@ -17,6 +17,8 @@ apps/
   agenda/agenda_app.py  Agenda: one iCalendar file, ~/Calendar/agenda.ics
   photos.json           manifest of Photos
   photos/photos_app.py  Photos: the photos in ~/Pictures, albums as lists in ~/Pictures/Albums
+  sheets.json           manifest of Sheets
+  sheets/sheets_app.py  Sheets: OpenDocument spreadsheets (.ods) in ~/Documents (sheets_odf.py, sheets_formula.py)
 bin/falken-host         launcher from the repository
 tests/                  end-to-end tests over real MCP
 ```
@@ -164,3 +166,30 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
   ffmpeg gets the photo as a file the window opened (`pipe:N`, no link followed) and the reader its first bytes name
   (`jpeg_pipe`, `png_pipe`...): never the name on a command line, never a format that opens other files. Every other
   view is drawn as before.
+
+## What Sheets decided (7 Dec 2026)
+
+- **The office's own format.** A sheet is an `.ods` in `~/Documents`, written with the standard library (a zip, XML
+  from templates): text, numbers, dates, money (EUR, USD, GBP), a bold header row, column widths. Its `meta.xml`
+  says `Falken Office 1` and carries the mark of its `content.xml`; a file without both (LibreOffice saved it, or
+  another program made it) is read and never changed: `new` with `source` makes a copy, and says what it left out.
+  `.xlsx` and `.csv` (separator, decimal comma and day-first dates guessed) are read the same way.
+- **Formulas computed here and written for LibreOffice.** `+ - * /`, comparisons, references of the same sheet,
+  SUM, AVERAGE, MIN, MAX, COUNT, ROUND, IF; written as `of:=SUM([.C2:.C9])` with the value beside it. Any other is
+  refused with that list, so WEBSERVICE, links to files and other sheets are never computed (a copy keeps their saved
+  value, as text or a number). Rows added above a total go into it; sorting keeps the header and the totals, and a
+  row's own formula (`=B2*C2`) moves with it.
+- **Twelve capabilities offered**: `find`, `read`, `show`, `new`, `set`, `add_rows`, `remove_rows`, `sort`, `total`,
+  `chart`, `export`, `delete`. `total` and `remove_rows` are not in OFFICE-PLAN's table: a total row is what people
+  ask for most, and a small model writes one call better than a range. Every change keeps the file before it
+  (`~/Documents/.versions/<file>/`), and undo is `revert`.
+- **Charts are real ODF charts** (bar, line, pie): an embedded chart object that LibreOffice draws and keeps live. By
+  month when the labels are dates, by label when labels repeat: the sums go in a tab of their own (`By month`), made
+  again from the data at every change. The view draws them as bars of blocks.
+- **PDF and Excel come from the box.** `export` gives `osyr box convert <file> --to <pdf|xlsx> --out <folder>
+  --json` a copy of the sheet in a folder of its own and takes back `<folder>/<name>.<fmt>`; CSV is written here.
+  Undo moves the copy to the trash, and only a copy it made, unchanged.
+- **What comes from elsewhere** is fenced (`<sheet-cells>`), without control or invisible characters, comments or
+  hidden rows, columns and sheets; macros are never run (`Basic/`, `Scripts/`, `vbaProject.bin` are only said),
+  zips are opened with limits (100 MB, 2,000 parts, 100:1, no part path that climbs out) and XML with a DOCTYPE is
+  refused.
