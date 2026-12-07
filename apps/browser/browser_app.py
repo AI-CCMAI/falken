@@ -6,8 +6,12 @@ automation: nothing tells a site it is driven. Each tab is a cog window of its o
 (sway puts them there); all share one profile (cookies in ~/.local/share/falken/browser/cookies.sqlite).
 
 Reading and acting go through a small WebKit web extension that runs inside each page's process
-(package falken-browser-ext in OSYR). It answers on a Unix socket in $XDG_RUNTIME_DIR/falken/browser (a folder only
-this user can enter), one per page: "<tab>.<process>.<page>.sock". It speaks one JSON object per line:
+(package falken-browser-ext in OSYR). The pages do not listen: each one connects to the browser's link
+(browser_link.py, started with the first tab) on the one socket of $XDG_RUNTIME_DIR/falken/browser-link, the only
+folder of the user's that the web process's sandbox sees (read-only). The link knows each page by its process
+(the kernel's word, SO_PEERCRED), bound to the tab whose cog started it: a page can only speak for itself. The
+application asks the link on a socket of its private folder, $XDG_RUNTIME_DIR/falken/browser (with tabs.json),
+which the sandbox never sees. A page answers one JSON object per line:
 
     {"op": "hello"}                       the page's address, title, state and when it was last shown
     {"op": "read", "max": 2200, "items": 30}   text, cut, and the numbered links, buttons and fields
@@ -24,7 +28,10 @@ The address an open or a follow goes to is decided by the preview of each (falke
 that opens it: the operating system asks about an address the person did not type before anything leaves (OSYR's
 rule 0.6). Pressing a button is as risky as what it does (falken/risk_by_preview): a plain button modifies, a form
 that sends data is `send`, one that pays is `spend` and the host asks with the preview, which names the site and
-every field and value that goes (passwords as dots).
+every field and value that goes, whole (passwords as dots); a form with more fields than a question can show is
+refused (the person presses it in the window). Writing in a field is as risky as sending what is written to the
+page's site (its own script reads it at once): it is `send`, asked with the site and the whole text, unless the text
+is words the person typed in this conversation (FALKEN_TYPED, given by the host), or it chooses an option.
 """
 import json
 import os
@@ -54,23 +61,26 @@ READ_MAX = 2200      # text characters per read: fits with the list in ~1,000 to
 ITEMS_MAX = 30       # numbered links and fields per read
 FIND_MAX = 5
 SHOWN = 80           # characters of a label or a value the agent is given
-FIELDS_SHOWN = 30    # fields of a form named in a preview
+FIELDS_SHOWN = 30    # fields of a form a press can send: all are named in its question (more are refused)
 LOAD_WAIT = 20       # seconds an open waits for the page
 ASK_WAIT = 5         # seconds for one answer of the extension
 LINE_MAX = 4 << 20   # bytes of one answer of the extension
 APP_ID = "falken-browser.{tab}"  # sway puts these on workspace 2; 'osyr app type' refuses every falken- window
 DOTS = "••••••"
+LINK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "browser_link.py")
+LINK_WAIT = 3        # seconds the link has to start
 
 
 # --- Where things are ------------------------------------------------------------------
 
-def runtime_dir():
-    """$XDG_RUNTIME_DIR/falken/browser: the sockets of the pages and the list of tabs. A real folder of this user's
-    that nobody else can enter, or nothing is said to it (a socket planted there would be taken for a page)."""
+def runtime_dir(name="browser"):
+    """$XDG_RUNTIME_DIR/falken/browser: the link's control socket and the list of tabs, which no page's sandbox
+    sees; with name="browser-link", the folder of the link's one socket that the pages connect to. A real folder of
+    this user's that nobody else can enter, or nothing is said to it."""
     base = os.environ.get("XDG_RUNTIME_DIR")
     if not base:
         raise BrowserError("NO_SESSION", "Run it from the graphical session.")
-    path = os.path.join(base, "falken", "browser")
+    path = os.path.join(base, "falken", name)
     for d in (os.path.dirname(path), path):
         try:
             os.mkdir(d, 0o700)
@@ -84,12 +94,18 @@ def runtime_dir():
 
 
 def data_dir():
-    """~/.local/share/falken/browser: the profile (cookies, the sites' own storage)."""
+    """~/.local/share/falken/browser: the profile (cookies, the sites' own storage, and WebKit's cache in cache/: what
+    the person saw is not left in ~/.cache, which the boxes and the shell see)."""
     base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
     return os.path.join(base, "falken", "browser")
 
 
 def cache_dir():
+    return os.path.join(data_dir(), "cache")
+
+
+def old_cache_dir():
+    """Where WebKit's cache was before (~/.cache/falken/browser): taken away when a tab starts."""
     base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
     return os.path.join(base, "falken", "browser")
 
@@ -185,14 +201,14 @@ def shown(text, n=SHOWN):
     return t if len(t) <= n else t[:n - 1] + "…"
 
 
-# --- The extension's sockets ---------------------------------------------------------------
+# --- The pages, through the link ---------------------------------------------------------------
 
-def ask(path, req, timeout=ASK_WAIT):
-    """One request to a page's extension, its answer (a dict). BrowserError when the page does not answer."""
+def control(req, timeout=ASK_WAIT):
+    """One request to the link (browser_link.py), its answer. OSError when the link is not there."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
-        s.connect(path)
+        s.connect(os.path.join(runtime_dir(), "control.sock"))
         s.sendall(json.dumps(req, ensure_ascii=False).encode("utf-8") + b"\n")
         buf = b""
         while not buf.endswith(b"\n"):
@@ -200,50 +216,81 @@ def ask(path, req, timeout=ASK_WAIT):
             if not chunk:
                 break
             buf += chunk
-            if len(buf) > LINE_MAX:
+            if len(buf) > LINE_MAX + 4096:
                 raise BrowserError("PAGE_ANSWER_TOO_LONG", "The page gave too long an answer.")
-    except (OSError, socket.timeout) as e:
-        raise BrowserError("PAGE_NOT_ANSWERING", "The page does not answer: it may still be loading. Try again.",
-                           {"error": str(e)})
     finally:
         s.close()
     try:
         out = json.loads(buf.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
-        raise BrowserError("PAGE_NOT_ANSWERING", "The page's answer could not be read.")
+        raise OSError("the link's answer could not be read")
     if not isinstance(out, dict):
+        raise OSError("the link's answer could not be read")
+    return out
+
+
+def ensure_link():
+    """The link runs (started here, in the background, when it does not): it ends by itself with the last tab."""
+    try:
+        control({"op": "pages", "tab": ""}, timeout=1)
+        return
+    except OSError:
+        pass
+    runtime_dir("browser-link")
+    try:
+        subprocess.Popen([sys.executable, "-I", "-B", LINK], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    except OSError as e:
+        raise BrowserError("NOT_INSTALLED", "The browser's link did not start.", {"error": str(e)})
+    deadline = time.monotonic() + LINK_WAIT
+    while time.monotonic() < deadline:
+        try:
+            control({"op": "pages", "tab": ""}, timeout=1)
+            return
+        except OSError:
+            time.sleep(0.05)
+    raise BrowserError("NOT_INSTALLED", "The browser's link did not start.")
+
+
+def ask(page, req, timeout=ASK_WAIT):
+    """One request to a page's extension (through the link), its answer (a dict). BrowserError when the page does
+    not answer."""
+    try:
+        out = control({"op": "ask", "page": page, "req": req, "timeout": timeout}, timeout + 2)
+    except (OSError, socket.timeout) as e:
+        raise BrowserError("PAGE_NOT_ANSWERING", "The page does not answer: it may still be loading. Try again.",
+                           {"error": str(e)})
+    if not out.get("ok"):
+        raise BrowserError("PAGE_NOT_ANSWERING", "The page does not answer: it may still be loading. Try again.",
+                           {"error": str(out.get("error") or "")})
+    answer = out.get("answer")
+    if not isinstance(answer, dict):
         raise BrowserError("PAGE_NOT_ANSWERING", "The page's answer could not be read.")
-    return out
+    return answer
 
 
-def sockets(tab):
-    d = runtime_dir()
-    out = []
-    for f in os.listdir(d):
-        if f.startswith(tab + ".") and f.endswith(".sock"):
-            p = os.path.join(d, f)
-            try:
-                if stat.S_ISSOCK(os.lstat(p).st_mode) and os.lstat(p).st_uid == os.getuid():
-                    out.append(p)
-            except OSError:
-                pass
-    return out
+def page_keys(tab):
+    """The pages the link has for this tab (each "<process>.<page>"); the link is started again if it ended."""
+    for attempt in (1, 2):
+        try:
+            out = control({"op": "pages", "tab": tab})
+            return [str(k) for k in out.get("pages") or []]
+        except OSError:
+            if attempt == 2:
+                return []
+            ensure_link()
+    return []
 
 
 def pages(tab):
-    """The pages of a tab that answer: [(socket, hello)], the one on show first. With process swapping a tab can
+    """The pages of a tab that answer: [(page, hello)], the one on show first. With process swapping a tab can
     have several (a page kept for 'back' in another process); the one on show is the one not hidden that was shown
-    last. Sockets nobody listens on (a page that ended) are taken away."""
+    last."""
     found = []
-    for p in sockets(tab):
+    for p in page_keys(tab):
         try:
             h = ask(p, {"op": "hello"}, timeout=1.5)
-        except BrowserError as e:
-            if "Connection refused" in str(e.data.get("error", "")) or "No such file" in str(e.data.get("error", "")):
-                try:
-                    os.remove(p)
-                except OSError:
-                    pass
+        except BrowserError:
             continue
         if h.get("ok"):
             found.append((p, h))
@@ -311,17 +358,19 @@ def alive(pid):
     return mine and state != "Z" and any(os.path.basename(w) == name for w in words[:2])
 
 
+def start_time(pid):
+    """When a process started (in clock ticks since boot): with its number, it names that process and no later one."""
+    try:
+        with open(f"/proc/{int(pid)}/stat") as fh:
+            return int(fh.read().rsplit(")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def live_tabs():
     st = load_tabs()
     tabs = [t for t in st["tabs"] if isinstance(t, dict) and alive(t.get("pid"))]
     if len(tabs) != len(st["tabs"]):
-        gone = {t.get("id") for t in st["tabs"]} - {t["id"] for t in tabs}
-        for t in gone:
-            for p in sockets(str(t)):
-                try:
-                    os.remove(p)
-                except OSError:
-                    pass
         st["tabs"] = tabs
         if st.get("current") not in {t["id"] for t in tabs}:
             st["current"] = tabs[-1]["id"] if tabs else None
@@ -344,20 +393,24 @@ def start_tab(url):
     st = live_tabs()
     tab = f"t{int(st.get('next') or 1)}"
     profile = private_dir(data_dir())
+    old = old_cache_dir()
+    if os.path.isdir(old) and not os.path.islink(old):
+        shutil.rmtree(old, ignore_errors=True)
     env = dict(os.environ, FALKEN_BROWSER_TAB=tab, XDG_DATA_HOME=private_dir(os.path.join(profile, "data")),
                XDG_CACHE_HOME=private_dir(cache_dir()))
-    # The web process runs in WebKit's sandbox, where the runtime folder is empty: --sandbox-path (an option OSYR's
-    # cog adds) lets it reach the one folder where the extension's sockets go, and nothing else of it
+    ensure_link()
+    # The web process runs in WebKit's sandbox, where the runtime folder is empty: --sandbox-ro-path (an option
+    # OSYR's cog adds) shows it the link's folder, read-only, and nothing else of it (one socket: link.sock)
     cmd = [cog(), f"--gapplication-app-id={APP_ID.format(tab=tab)}",
            f"--web-extensions-dir={os.environ.get('FALKEN_BROWSER_EXT') or '/usr/lib/falken-browser/extensions'}",
-           f"--sandbox-path={runtime_dir()}",
+           f"--sandbox-ro-path={runtime_dir('browser-link')}",
            f"--cookie-jar=sqlite:{os.path.join(profile, 'cookies.sqlite')}", url]
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 start_new_session=True, env=env)
     except OSError as e:
         raise BrowserError("NOT_INSTALLED", "The browser engine did not start.", {"error": str(e)})
-    st["tabs"].append({"id": tab, "pid": proc.pid})
+    st["tabs"].append({"id": tab, "pid": proc.pid, "start": start_time(proc.pid)})
     st["next"] = int(st.get("next") or 1) + 1
     st["current"] = tab
     save_tabs(st)
@@ -461,14 +514,20 @@ def read_page(tab=None, more=False):
 
 # --- Pressing: how risky, from what the extension says it would do -----------------------------------------------
 
-PAY = re.compile(r"\b(pay|payment|buy|purchase|checkout|check out|place (your )?order|order now|confirm (your )?order|"
-                 r"complete (your )?order|subscribe|donate|book now|pagar|pago|comprar|compra|finalizar compra|"
-                 r"realizar pedido|tramitar pedido|confirmar pedido|suscrib\w*|donar|reservar ahora|payer|acheter|"
-                 r"commander|bezahlen|kaufen|jetzt kaufen)\b", re.I)
+PAY = re.compile(r"\b(pay|pay now|payment|buy|purchase|checkout|check out|place (your )?order|order now|"
+                 r"confirm (your )?(order|payment|purchase)|complete (your )?order|subscribe|donate|book now|"
+                 r"transfer|send money|authori[sz]e (the )?payment|pagar|pagar ahora|pago|comprar|compra|"
+                 r"finalizar compra|realizar pedido|tramitar pedido|confirmar pedido|confirmar pago|suscrib\w*|donar|"
+                 r"reservar ahora|transferir|transferencia|enviar dinero|payer|payer maintenant|acheter|commander|"
+                 r"virement|transférer|bezahlen|jetzt bezahlen|kaufen|jetzt kaufen|überweisen|überweisung)\b", re.I)
 PAY_PATH = re.compile(r"(checkout|payment|/pay\b|/buy\b|purchase|/order\b|/orders\b|billing|subscribe|donat)", re.I)
 SEND = re.compile(r"\b(send|submit|post|publish|reply|reply all|forward|share|tweet|comment|sign up|register|apply|"
+                  r"confirm|continue|approve|agree|i agree|authori[sz]e|"
                   r"enviar|envía|envia|publicar|responder|reenviar|compartir|comentar|registrar\w*|inscrib\w*|"
-                  r"solicitar|envoyer|publier|répondre|senden|absenden|veröffentlichen|antworten)\b", re.I)
+                  r"solicitar|confirmar|continuar|aprobar|autorizar|acepto|de acuerdo|"
+                  r"envoyer|publier|répondre|confirmer|continuer|approuver|autoriser|j'accepte|d'accord|"
+                  r"senden|absenden|veröffentlichen|antworten|bestätigen|weiter|fortfahren|genehmigen|zustimmen|"
+                  r"einverstanden|autorisieren)\b", re.I)
 DELETE = re.compile(r"\b(delete|remove|erase|discard|trash|unsubscribe|cancel (my |your )?(account|subscription|order)|"
                     r"eliminar|borrar|suprimir|descartar|papelera|darse de baja|supprimer|effacer|löschen|entfernen)\b",
                     re.I)
@@ -497,21 +556,51 @@ def press_risk(p, page_url):
 
 
 def field_text(f):
-    v = DOTS if f.get("sensitive") and f.get("filled") else shown(f.get("value"), SHOWN)
+    """One field that goes, as the question names it: its value whole (a password as dots; a huge value by its
+    length), and whether the assistant wrote it or the page hides it."""
+    if f.get("sensitive"):
+        v = DOTS if f.get("filled") else "(empty)"
+    elif f.get("value") is None and isinstance(f.get("length"), int):
+        v = f"(a value of {f['length']:,} characters)"
+    else:
+        v = " ".join(str(f.get("value") or "").split())
     name = shown(f.get("label") or f.get("name") or "?", 40)
-    return f"{name} = {v}" + (" (hidden)" if f.get("hidden") else "")
+    marks = [m for m, on in (("written by the assistant", f.get("by_assistant")),
+                             ("hidden", f.get("hidden") or f.get("visible") is False)) if on]
+    return f"{name} = {v}" + (f" ({', '.join(marks)})" if marks else "")
+
+
+def ordered_fields(p):
+    """The fields a press sends: those the assistant wrote first, then those on show, then the hidden ones."""
+    fields = [f for f in (p.get("fields") or []) if isinstance(f, dict)]
+    return sorted(fields, key=lambda f: (not f.get("by_assistant"), bool(f.get("hidden") or f.get("visible") is False)))
+
+
+def fields_total(p):
+    fields = [f for f in (p.get("fields") or []) if isinstance(f, dict)]
+    try:
+        return max(len(fields), int(p.get("fields_total") or 0))
+    except (TypeError, ValueError):
+        return len(fields)
 
 
 def press_words(p, risk, page_url):
     where = site(page_url) or "this page"
     label = shown(p.get("label") or "the button", 60)
-    fields = [f for f in (p.get("fields") or []) if isinstance(f, dict)][:FIELDS_SHOWN]
+    fields = ordered_fields(p)
     if p.get("kind") == "submit" and risk in ("send", "spend"):
         action = str(p.get("action") or page_url)
         to = site(action) or where
+        total = fields_total(p)
+        shown_now = fields[:FIELDS_SHOWN]
         s = f"Press '{label}' on {where}: it sends the form to {to} ({shown(action, 120)}, " \
             f"{str(p.get('method') or 'get').upper()})"
-        s += " with: " + "; ".join(field_text(f) for f in fields) + "." if fields else " with no fields."
+        if shown_now:
+            s += f" with {total} field{'s' if total != 1 else ''}: " + "; ".join(field_text(f) for f in shown_now)
+            left = total - len(shown_now)
+            s += f". {left} more not shown." if left else " (none left out)."
+        else:
+            s += " with no fields."
         if risk == "spend":
             s += " It looks like a payment."
         return s
@@ -661,11 +750,6 @@ def tabs(switch=None, close=None):
             if st["current"] == tid:
                 st["current"] = st["tabs"][-1]["id"] if st["tabs"] else None
             save_tabs(st)
-            for p in sockets(tid):
-                try:
-                    os.remove(p)
-                except OSError:
-                    pass
             ids = [t["id"] for t in st["tabs"]]
     listed = []
     for i, tid in enumerate(ids, 1):
@@ -684,14 +768,56 @@ def tabs(switch=None, close=None):
     return ok({"tabs": listed}, say=say)
 
 
-def is_text_field(it):
-    return it.get("kind") == "field"
+WORD = re.compile(r"\w+", re.UNICODE)
+
+
+def words_of(text):
+    return {w.casefold() for w in WORD.findall(unicodedata.normalize("NFKC", str(text or "")))}
+
+
+def typed_by_the_person(text):
+    """Is this text made of words the person typed in this conversation (their own words, which the host gives in
+    FALKEN_TYPED; never a page's nor the model's)? Then writing it in a page tells the page nothing new of theirs."""
+    mine = words_of(os.environ.get("FALKEN_TYPED") or "")
+    return words_of(text) <= mine
+
+
+def preview_fill(n, text, page=None):
+    """What writing in this field does: the page's own script reads what is written at once (it may send it to its
+    site before any button is pressed), so the risk is `send` to the page's site, asked with the site and the whole
+    text; `modify` when the text is the person's own words, empty (undo), or the choice of one of the page's
+    options or a tick. Nothing is written by the preview. Its args bind the call to the page it was asked on."""
+    h = on_show()[1]
+    url = str(h.get("url") or "")
+    if page is not None and page != url:
+        raise BrowserError("PAGE_CHANGED", "The page is not the one that field was on any more: nothing written.",
+                           {"n": n})
+    it = call({"op": "item", "n": n})
+    if it.get("kind") != "field":
+        raise BrowserError("NOT_A_FIELD", f"[{n}] is a {it.get('kind') or 'thing'}, not a field: browser.press "
+                                          f"{n} presses it.", {"n": n})
+    if it.get("sensitive"):
+        raise BrowserError("SENSITIVE_FIELD", "Passwords, codes and card numbers are typed only by the user, in the "
+                                              "window: tell them so.", {"n": n})
+    t = str(text)
+    label = shown(it.get("label") or f"field {n}", 60)
+    where = site(url) or "this page"
+    choice = it.get("type") in ("select", "checkbox", "radio")
+    risk = "modify" if t == "" or choice or typed_by_the_person(t) else "send"
+    if risk == "send":
+        will = (f"Write in '{label}' on {where} (its own script can read it at once and send it to {where}): "
+                f"\"{t}\"")
+    else:
+        will = f"Write in '{label}' on {where}: \"{shown(t, 200)}\""
+    return ok({"will": will, "risk": risk, "site": site(url), "field": label, "text": t,
+               "args": {"n": n, "text": t, "page": url}})
 
 
 @app.capability(
-    risk="modify", name="fill", undo=True,
+    risk="modify", name="fill", undo=True, risk_by_preview=True, preview=guarded(preview_fill),
     description="write in a numbered field of the page, or choose an option of a list (never a password, a code or "
-                "a card number: the user types those in the window); undo clears it",
+                "a card number: the user types those in the window); a text the user did not type is asked to them "
+                "first, with the site; undo clears it",
     params={"n": N, "text": {"type": "string", "title": "text", "description": "what to write, or the option to "
                                                                                 "choose"},
             "page": {"type": "string", "title": "page", "description": "the page's address it must be on (for undo)"}},
@@ -720,8 +846,12 @@ def preview_press(n, ticket=None):
     p = v.get("preview") if isinstance(v.get("preview"), dict) else {}
     if p.get("kind") == "link":
         raise BrowserError("USE_FOLLOW", f"[{n}] is a link: browser.follow {n} opens it.", {"n": n})
+    if p.get("kind") == "submit" and fields_total(p) > FIELDS_SHOWN:
+        raise BrowserError("TOO_MANY_FIELDS", f"This form sends {fields_total(p)} fields, more than the question "
+                                              f"can show ({FIELDS_SHOWN}): the user presses it in the window "
+                                              "themselves. Tell them so.", {"n": n, "fields": fields_total(p)})
     risk = press_risk(p, here)
-    fields = [f for f in (p.get("fields") or []) if isinstance(f, dict)][:FIELDS_SHOWN]
+    fields = ordered_fields(p)[:FIELDS_SHOWN]
     data = {"will": press_words(p, risk, here), "risk": risk, "kind": p.get("kind"), "site": site(here),
             "label": shown(p.get("label"), 60), "args": {"n": n, "ticket": str(v.get("ticket") or "")}}
     if p.get("kind") == "submit":

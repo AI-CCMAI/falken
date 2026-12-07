@@ -1,0 +1,307 @@
+"""The browser's link: the one place where the pages' web extensions and the Browser application meet.
+
+The application starts it (once, in the background) with the first tab, and it ends by itself when no tab is left.
+It listens on two sockets:
+
+- $XDG_RUNTIME_DIR/falken/browser-link/link.sock, the only thing in that folder. cog gives the folder to the web
+  process's sandbox read-only (--sandbox-ro-path): a page's process can connect to this socket and nothing else of
+  the user's runtime folder is there. Each page's extension connects, says which of its process's pages it is
+  ({"page": N}) and then answers the requests it is sent, one JSON line for each. Who it is comes from the kernel,
+  not from what it says: the process (SO_PEERCRED) is bound to the tab whose cog started it (its parents, up to that
+  cog's process). A page's process can only ever speak for its own pages, in its own tab; it cannot reach another
+  page, plant a socket or change the list of tabs.
+- $XDG_RUNTIME_DIR/falken/browser/control.sock, in the application's private folder (tabs.json is there too), which
+  the sandbox never sees. Only this user's programs are answered:
+      {"op": "pages", "tab": "t1"}                          the pages of that tab ("<pid>.<page>")
+      {"op": "ask", "page": "...", "req": {...}, "timeout": 5}  one request to a page, and its answer
+
+Run as a program: python3 browser_link.py
+"""
+import json
+import os
+import socket
+import stat
+import sys
+import threading
+import time
+
+LINE_MAX = 4 << 20   # bytes of one line
+IDLE_END = 15        # seconds with no tab and no page before it ends
+HELLO_WAIT = 5       # seconds a page has to say which page it is
+DEPTH = 8            # parents walked up from a page's process to its tab's cog
+
+
+def runtime_base():
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    if not base:
+        raise SystemExit("no XDG_RUNTIME_DIR")
+    return base
+
+
+def browser_dir():
+    return os.path.join(runtime_base(), "falken", "browser")
+
+
+def link_dir():
+    return os.path.join(runtime_base(), "falken", "browser-link")
+
+
+def private(d, make=True):
+    """A real folder of this user's that nobody else can enter (made if missing); False if it is not."""
+    if make:
+        try:
+            os.mkdir(d, 0o700)
+        except FileExistsError:
+            pass
+    try:
+        st = os.lstat(d)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not stat.S_IMODE(st.st_mode) & 0o077
+
+
+def proc_stat(pid):
+    """(parent, start time) of a process, or None when it is not there."""
+    try:
+        with open(f"/proc/{int(pid)}/stat") as fh:
+            rest = fh.read().rsplit(")", 1)[1].split()
+        return int(rest[1]), int(rest[19])
+    except (OSError, ValueError, IndexError, TypeError):
+        return None
+
+
+def peer(sock):
+    import struct
+    pid, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+    return pid, uid
+
+
+def tabs():
+    """{cog pid: tab} of the tabs the application started (its list, in its private folder), still running."""
+    try:
+        with open(os.path.join(browser_dir(), "tabs.json"), encoding="utf-8") as fh:
+            st = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for t in st.get("tabs") or [] if isinstance(st, dict) else []:
+        if not isinstance(t, dict) or not isinstance(t.get("pid"), int) or not isinstance(t.get("id"), str):
+            continue
+        ps = proc_stat(t["pid"])
+        if ps is None or (t.get("start") is not None and ps[1] != t.get("start")):
+            continue  # ended, or its number now belongs to another program
+        out[t["pid"]] = t["id"]
+    return out
+
+
+class Page:
+    def __init__(self, conn, pid, start, number):
+        self.conn, self.pid, self.start, self.number = conn, pid, start, number
+        self.key = f"{pid}.{number}"
+        self.lock = threading.Lock()
+        self.buf = b""
+
+    def alive(self):
+        ps = proc_stat(self.pid)
+        return ps is not None and ps[1] == self.start
+
+    def tab(self, cogs):
+        """The tab whose cog this page's process descends from (itself or a parent), or None."""
+        if not self.alive():
+            return None
+        pid = self.pid
+        for _ in range(DEPTH):
+            if pid in cogs:
+                return cogs[pid]
+            ps = proc_stat(pid)
+            if ps is None or ps[0] <= 1:
+                return None
+            pid = ps[0]
+        return None
+
+    def ask(self, req, timeout):
+        with self.lock:
+            self.conn.settimeout(max(0.1, min(float(timeout or 5), 30)))
+            self.conn.sendall(json.dumps(req, ensure_ascii=False).encode("utf-8") + b"\n")
+            while b"\n" not in self.buf:
+                chunk = self.conn.recv(65536)
+                if not chunk:
+                    raise OSError("the page closed its link")
+                self.buf += chunk
+                if len(self.buf) > LINE_MAX:
+                    raise OSError("too long an answer")
+            line, self.buf = self.buf.split(b"\n", 1)
+            return json.loads(line.decode("utf-8"))
+
+    def close(self):
+        try:
+            self.conn.close()
+        except OSError:
+            pass
+
+
+class Link:
+    def __init__(self):
+        self.pages = {}
+        self.lock = threading.Lock()
+        self.last_busy = time.monotonic()
+
+    # --- The pages' side ---
+    def page_came(self, conn):
+        try:
+            pid, uid = peer(conn)
+            ps = proc_stat(pid)
+            if uid != os.getuid() or ps is None:
+                raise OSError("not this user's program")
+            conn.settimeout(HELLO_WAIT)
+            buf = b""
+            while b"\n" not in buf:
+                chunk = conn.recv(256)
+                if not chunk or len(buf) > 256:
+                    raise OSError("no hello")
+                buf += chunk
+            line, rest = buf.split(b"\n", 1)
+            said = json.loads(line.decode("utf-8"))
+            number = said.get("page") if isinstance(said, dict) else None
+            if isinstance(number, bool) or not isinstance(number, int) or not 0 <= number < 1 << 63:
+                raise OSError("no page number")
+        except (OSError, ValueError, UnicodeDecodeError):
+            conn.close()
+            return
+        page = Page(conn, pid, ps[1], number)
+        page.buf = rest
+        with self.lock:
+            old = self.pages.pop(page.key, None)  # (the same page of the same process, linked again)
+            self.pages[page.key] = page
+        if old:
+            old.close()
+
+    # --- The application's side ---
+    def answer(self, req):
+        op = req.get("op") if isinstance(req, dict) else None
+        if op == "pages":
+            cogs = tabs()
+            with self.lock:
+                pages = list(self.pages.values())
+            out = []
+            for p in pages:
+                if not p.alive():
+                    self.drop(p)
+                elif p.tab(cogs) == req.get("tab"):
+                    out.append(p.key)
+            return {"ok": True, "pages": sorted(out)}
+        if op == "ask":
+            with self.lock:
+                p = self.pages.get(str(req.get("page")))
+            if p is None:
+                return {"ok": False, "error": "No such file or directory: the page is gone"}
+            try:
+                return {"ok": True, "answer": p.ask(req.get("req"), req.get("timeout"))}
+            except (OSError, ValueError, UnicodeDecodeError) as e:
+                self.drop(p)  # (out of step, or gone: it links again by itself)
+                return {"ok": False, "error": f"Connection refused: {e}"}
+        return {"ok": False, "error": "unknown request"}
+
+    def drop(self, p):
+        with self.lock:
+            if self.pages.get(p.key) is p:
+                del self.pages[p.key]
+        p.close()
+
+    def control(self, conn):
+        with conn:
+            try:
+                _, uid = peer(conn)
+                if uid != os.getuid():
+                    return
+                f = conn.makefile("rwb")
+                for line in f:
+                    if len(line) > LINE_MAX:
+                        return
+                    self.last_busy = time.monotonic()
+                    try:
+                        out = self.answer(json.loads(line.decode("utf-8")))
+                    except (ValueError, UnicodeDecodeError):
+                        out = {"ok": False, "error": "bad request"}
+                    f.write(json.dumps(out, ensure_ascii=False).encode("utf-8") + b"\n")
+                    f.flush()
+            except OSError:
+                pass
+
+
+def listen(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old = os.umask(0o077)
+    try:
+        s.bind(path)
+    finally:
+        os.umask(old)
+    s.listen(64)
+    return s
+
+
+def accepting(sock, fn):
+    def loop():
+        while True:
+            try:
+                c, _ = sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=fn, args=(c,), daemon=True).start()
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def main():
+    import fcntl
+    base = os.path.join(runtime_base(), "falken")
+    if not (private(base) and private(browser_dir()) and private(link_dir())):
+        raise SystemExit("the browser's runtime folders are not private")
+    lock = open(os.path.join(browser_dir(), "link.lock"), "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0  # another link already runs
+    # Only the link's socket is in the folder the pages see
+    for f in os.listdir(link_dir()):
+        if f != "link.sock":
+            p = os.path.join(link_dir(), f)
+            try:
+                os.unlink(p)
+            except IsADirectoryError:
+                pass
+    link = Link()
+    pages_sock = listen(os.path.join(link_dir(), "link.sock"))
+    control_path = os.path.join(browser_dir(), "control.sock")
+    control_sock = listen(control_path)
+    mine = os.stat(control_path).st_ino
+    with open(os.path.join(browser_dir(), "link.pid.tmp"), "w") as fh:
+        fh.write(str(os.getpid()))
+    os.replace(os.path.join(browser_dir(), "link.pid.tmp"), os.path.join(browser_dir(), "link.pid"))
+    accepting(pages_sock, link.page_came)
+    accepting(control_sock, link.control)
+    while True:
+        time.sleep(1)
+        try:
+            if os.stat(control_path).st_ino != mine:
+                return 0  # another link took its place
+        except OSError:
+            return 0  # the folder went (logged out, or a test ended)
+        if tabs() or link.pages:
+            link.last_busy = time.monotonic()
+        elif time.monotonic() - link.last_busy > IDLE_END:
+            for p in list(link.pages.values()):
+                p.close()
+            for path in (control_path, os.path.join(link_dir(), "link.sock")):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

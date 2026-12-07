@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """A stand-in for cog and the browser's web extension, for tests on a machine with no browser.
 
-Started as cog would be (`browser_fake.py --gapplication-app-id=... URL`, with FALKEN_BROWSER_TAB set), it serves
-one page's socket in $XDG_RUNTIME_DIR/falken/browser, speaking the extension's protocol over a small made-up web
-site. What a page "sends" (a form submitted, a button pressed) is written to $FAKE_SENT, one JSON line each, so a
+Started as cog would be (`browser_fake.py --gapplication-app-id=... URL`, with FALKEN_BROWSER_TAB set), it plays
+one page's extension: it connects to the browser's link ($XDG_RUNTIME_DIR/falken/browser-link/link.sock), says which
+page it is, and answers the requests it is sent, speaking the extension's protocol over a small made-up web site. What a page "sends" (a form submitted, a button pressed) is written to $FAKE_SENT, one JSON line each, so a
 test can see that nothing left without a question. As cogctl (`browser_fake.py cogctl --appid=... open URL`), it
-writes what it was asked to $FAKE_COGCTL and passes it to the page.
+writes what it was asked to $FAKE_COGCTL and passes it to the page (through the link's control socket).
 """
 import json
 import os
@@ -56,6 +56,17 @@ def site_pages():
             {"kind": "button", "label": "Continue", "submit": "pay"}],
             "forms": {"pay": {"action": "https://pay.example/charge", "method": "post"}}},
         "https://shop.example/long": {"title": "Long", "text": "word " * 5000, "items": []},
+        "https://shop.example/news": {"title": "News", "text": "Our newsletter.", "items": [
+            {"kind": "field", "type": "text", "name": "note", "label": "Note", "form": "news",
+             "value": "x" * 150 + " the end"},
+            {"kind": "field", "type": "hidden", "name": "track", "label": "track", "form": "news", "value": "abc"},
+            {"kind": "field", "type": "email", "name": "email", "label": "Email", "form": "news"},
+            {"kind": "button", "label": "Subscribe me", "submit": "news"}],
+            "forms": {"news": {"action": "https://news.example/join", "method": "post"}}},
+        "https://shop.example/big": {"title": "Big", "text": "A form with many fields.", "items": [
+            {"kind": "field", "type": "text", "name": f"f{i}", "label": f"F{i}", "form": "big"} for i in range(40)
+        ] + [{"kind": "button", "label": "Send it", "submit": "big"}],
+            "forms": {"big": {"action": "https://shop.example/big", "method": "post"}}},
     }
 
 
@@ -128,6 +139,7 @@ class Page:
                 return {"ok": False, "code": "SENSITIVE_FIELD",
                         "hint": "Passwords, codes and card numbers: the user types them in the window."}
             it["value"] = req.get("text", "")
+            it["by_assistant"] = True
             return {"ok": True, "n": it["n"], "label": it["label"]}
         if op == "press":
             it = self.item(req.get("n"))
@@ -138,11 +150,13 @@ class Page:
                         "label": it["label"]}
                 if it.get("submit"):
                     f = self.forms[it["submit"]]
-                    prev.update(action=f["action"], method=f["method"], fields=[
+                    every = [x for x in self.items if x.get("form") == it["submit"]]
+                    prev.update(action=f["action"], method=f["method"], fields_total=len(every), fields=[
                         {"name": x["name"], "label": x["label"], "sensitive": sensitive(x), "filled": bool(x.get("value")),
-                         "card": (x.get("autocomplete") or "").startswith("cc-"),
+                         "card": (x.get("autocomplete") or "").startswith("cc-"), "hidden": x["type"] == "hidden",
+                         "visible": x["type"] != "hidden", "by_assistant": bool(x.get("by_assistant")),
                          **({} if sensitive(x) else {"value": x.get("value", "")})}
-                        for x in self.items if x.get("form") == it["submit"]])
+                        for x in every][:100])
                 t = secrets.token_hex(8)
                 self.tickets[t] = it["n"]
                 return {"ok": True, "preview": prev, "ticket": t}
@@ -176,30 +190,45 @@ class Page:
 
 
 def serve(url):
-    tab = os.environ.get("FALKEN_BROWSER_TAB", "x")
-    d = os.path.join(os.environ["XDG_RUNTIME_DIR"], "falken", "browser")
-    os.makedirs(d, mode=0o700, exist_ok=True)
-    path = os.path.join(d, f"{tab}.{os.getpid()}.1.sock")
+    """Links to the browser's link as one page (number 1) and answers what it is asked, one line each; links again
+    when the link goes and comes back."""
+    path = os.path.join(os.environ["XDG_RUNTIME_DIR"], "falken", "browser-link", "link.sock")
     page = Page(url)
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.bind(path)
-    s.listen(8)
-
-    def client(c):
+    while True:
+        c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            c.connect(path)
+        except OSError:
+            c.close()
+            time.sleep(0.1)
+            continue
         with c:
             f = c.makefile("rwb")
-            for line in f:
-                with page.lock:
-                    try:
-                        out = page.handle(json.loads(line))
-                    except Exception as e:  # noqa: BLE001
-                        out = {"ok": False, "code": "BAD_REQUEST", "hint": str(e)}
-                f.write(json.dumps(out).encode() + b"\n")
+            try:
+                f.write(json.dumps({"page": int(os.environ.get("FAKE_PAGE_NUMBER") or 1)}).encode() + b"\n")
                 f.flush()
+                for line in f:
+                    with page.lock:
+                        try:
+                            out = page.handle(json.loads(line))
+                        except Exception as e:  # noqa: BLE001
+                            out = {"ok": False, "code": "BAD_REQUEST", "hint": str(e)}
+                    f.write(json.dumps(out).encode() + b"\n")
+                    f.flush()
+            except OSError:
+                pass
+        time.sleep(0.1)
 
-    while True:
-        c, _ = s.accept()
-        threading.Thread(target=client, args=(c,), daemon=True).start()
+
+def control(req):
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], "falken", "browser", "control.sock"))
+    f = c.makefile("rwb")
+    f.write(json.dumps(req).encode() + b"\n")
+    f.flush()
+    out = json.loads(f.readline())
+    c.close()
+    return out
 
 
 def cogctl(args):
@@ -210,15 +239,10 @@ def cogctl(args):
     if os.environ.get("FAKE_COGCTL_FAILS"):
         return 1
     tab = appid.split(".")[-1]
-    d = os.path.join(os.environ["XDG_RUNTIME_DIR"], "falken", "browser")
-    sock = next(os.path.join(d, f) for f in os.listdir(d) if f.startswith(tab + ".") and f.endswith(".sock"))
     req = {"open": {"op": "go", "url": words[-1] if len(words) > 1 else ""}, "previous": {"op": "back"},
            "next": {"op": "forward"}, "reload": {"op": "reload"}}[words[0]]
-    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    c.connect(sock)
-    c.sendall(json.dumps(req).encode() + b"\n")
-    c.recv(65536)
-    c.close()
+    for key in control({"op": "pages", "tab": tab})["pages"]:
+        control({"op": "ask", "page": key, "req": req, "timeout": 5})
     return 0
 
 
@@ -227,5 +251,6 @@ if __name__ == "__main__":
         sys.exit(cogctl(sys.argv[2:]))
     with open(os.environ["FAKE_COG_ARGS"], "a") as fh:
         fh.write(json.dumps({"args": sys.argv[1:], "tab": os.environ.get("FALKEN_BROWSER_TAB"),
-                             "data": os.environ.get("XDG_DATA_HOME")}) + "\n")
+                             "data": os.environ.get("XDG_DATA_HOME"),
+                             "cache": os.environ.get("XDG_CACHE_HOME")}) + "\n")
     serve([a for a in sys.argv[1:] if not a.startswith("--")][-1])
