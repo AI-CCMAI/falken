@@ -1,0 +1,5 @@
+{
+  "name": "slides",
+  "description": "the user's presentations (slides, slide shows, PowerPoint files). For making a presentation on a topic, changing, adding, moving or taking out slides, showing it, and saving it as PDF or PowerPoint",
+  "command": ["python3", "{dir}/slides/slides_app.py"]
+}
