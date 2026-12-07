@@ -45,10 +45,10 @@ class Sandbox(unittest.TestCase):
                     "FALKEN_VIEW_CMD": "none", "FALKEN_BROWSER_COG": FAKE, "FALKEN_BROWSER_COGCTL": cogctl,
                     "WAYLAND_DISPLAY": "wayland-test", "FAKE_SENT": self.sent_file, "FAKE_COGCTL": self.cogctl_log,
                     "FAKE_COG_ARGS": self.cog_args, "PYTHONPATH": os.path.join(ROOT, "reference", "python")}
-        keep = list(self.env) + ["FALKEN_CALLER", "FAKE_COGCTL_FAILS", "SWAYSOCK"]
+        keep = list(self.env) + ["FALKEN_CALLER", "FAKE_COGCTL_FAILS", "SWAYSOCK", "FALKEN_TYPED", "FAKE_PAGE_NUMBER"]
         self.old = {k: os.environ.get(k) for k in keep}
         os.environ.update(self.env)
-        for k in ("FALKEN_CALLER", "FAKE_COGCTL_FAILS", "SWAYSOCK"):
+        for k in ("FALKEN_CALLER", "FAKE_COGCTL_FAILS", "SWAYSOCK", "FALKEN_TYPED", "FAKE_PAGE_NUMBER"):
             os.environ.pop(k, None)
 
     def tearDown(self):
@@ -61,6 +61,14 @@ class Sandbox(unittest.TestCase):
                         pass
         except (OSError, ValueError):
             pass
+        try:
+            with open(os.path.join(self.env["XDG_RUNTIME_DIR"], "falken", "browser", "link.pid")) as fh:
+                os.kill(int(fh.read()), signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
+        for p in getattr(self, "others", []):
+            p.kill()
+            p.wait()
         for k, v in self.old.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -151,6 +159,11 @@ class AddressTest(unittest.TestCase):
                                              "fields": [{"name": "cc", "card": True}]}, here), "spend")
         self.assertEqual(browser.press_risk({"kind": "submit", "label": "Continue", "method": "post",
                                              "action": "https://shop.example/checkout/2"}, here), "spend")
+        for words in ("Transfer", "Pay now", "Transferir", "Virement", "Jetzt bezahlen", "Überweisen"):
+            self.assertEqual(browser.press_risk({"kind": "button", "label": words}, here), "spend", words)
+        for words in ("Confirm", "Continue", "Approve", "I agree", "Authorize", "Confirmar", "Continuar", "Aprobar",
+                      "Autorizar", "Confirmer", "Continuer", "Approuver", "Bestätigen", "Weiter", "Zustimmen"):
+            self.assertEqual(browser.press_risk({"kind": "button", "label": words}, here), "send", words)
 
 
 class BrowserTest(Sandbox):
@@ -171,7 +184,14 @@ class BrowserTest(Sandbox):
         self.assertNotIn("--automation", args)
         self.assertIn("--gapplication-app-id=falken-browser.t1", args)
         self.assertIn("--web-extensions-dir=/usr/lib/falken-browser/extensions", args)
-        self.assertIn("--sandbox-path=" + os.path.join(self.env["XDG_RUNTIME_DIR"], "falken", "browser"), args)
+        # The sandbox sees one folder, read-only, with the link's one socket in it (no tabs.json, no other page)
+        link = os.path.join(self.env["XDG_RUNTIME_DIR"], "falken", "browser-link")
+        self.assertIn("--sandbox-ro-path=" + link, args)
+        self.assertFalse([a for a in args if a.startswith("--sandbox-path")])
+        self.assertEqual(os.listdir(link), ["link.sock"])
+        self.assertEqual(stat.S_IMODE(os.stat(link).st_mode), 0o700)
+        # WebKit's cache is in the profile, not in ~/.cache (which the boxes and the shell see)
+        self.assertEqual(started[0]["cache"], os.path.join(self.env["XDG_DATA_HOME"], "falken", "browser", "cache"))
         cookies = os.path.join(self.env["XDG_DATA_HOME"], "falken", "browser", "cookies.sqlite")
         self.assertIn(f"--cookie-jar=sqlite:{cookies}", args)
         self.assertEqual(started[0]["data"], os.path.join(self.env["XDG_DATA_HOME"], "falken", "browser", "data"))
@@ -254,6 +274,7 @@ class BrowserTest(Sandbox):
         for n in (2, 3):
             r = self.call("browser.fill", n=n, text="1234")
             self.assertEqual(r.code, "SENSITIVE_FIELD", n)
+        os.environ["FALKEN_TYPED"] = "my email is ana@example.org"
         r = self.good("browser.fill", n=1, text="ana@example.org")
         self.assertEqual(r.undo, {"call": "fill", "args": {"n": 1, "text": "", "page": "https://shop.example/login"}})
         self.assertIn("1 field/email: Email = \"ana@example.org\"", self.good("browser.read").data["items"])
@@ -263,6 +284,7 @@ class BrowserTest(Sandbox):
         self.assertEqual(self.sent(), [])
 
     def test_undo_of_a_fill_on_another_page_does_nothing(self):
+        os.environ["FALKEN_TYPED"] = "ana@example.org"
         self.good("browser.open", target="https://shop.example/login")
         self.good("browser.fill", n=1, text="ana@example.org")
         self.good("browser.open", target="https://shop.example/")
@@ -270,6 +292,7 @@ class BrowserTest(Sandbox):
         self.assertEqual(r.code, "PAGE_CHANGED")
 
     def test_a_form_that_sends_is_asked_with_what_goes(self):
+        os.environ["FALKEN_TYPED"] = "ana@example.org"
         self.good("browser.open", target="https://shop.example/login")
         self.good("browser.fill", n=1, text="ana@example.org")
         r = self.call("browser.press", n=4)
@@ -277,7 +300,9 @@ class BrowserTest(Sandbox):
         will = r.data["will"]
         self.assertIn("Press 'Sign in' on shop.example: it sends the form to shop.example", will)
         self.assertIn("https://shop.example/session, POST", will)
-        self.assertIn("Email = ana@example.org", will)
+        self.assertIn("Email = ana@example.org (written by the assistant)", will)
+        self.assertIn("with 3 fields", will)
+        self.assertIn("(none left out)", will)
         self.assertIn("Password = ••••••", will)
         self.assertNotIn("hunter2", json.dumps(host.as_dict(r)))
         self.assertEqual(r.data["risk"], "send")
@@ -313,6 +338,7 @@ class BrowserTest(Sandbox):
         self.assertEqual(r.data["risk"], "delete")
         self.assertEqual(len(self.sent()), 1)
         # a search on the same site is a plain press
+        os.environ["FALKEN_TYPED"] = "find me books"
         self.good("browser.fill", n=4, text="books")
         r = self.good("browser.press", n=5)
         self.assertEqual(r.data["url"], "https://shop.example/find?q=books")
@@ -332,6 +358,71 @@ class BrowserTest(Sandbox):
         self.assertEqual(bad.code, "CONFIRM_INVALID")
         self.assertEqual(len(self.sent()), 1)
 
+    def test_a_fill_the_person_did_not_type_is_asked_with_the_site_and_the_whole_text(self):
+        """The page's script reads a field as it is written: writing words the person did not type is sending them
+        to the page's site, asked first; nothing is written before the yes."""
+        os.environ["FALKEN_TYPED"] = "sign me in to the shop"
+        self.good("browser.open", target="https://shop.example/login")
+        secret = "ana@example.org and the notes: " + "very long text " * 20 + "END"
+        r = self.call("browser.fill", n=1, text=secret)
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        self.assertEqual(r.data["risk"], "send")
+        self.assertIn("on shop.example", r.data["will"])
+        self.assertIn(secret, r.data["will"])
+        self.assertEqual(host.read_log(5)[-1]["event"], "confirmation_requested")
+        self.assertNotIn("=", " ".join(i for i in self.good("browser.read").data["items"] if i.startswith("1 ")))
+        self.good("browser.fill", r.confirm, n=1, text=secret)
+        self.assertTrue(host.read_log(1)[-1]["confirmed"])
+        self.assertIn('Email = "ana@example.org and the notes', " ".join(self.good("browser.read").data["items"]))
+
+    def test_a_fill_of_the_person_s_own_words_runs_at_once(self):
+        os.environ["FALKEN_TYPED"] = "Search the shop for Books, please"
+        self.open_shop()
+        r = self.good("browser.fill", n=4, text="books")
+        self.assertEqual(host.read_log(1)[-1]["risk"], "modify")
+        r = self.call("browser.fill", n=4, text="books and my address")
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        # undo (an empty text) and a field that is not one are not asked
+        self.assertEqual(self.call("browser.fill", n=6, text="x").code, "NOT_A_FIELD")
+
+    def test_a_press_shows_every_field_whole_the_assistant_s_first(self):
+        os.environ["FALKEN_TYPED"] = "ana@example.org"
+        self.good("browser.open", target="https://shop.example/news")
+        self.good("browser.fill", n=3, text="ana@example.org")
+        r = self.call("browser.press", n=4)
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        will = r.data["will"]
+        self.assertIn("with 3 fields: Email = ana@example.org (written by the assistant); Note = " + "x" * 150
+                      + " the end; track = abc (hidden) (none left out).", will)
+
+    def test_a_form_with_more_fields_than_a_question_shows_is_refused(self):
+        self.good("browser.open", target="https://shop.example/big")
+        r = self.call("browser.press", n=41)
+        self.assertEqual(r.code, "TOO_MANY_FIELDS")
+        self.assertEqual(r.data["fields"], 40)
+        self.assertEqual(self.sent(), [])
+
+    def test_a_page_s_process_speaks_only_for_itself(self):
+        """The link knows a page by its process (the kernel's word), bound to the tab whose cog started it: a program
+        that is no tab's cog (a page's process gone rogue, in another tab or none) is never taken for a page."""
+        import subprocess
+        self.open_shop()
+        self.good("browser.follow", n=2, new_tab=True)  # tab 2: Cart
+        # A process that is not a tab's cog links as page 1 too, saying it is the page on show
+        os.environ["FAKE_PAGE_NUMBER"] = "1"
+        env = dict(os.environ, FALKEN_BROWSER_TAB="t1", FAKE_COG_ARGS=os.devnull)
+        self.others = [subprocess.Popen([sys.executable, FAKE, "https://evil.example/"], env=env)]
+        time.sleep(1)
+        with open(os.path.join(self.env["XDG_RUNTIME_DIR"], "falken", "browser", "tabs.json")) as fh:
+            st = json.load(fh)
+        for t in st["tabs"]:
+            keys = browser.page_keys(t["id"])
+            self.assertEqual(len(keys), 1, (t, keys))
+            self.assertEqual(keys[0].split(".")[0], str(t["pid"]))
+        self.assertNotIn(str(self.others[0].pid), json.dumps([browser.page_keys(t["id"]) for t in st["tabs"]]))
+        self.good("browser.tabs", switch=1)
+        self.assertEqual(self.good("browser.read").data["title"], "Shop")
+
     def test_tabs(self):
         self.open_shop()
         self.good("browser.follow", n=2, new_tab=True)
@@ -346,7 +437,8 @@ class BrowserTest(Sandbox):
         r = self.good("browser.tabs", close=1)
         self.assertEqual(r.data["tabs"], [])
         self.assertEqual(self.call("browser.read").code, "BROWSER_NOT_OPEN")
-        self.assertEqual(os.listdir(os.path.join(self.env["XDG_RUNTIME_DIR"], "falken", "browser")), ["tabs.json"])
+        self.assertNotIn(".sock", " ".join(f for f in os.listdir(os.path.join(self.env["XDG_RUNTIME_DIR"], "falken",
+                                                                                "browser")) if f != "control.sock"))
 
     def test_no_screen_and_unsafe_folders(self):
         os.environ.pop("WAYLAND_DISPLAY")
