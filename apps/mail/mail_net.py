@@ -192,27 +192,61 @@ def guess_servers(address):
     return (f"imap.{domain}", 993, f"smtp.{domain}", 465, "ssl", "the normal password of the account")
 
 
+NO_ACCOUNT_HINT = ("There is no mail account set up. Tell the user to type /mail account in this chat (or osyr mail "
+                   "account in a terminal): a window of its own opens and they type their address and password "
+                   "there. Do not open a webmail page to connect the account, and never ask for the password here.")
+
+
+def app_password_help(host):
+    """One plain sentence for the person when the server refused the password: for the providers that need an
+    application password, how to get one; else the usual advice. `host` is the mail server's name."""
+    host = (host or "").lower()
+    if host.endswith("gmail.com"):
+        return ("Gmail needs an app password, not your normal one. Turn on 2-Step Verification, then create an app "
+                "password at https://myaccount.google.com/apppasswords and paste its 16 letters here (spaces do "
+                "not matter).")
+    if host.endswith("me.com") or host.endswith("icloud.com"):
+        return ("iCloud needs an app-specific password, not your Apple password: sign in at appleid.apple.com, "
+                "open Sign-In and Security, App-Specific Passwords, create one and paste it here.")
+    if host.endswith("yahoo.com"):
+        return ("Yahoo needs an app password, not your normal one: in Yahoo, Account security, Generate app "
+                "password, then paste it here.")
+    return "Check the password (and that IMAP is turned on in your provider's settings)."
+
+
+def refused_hint(acc):
+    """The hint of a refused login: for the assistant (what to tell the user) with the provider's advice."""
+    return ("The mail server refused the password. Tell the user to type /mail account in this chat (or osyr mail "
+            "account in a terminal) to set it up again. " + app_password_help(acc.get("imap_host")))
+
+
+def clean_password(host, password):
+    """Gmail shows an app password in four groups of four: the spaces are not part of it."""
+    if (host or "").lower().endswith("gmail.com"):
+        return "".join(password.split())
+    return password
+
+
 def load_account():
     """The account, or MailError: none set up, or a file that is not the user's own and private."""
     path = account_path()
     try:
         st = os.lstat(path)
     except FileNotFoundError:
-        raise MailError("NO_ACCOUNT", "There is no mail account set up. The user sets it up themselves (in OSYR: "
-                                      "osyr mail account, in a window of its own); never ask for the password in "
-                                      "the chat.") from None
+        raise MailError("NO_ACCOUNT", NO_ACCOUNT_HINT) from None
     if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o077:
         raise MailError("ACCOUNT_UNSAFE", "The mail account file is not a private file of the user's (mode 600): "
-                                          "it is not used. The user sets the account up again.")
+                                          "it is not used. Tell the user to type /mail account in this chat (or osyr mail account "
+                                          "in a terminal) to set it up again.")
     try:
         acc = json.loads(read_private(path).decode("utf-8"))
     except (OSError, ValueError, UnicodeDecodeError):
-        raise MailError("ACCOUNT_UNREADABLE", "The mail account file cannot be read: the user sets the account "
-                                              "up again.") from None
+        raise MailError("ACCOUNT_UNREADABLE", "The mail account file cannot be read: tell the user to type "
+                                              "/mail account in this chat (or osyr mail account in a terminal).") from None
     need = ("address", "password", "imap_host", "smtp_host")
     if not isinstance(acc, dict) or any(not isinstance(acc.get(k), str) or not acc.get(k) for k in need):
-        raise MailError("ACCOUNT_UNREADABLE", "The mail account file is incomplete: the user sets the account up "
-                                              "again.")
+        raise MailError("ACCOUNT_UNREADABLE", "The mail account file is incomplete: tell the user to type /mail "
+                                              "account in this chat (or osyr mail account in a terminal).")
     acc.setdefault("username", acc["address"])
     acc.setdefault("imap_port", 993)
     acc.setdefault("smtp_port", 465)
@@ -265,8 +299,7 @@ def imap_login(acc):
             conn.logout()
         except (OSError, imaplib.IMAP4.error):
             pass
-        raise MailError("LOGIN_FAILED", "The mail server refused the password. The user sets the account up "
-                                        "again (for Gmail, iCloud or Yahoo: an application password).") from None
+        raise MailError("LOGIN_FAILED", refused_hint(acc)) from None
     except OSError as e:
         raise offline(e) from None
     return conn
@@ -295,8 +328,7 @@ def smtp_login(acc):
         s.login(acc["username"], acc["password"])
     except smtplib.SMTPAuthenticationError:
         s.close()
-        raise MailError("LOGIN_FAILED", "The mail server refused the password. The user sets the account up "
-                                        "again.") from None
+        raise MailError("LOGIN_FAILED", refused_hint(acc)) from None
     except (OSError, smtplib.SMTPException) as e:
         s.close()
         raise offline(e) from None

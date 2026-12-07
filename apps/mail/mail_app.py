@@ -62,8 +62,7 @@ MAX_ATTACH = 25 * 1024 * 1024
 MAX_QUOTE = 2000
 MAX_SHOWN = 3000  # characters of a mail's text shown in the question before sending; the rest is said by its length
 UNTRUSTED = ("Spam", "Trash")  # the sender of a mail answered from here is not a known address
-NO_ACCOUNT = ("There is no mail account set up. The user sets it up themselves (in OSYR: osyr mail account, in a "
-              "window of its own); never ask for the password in the chat.")
+NO_ACCOUNT = net.NO_ACCOUNT_HINT
 ONCE_SENT = "Once sent, this cannot be taken back."
 ADDRESS_RE = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 FOLDER_WORDS = {

@@ -68,6 +68,7 @@ def setup(read=input, secret=getpass.getpass, out=print, test=net.test_login):
     if not password:
         out("No password: nothing was saved.")
         return 1
+    password = net.clean_password(imap_host, password)
     acc = {"address": address, "name": name, "username": username, "password": password,
            "imap_host": imap_host, "imap_port": imap_port, "smtp_host": smtp_host, "smtp_port": smtp_port,
            "smtp_security": security}
@@ -75,8 +76,12 @@ def setup(read=input, secret=getpass.getpass, out=print, test=net.test_login):
     try:
         test(acc)
     except net.MailError as e:
-        out(f"It did not work: {e.hint}")
-        out("Nothing was saved.")
+        if e.code == "LOGIN_FAILED":
+            out(f"The mail server refused the password. {net.app_password_help(imap_host)}")
+            out("Nothing was saved. Run osyr mail account again (or type /mail account in the chat).")
+        else:
+            out(f"It did not work: {e.hint}")
+            out("Nothing was saved. Run osyr mail account again when it is fixed.")
         return 1
     path = net.save_account(acc)
     out(f"Done: the account is saved ({path}, only you can read it).")
