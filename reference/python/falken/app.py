@@ -24,7 +24,7 @@ import sys
 import traceback
 
 from . import (META_DRY_RUN, META_LISTED, META_NETWORK, META_POSTCONDITION, META_PREVIEW, META_RISK,
-               META_SECRETS, META_VIEW, META_CONFIRM, META_UNDO, RISKS, mcp)
+               META_SECRETS, META_VIEW, META_CONFIRM, META_UNDO, META_RISK_BY_PREVIEW, META_ADDRESS, RISKS, mcp)
 from .result import Result, fail
 
 # MCP's standard annotations, derived from each risk category.
@@ -43,11 +43,14 @@ JSON_TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": 
 
 class Capability:
     def __init__(self, fn, name, description, risk, params, required, postcondition,
-                 preview, network, secrets, idempotent, view=False, listed=True, confirm=False, undo=False):
+                 preview, network, secrets, idempotent, view=False, listed=True, confirm=False, undo=False,
+                 risk_by_preview=False, address=False):
         if risk not in RISKS:
             raise ValueError(f"unknown risk {risk!r}; use one of {RISKS}")
         if view and risk != "read":
             raise ValueError("only a read capability can give a view")
+        if (risk_by_preview or address) and preview is None:
+            raise ValueError("risk_by_preview and address need a preview")
         self.fn = fn
         self.name = name
         self.description = description
@@ -63,6 +66,8 @@ class Capability:
         self.listed = listed
         self.confirm = confirm
         self.undo = undo
+        self.risk_by_preview = risk_by_preview
+        self.address = address
 
     def tool(self):
         annotations = dict(ANNOTATIONS[self.risk])
@@ -85,6 +90,10 @@ class Capability:
             meta[META_CONFIRM] = True
         if self.undo:
             meta[META_UNDO] = True
+        if self.risk_by_preview:
+            meta[META_RISK_BY_PREVIEW] = True
+        if self.address:
+            meta[META_ADDRESS] = True
         return {
             "name": self.name,
             "description": self.description,
@@ -123,10 +132,11 @@ class App:
 
     def capability(self, risk, description, params=None, required=None, postcondition=None,
                    preview=None, network=False, secrets=None, idempotent=None, name=None,
-                   view=False, listed=True, confirm=False, undo=False):
+                   view=False, listed=True, confirm=False, undo=False, risk_by_preview=False, address=False):
         def wrap(fn):
             cap = Capability(fn, name or fn.__name__, description, risk, params, required,
-                             postcondition, preview, network, secrets, idempotent, view, listed, confirm, undo)
+                             postcondition, preview, network, secrets, idempotent, view, listed, confirm, undo,
+                             risk_by_preview, address)
             self.caps[cap.name] = cap
             return fn
         return wrap

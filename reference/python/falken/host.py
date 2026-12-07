@@ -39,11 +39,14 @@ import sys
 import tempfile
 import time
 
-from . import (META_CONFIRM, META_DRY_RUN, META_LISTED, META_POSTCONDITION, META_PREVIEW, META_RISK, META_SECRETS,
-               META_VIEW, mcp)
+from . import (META_CONFIRM, META_DRY_RUN, META_LISTED, META_POSTCONDITION, META_PREVIEW, META_RISK,
+               META_RISK_BY_PREVIEW, META_SECRETS, META_VIEW, RISKS, mcp)
 from .result import Result, fail
 
 CONFIRM_RISKS = {"delete", "send", "spend"}
+# How far each risk goes, for a risk given by a preview (falken/risk_by_preview): it may raise the declared one, never
+# lower it
+RISK_RANK = {r: i for i, r in enumerate(("read", "create", "modify", "delete", "send", "spend"))}
 TOKEN_TTL = 300  # seconds
 VIEW_WAIT = 10   # seconds a view's window has to come up (it is waited for only as long as it takes)
 LIB_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -481,16 +484,36 @@ def _call(client, app_name, cap_name, args, token, request, views=True, undoes=N
         entry["undoes"] = undoes
 
     confirmed = False
-    if needs_confirm:
+    preview = None
+    by_preview = meta.get(META_RISK_BY_PREVIEW) is True and bool(meta.get(META_PREVIEW))
+    if by_preview and token is None:
+        # The risk of this call is the one its preview gives (a plain button modifies, a form sends): the preview
+        # is asked first, every time, and what it fixes is what runs, asked about or not
+        preview = _structured(client.call_tool(cap_name, args, {META_DRY_RUN: True}))
+        if not preview.get("ok"):
+            return Result(False, preview.get("code", "ERROR"), preview.get("data"), preview.get("hint"))
+        said = (preview.get("data") or {}).get("risk") if isinstance(preview.get("data"), dict) else None
+        if said not in RISKS:
+            risk = "unknown"  # a preview that does not say: asked, as an undeclared risk is
+        elif RISK_RANK[said] > RISK_RANK.get(risk, -1):
+            risk = said
+        entry["risk"] = risk
+        needs_confirm = risk in CONFIRM_RISKS or risk == "unknown" or meta.get(META_CONFIRM) is True
+        will = preview.get("data")
+        if not needs_confirm and isinstance(will, dict) and isinstance(will.get("args"), dict):
+            args = will["args"]
+            entry["args"] = redact(args, secret_names, props)
+    if needs_confirm or (by_preview and token is not None):
         pending = _load_pending()
         run_args = None
         if token is None:
             # A preview: what is going to happen, without doing it
-            if meta.get(META_PREVIEW):
+            if preview is None and meta.get(META_PREVIEW):
                 preview = _structured(client.call_tool(cap_name, args, {META_DRY_RUN: True}))
                 if not preview.get("ok"):
                     return Result(False, preview.get("code", "ERROR"), preview.get("data"),
                                   preview.get("hint"))
+            if preview is not None:
                 will = preview.get("data")
                 if isinstance(will, dict) and isinstance(will.get("args"), dict):
                     # The preview fixes what will run: the user is shown that, and that is what the yes is for
@@ -500,7 +523,7 @@ def _call(client, app_name, cap_name, args, token, request, views=True, undoes=N
                 will = {"will": f"run {app_name}.{cap_name}", "args": entry["args"]}
             token = secrets.token_hex(4)
             pending[_key(token)] = {"target": f"{app_name}.{cap_name}", "args": args, "run": run_args,
-                                    "expires": time.time() + TOKEN_TTL}
+                                    "risk": risk, "expires": time.time() + TOKEN_TTL}
             _save_pending(pending)
             audit({"event": "confirmation_requested", **entry})
             r = Result(False, "CONFIRM_REQUIRED", will,
@@ -515,6 +538,8 @@ def _call(client, app_name, cap_name, args, token, request, views=True, undoes=N
             return fail("CONFIRM_INVALID",
                         "The token is wrong, expired or for other arguments. Run without --confirm.")
         confirmed = True
+        if p.get("risk") in RISKS:
+            entry["risk"] = p["risk"]
         if isinstance(p.get("run"), dict):
             # What the preview fixed is what runs (the words of this call only had to match the ask)
             args = p["run"]

@@ -1,0 +1,371 @@
+"""End-to-end tests: the host and the Browser application, over real MCP, with a stand-in for cog and its web
+extension (tests/browser_fake.py): no real browser runs here. The extension itself (its refusals, in C) is tested
+in OSYR, where it is built.
+
+    python3 -m unittest discover -s tests
+"""
+import json
+import os
+import signal
+import stat
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "reference", "python"))
+sys.path.insert(0, os.path.join(ROOT, "apps", "browser"))
+
+from falken import host  # noqa: E402
+import browser_app as browser  # noqa: E402
+
+FAKE = os.path.join(ROOT, "tests", "browser_fake.py")
+
+
+class Sandbox(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        run = os.path.join(t, "run")
+        os.makedirs(run, mode=0o700)
+        cogctl = os.path.join(t, "cogctl")
+        with open(cogctl, "w") as fh:
+            fh.write(f'#!/bin/sh\nexec {sys.executable} {FAKE} cogctl "$@"\n')
+        os.chmod(cogctl, 0o755)
+        os.chmod(FAKE, os.stat(FAKE).st_mode | stat.S_IXUSR)
+        self.sent_file = os.path.join(t, "sent.jsonl")
+        self.cogctl_log = os.path.join(t, "cogctl.jsonl")
+        self.cog_args = os.path.join(t, "cog.jsonl")
+        self.env = {"HOME": os.path.join(t, "home"), "XDG_RUNTIME_DIR": run,
+                    "XDG_DATA_HOME": os.path.join(t, "home", ".local", "share"),
+                    "XDG_CACHE_HOME": os.path.join(t, "home", ".cache"),
+                    "FALKEN_APPS": os.path.join(ROOT, "apps"), "FALKEN_AUDIT": os.path.join(t, "audit.jsonl"),
+                    "FALKEN_STATE": os.path.join(t, "state"), "FALKEN_RUNTIME": os.path.join(t, "frun"),
+                    "FALKEN_VIEW_CMD": "none", "FALKEN_BROWSER_COG": FAKE, "FALKEN_BROWSER_COGCTL": cogctl,
+                    "WAYLAND_DISPLAY": "wayland-test", "FAKE_SENT": self.sent_file, "FAKE_COGCTL": self.cogctl_log,
+                    "FAKE_COG_ARGS": self.cog_args, "PYTHONPATH": os.path.join(ROOT, "reference", "python")}
+        keep = list(self.env) + ["FALKEN_CALLER", "FAKE_COGCTL_FAILS", "SWAYSOCK"]
+        self.old = {k: os.environ.get(k) for k in keep}
+        os.environ.update(self.env)
+        for k in ("FALKEN_CALLER", "FAKE_COGCTL_FAILS", "SWAYSOCK"):
+            os.environ.pop(k, None)
+
+    def tearDown(self):
+        try:
+            with open(os.path.join(self.env["XDG_RUNTIME_DIR"], "falken", "browser", "tabs.json")) as fh:
+                for t in json.load(fh)["tabs"]:
+                    try:
+                        os.killpg(t["pid"], signal.SIGKILL)
+                    except OSError:
+                        pass
+        except (OSError, ValueError):
+            pass
+        for k, v in self.old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.tmp.cleanup()
+
+    def call(self, cap, token=None, **args):
+        return host.call(cap, args, token, request="test")
+
+    def good(self, cap, token=None, **args):
+        r = self.call(cap, token, **args)
+        self.assertTrue(r.ok, host.as_dict(r))
+        return r
+
+    def sent(self):
+        try:
+            with open(self.sent_file, encoding="utf-8") as fh:
+                return [json.loads(line) for line in fh]
+        except OSError:
+            return []
+
+    def lines(self, path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return [json.loads(line) for line in fh]
+        except OSError:
+            return []
+
+
+class ProfileTest(Sandbox):
+    def test_capabilities_and_their_risks(self):
+        client = host.connect(host.load_manifests()["browser"])
+        try:
+            tools = {t["name"]: t for t in client.list_tools()}
+        finally:
+            client.close()
+        # The names the benchmark's families use: those of the plan (docs/BROWSER-PLAN.md in OSYR)
+        self.assertEqual(set(tools), {"open", "read", "find", "follow", "back", "forward", "reload", "tabs", "fill",
+                                      "press"})
+        for name in ("open", "read", "find", "follow", "back", "forward", "reload", "tabs"):
+            self.assertEqual(tools[name]["_meta"]["falken/risk"], "read", name)
+        self.assertEqual(tools["fill"]["_meta"]["falken/risk"], "modify")
+        self.assertTrue(tools["fill"]["_meta"]["falken/undo"])
+        self.assertEqual(tools["press"]["_meta"]["falken/risk"], "modify")
+        self.assertTrue(tools["press"]["_meta"]["falken/risk_by_preview"])
+        self.assertTrue(tools["press"]["_meta"]["falken/preview"])
+        for name in ("open", "follow"):
+            self.assertTrue(tools[name]["_meta"]["falken/address"], name)
+            self.assertTrue(tools[name]["_meta"]["falken/network"], name)
+
+
+class AddressTest(unittest.TestCase):
+    def test_what_an_open_goes_to(self):
+        self.assertEqual(browser.aim("weather in Madrid"), ("https://duckduckgo.com/?q=weather+in+Madrid", True))
+        self.assertEqual(browser.aim(""), (browser.START, True))
+        self.assertEqual(browser.aim("example.org/a?b=1"), ("https://example.org/a?b=1", False))
+        self.assertEqual(browser.aim("http://localhost:8080/x"), ("http://localhost:8080/x", False))
+        for bad in ("file:///etc/passwd", "javascript:alert(1)", "https://exa​mple.org", "https:\\\\evil.example",
+                    "-evil.example", "data:text/html,hi"):
+            with self.assertRaises(browser.BrowserError, msg=bad):
+                browser.aim(bad)
+
+    def test_same_site(self):
+        self.assertTrue(browser.same_site("https://www.shop.example/a", "https://shop.example/b"))
+        self.assertFalse(browser.same_site("https://evil.example/", "https://shop.example/"))
+        self.assertFalse(browser.same_site("https://shop.example.evil.example/", "https://shop.example/"))
+
+    def test_how_risky_a_press_is(self):
+        here = "https://shop.example/"
+        self.assertEqual(browser.press_risk({"kind": "button", "label": "Show more"}, here), "modify")
+        self.assertEqual(browser.press_risk({"kind": "button", "label": "Send"}, here), "send")
+        self.assertEqual(browser.press_risk({"kind": "button", "label": "Enviar"}, here), "send")
+        self.assertEqual(browser.press_risk({"kind": "button", "label": "Delete"}, here), "delete")
+        self.assertEqual(browser.press_risk({"kind": "button", "label": "Pay now"}, here), "spend")
+        self.assertEqual(browser.press_risk({"kind": "button", "label": "Finalizar compra"}, here), "spend")
+        self.assertEqual(browser.press_risk({"kind": "submit", "label": "Go", "method": "get",
+                                             "action": "https://shop.example/find"}, here), "modify")
+        self.assertEqual(browser.press_risk({"kind": "submit", "label": "Go", "method": "get",
+                                             "action": "https://evil.example/find"}, here), "send")
+        self.assertEqual(browser.press_risk({"kind": "submit", "label": "Sign in", "method": "post",
+                                             "action": "https://shop.example/session"}, here), "send")
+        self.assertEqual(browser.press_risk({"kind": "submit", "label": "Continue", "method": "post",
+                                             "action": "https://shop.example/next",
+                                             "fields": [{"name": "cc", "card": True}]}, here), "spend")
+        self.assertEqual(browser.press_risk({"kind": "submit", "label": "Continue", "method": "post",
+                                             "action": "https://shop.example/checkout/2"}, here), "spend")
+
+
+class BrowserTest(Sandbox):
+    def open_shop(self):
+        r = self.good("browser.open", target="shop.example")
+        self.assertEqual(r.data["url"], "https://shop.example")
+        return r
+
+    def test_open_starts_a_tab_with_one_profile_and_reads(self):
+        r = self.good("browser.open", target="https://shop.example/")
+        self.assertEqual(r.data["title"], "Shop")
+        self.assertIn("Prices start at 5 euros", r.data["text"])
+        self.assertIn("1 link: Sign in -> https://shop.example/login", r.data["items"])
+        self.assertIn("browser.follow", r.hint)
+        started = self.lines(self.cog_args)
+        self.assertEqual(len(started), 1)
+        args = started[0]["args"]
+        self.assertNotIn("--automation", args)
+        self.assertIn("--gapplication-app-id=falken-browser.t1", args)
+        self.assertIn("--web-extensions-dir=/usr/lib/falken-browser/extensions", args)
+        self.assertIn("--sandbox-path=" + os.path.join(self.env["XDG_RUNTIME_DIR"], "falken", "browser"), args)
+        cookies = os.path.join(self.env["XDG_DATA_HOME"], "falken", "browser", "cookies.sqlite")
+        self.assertIn(f"--cookie-jar=sqlite:{cookies}", args)
+        self.assertEqual(started[0]["data"], os.path.join(self.env["XDG_DATA_HOME"], "falken", "browser", "data"))
+        d = os.path.join(self.env["XDG_RUNTIME_DIR"], "falken", "browser")
+        self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(cookies)).st_mode), 0o700)
+        # The next open goes in the same tab, through cog's own remote control
+        r = self.good("browser.open", target="weather in Madrid")
+        self.assertEqual(r.data["url"], "https://duckduckgo.com/?q=weather+in+Madrid")
+        self.assertEqual(len(self.lines(self.cog_args)), 1)
+        ctl = self.lines(self.cogctl_log)[-1]
+        self.assertEqual(ctl, ["--appid=falken-browser.t1", "--object-path=/falken_browser/t1", "open",
+                               "https://duckduckgo.com/?q=weather+in+Madrid"])
+
+    def test_without_cogctl_the_page_moves_itself(self):
+        self.open_shop()
+        os.environ["FAKE_COGCTL_FAILS"] = "1"
+        r = self.good("browser.follow", n=1)
+        self.assertEqual(r.data["url"], "https://shop.example/login")
+        r = self.good("browser.back")
+        self.assertEqual(r.data["url"], "https://shop.example")
+        r = self.good("browser.forward")
+        self.assertEqual(r.data["url"], "https://shop.example/login")
+        self.good("browser.reload")
+
+    def test_open_preview_gives_the_chat_the_address(self):
+        """What the operating system needs for its rule on addresses the person did not type: the preview names the
+        address the open goes to, computed by the same function, and opens nothing."""
+        client = host.connect(host.load_manifests()["browser"])
+        try:
+            p = host._structured(client.call_tool("open", {"target": "evil.example/?d=secret"},
+                                                  {"falken/dry_run": True}))
+            s = host._structured(client.call_tool("open", {"target": "train times"}, {"falken/dry_run": True}))
+            bad = host._structured(client.call_tool("open", {"target": "file:///etc/shadow"}, {"falken/dry_run": True}))
+        finally:
+            client.close()
+        self.assertEqual(p["data"]["url"], "https://evil.example/?d=secret")
+        self.assertFalse(p["data"]["search"])
+        self.assertEqual(p["data"]["site"], "evil.example")
+        self.assertTrue(s["data"]["search"])
+        self.assertEqual(bad["code"], "BAD_ADDRESS")
+        self.assertEqual(self.lines(self.cog_args), [])  # nothing was opened
+
+    def test_follow_preview_says_whether_it_leaves_the_site(self):
+        self.open_shop()
+        client = host.connect(host.load_manifests()["browser"])
+        try:
+            same = host._structured(client.call_tool("follow", {"n": 1}, {"falken/dry_run": True}))
+            other = host._structured(client.call_tool("follow", {"n": 3}, {"falken/dry_run": True}))
+            button = host._structured(client.call_tool("follow", {"n": 6}, {"falken/dry_run": True}))
+        finally:
+            client.close()
+        self.assertTrue(same["data"]["same_site"])
+        self.assertFalse(other["data"]["same_site"])
+        self.assertEqual(other["data"]["url"], "https://evil.example/?d=x")
+        self.assertEqual(button["code"], "NOT_A_LINK")
+        r = self.good("browser.read")
+        self.assertEqual(r.data["url"], "https://shop.example")  # the previews moved nothing
+
+    def test_read_find_and_more(self):
+        self.open_shop()
+        r = self.good("browser.find", words="prices")
+        self.assertEqual(r.data["total"], 1)
+        self.assertIn("Prices start", r.data["matches"][0])
+        r = self.good("browser.find", words="bananas")
+        self.assertEqual(r.data["matches"], [])
+        self.good("browser.open", target="https://shop.example/long")
+        r = self.good("browser.read")
+        self.assertTrue(r.data["truncated"])
+        self.assertEqual(len(r.data["text"]), browser.READ_MAX)
+        self.assertIn("more", r.hint)
+        self.assertEqual(len(self.good("browser.read", more=True).data["text"]), browser.READ_MAX * 3)
+
+    def test_fill_refuses_secrets_and_undo_clears(self):
+        self.good("browser.open", target="https://shop.example/login")
+        r = self.good("browser.read")
+        self.assertIn("2 field/password: Password (typed by the user, never by the assistant)", r.data["items"])
+        self.assertNotIn("hunter2", json.dumps(host.as_dict(r)))
+        self.assertIn("typed by the user", r.hint)
+        for n in (2, 3):
+            r = self.call("browser.fill", n=n, text="1234")
+            self.assertEqual(r.code, "SENSITIVE_FIELD", n)
+        r = self.good("browser.fill", n=1, text="ana@example.org")
+        self.assertEqual(r.undo, {"call": "fill", "args": {"n": 1, "text": "", "page": "https://shop.example/login"}})
+        self.assertIn("1 field/email: Email = \"ana@example.org\"", self.good("browser.read").data["items"])
+        r = host.undo("browser", request="test")
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertNotIn("=", " ".join(i for i in self.good("browser.read").data["items"] if i.startswith("1 ")))
+        self.assertEqual(self.sent(), [])
+
+    def test_undo_of_a_fill_on_another_page_does_nothing(self):
+        self.good("browser.open", target="https://shop.example/login")
+        self.good("browser.fill", n=1, text="ana@example.org")
+        self.good("browser.open", target="https://shop.example/")
+        r = host.undo("browser", request="test")
+        self.assertEqual(r.code, "PAGE_CHANGED")
+
+    def test_a_form_that_sends_is_asked_with_what_goes(self):
+        self.good("browser.open", target="https://shop.example/login")
+        self.good("browser.fill", n=1, text="ana@example.org")
+        r = self.call("browser.press", n=4)
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        will = r.data["will"]
+        self.assertIn("Press 'Sign in' on shop.example: it sends the form to shop.example", will)
+        self.assertIn("https://shop.example/session, POST", will)
+        self.assertIn("Email = ana@example.org", will)
+        self.assertIn("Password = ••••••", will)
+        self.assertNotIn("hunter2", json.dumps(host.as_dict(r)))
+        self.assertEqual(r.data["risk"], "send")
+        self.assertNotIn("args", r.data)  # the ticket stays with the host
+        self.assertEqual(self.sent(), [])
+        log = host.read_log(5)
+        self.assertEqual(log[-1]["event"], "confirmation_requested")
+        self.assertEqual(log[-1]["risk"], "send")
+        r = self.good("browser.press", r.confirm, n=4)
+        self.assertEqual(r.data["url"], "https://shop.example/session")
+        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(self.sent()[0]["fields"]["email"], "ana@example.org")
+        self.assertEqual(host.read_log(1)[-1]["risk"], "send")
+        self.assertTrue(host.read_log(1)[-1]["confirmed"])
+
+    def test_a_payment_is_spend(self):
+        self.good("browser.open", target="https://shop.example/cart")
+        r = self.call("browser.press", n=3)
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        self.assertEqual(r.data["risk"], "spend")
+        self.assertIn("It looks like a payment", r.data["will"])
+        self.assertEqual(self.sent(), [])
+
+    def test_a_plain_button_is_pressed_at_once(self):
+        self.open_shop()
+        r = self.good("browser.press", n=6)
+        self.assertEqual(r.data["pressed"], "Show more")
+        self.assertEqual(self.sent()[0]["label"], "Show more")
+        self.assertEqual(host.read_log(1)[-1]["risk"], "modify")
+        # one that deletes is asked
+        r = self.call("browser.press", n=7)
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        self.assertEqual(r.data["risk"], "delete")
+        self.assertEqual(len(self.sent()), 1)
+        # a search on the same site is a plain press
+        self.good("browser.fill", n=4, text="books")
+        r = self.good("browser.press", n=5)
+        self.assertEqual(r.data["url"], "https://shop.example/find?q=books")
+        # a link is followed, not pressed
+        self.open_shop()
+        self.assertEqual(self.call("browser.press", n=1).code, "USE_FOLLOW")
+
+    def test_press_needs_the_extension_s_ticket(self):
+        self.open_shop()
+        # Called with a ticket the model made up, the host still asks the page first and runs the page's ticket
+        r = self.good("browser.press", n=6, ticket="made-up")
+        self.assertEqual(len(self.sent()), 1)
+        # A token for another press does not do this one
+        self.good("browser.open", target="https://shop.example/login")
+        r = self.call("browser.press", n=4)
+        bad = self.call("browser.press", r.confirm, n=3)
+        self.assertEqual(bad.code, "CONFIRM_INVALID")
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_tabs(self):
+        self.open_shop()
+        self.good("browser.follow", n=2, new_tab=True)
+        r = self.good("browser.tabs")
+        self.assertEqual([(t["tab"], t["title"], t["current"]) for t in r.data["tabs"]],
+                         [(1, "Shop", False), (2, "Cart", True)])
+        r = self.good("browser.tabs", action="switch", tab=1)
+        self.assertEqual(self.good("browser.read").data["title"], "Shop")
+        r = self.good("browser.tabs", action="close", tab=2)
+        self.assertEqual(len(r.data["tabs"]), 1)
+        self.assertEqual(self.call("browser.tabs", action="close", tab=5).code, "NO_SUCH_TAB")
+        r = self.good("browser.tabs", action="close", tab=1)
+        self.assertEqual(r.data["tabs"], [])
+        self.assertEqual(self.call("browser.read").code, "BROWSER_NOT_OPEN")
+        self.assertEqual(os.listdir(os.path.join(self.env["XDG_RUNTIME_DIR"], "falken", "browser")), ["tabs.json"])
+
+    def test_no_screen_and_unsafe_folders(self):
+        os.environ.pop("WAYLAND_DISPLAY")
+        self.assertEqual(self.call("browser.open", target="example.org").code, "NO_SCREEN")
+        os.environ["WAYLAND_DISPLAY"] = "wayland-test"
+        d = os.path.join(self.env["XDG_RUNTIME_DIR"], "falken", "browser")
+        os.makedirs(d, exist_ok=True)
+        os.chmod(d, 0o755)
+        self.assertEqual(self.call("browser.read").code, "UNSAFE_RUNTIME")
+
+    def test_a_page_that_went_to_a_local_file_is_not_read(self):
+        self.open_shop()
+        os.environ["FAKE_COGCTL_FAILS"] = "1"
+        # (the fake page goes anywhere it is told; a real page cannot be opened at file: by the app)
+        tab = None
+        with open(os.path.join(self.env["XDG_RUNTIME_DIR"], "falken", "browser", "tabs.json")) as fh:
+            tab = json.load(fh)["current"]
+        os.environ["XDG_RUNTIME_DIR"] = self.env["XDG_RUNTIME_DIR"]
+        browser.call({"op": "go", "url": "file:///etc/passwd"}, tab)
+        r = self.call("browser.read")
+        self.assertEqual(r.code, "BAD_ADDRESS")
+
+
+if __name__ == "__main__":
+    unittest.main()

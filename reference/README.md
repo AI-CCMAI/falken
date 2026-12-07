@@ -17,6 +17,8 @@ apps/
   agenda/agenda_app.py  Agenda: one iCalendar file, ~/Calendar/agenda.ics
   photos.json           manifest of Photos
   photos/photos_app.py  Photos: the photos in ~/Pictures, albums as lists in ~/Pictures/Albums
+  browser.json          manifest of Browser
+  browser/browser_app.py  Browser: cog (WPE WebKit) without automation, read and acted on through a web extension
 bin/falken-host         launcher from the repository
 tests/                  end-to-end tests over real MCP
 ```
@@ -48,6 +50,8 @@ python3 -m unittest discover -s tests
 | `falken/confirm` | `true`: the user is asked before it runs, whatever its risk (Notes' `rewrite`) |
 | `falken/undo` | `true`: the capability's successful answers carry an undo, so what it changes can be taken back with the host's undo |
 | `falken/listed` | `false`: plumbing the agent is not offered (what undo and the checks call) |
+| `falken/risk_by_preview` | `true`: each call's risk is the one its preview gives (`{"risk": ...}`), never below the declared one; the host asks for the preview every time, asks the user when that risk needs it, and runs what the preview fixed (its `args`) either way (Browser's `press`: a plain button modifies, a form sends, a payment spends) |
+| `falken/address` | `true`: the capability opens a web address; its preview gives `{url, search, same_site}` without opening it, so the operating system can ask about an address the user did not type before anything leaves (Browser's `open` and `follow`) |
 
 **Safety is the host's, not the application's nor the model's.** The host asks for confirmation for `delete`, `send`, `spend`, any capability with no declared risk and any capability that declares `falken/confirm` (`@app.capability(..., confirm=True)`); the risk stays what it is in the log. Before asking, it calls the capability with `_meta["falken/dry_run"]` to get a preview ("Move the note 'Shopping' to the trash"). The token is good once, for five minutes, and only for that capability with those same arguments. Pending confirmations (which need the whole arguments to run) are kept hashed in `pending.json`, and the expired ones are dropped whenever it is read or written. If the preview's data has an `args` object, the host keeps those as what will run, and runs them when the token comes back; the confirming call must still repeat the arguments it asked with. So "delete the trip note" is confirmed for the note the user was shown (Notes' preview gives its id), even if another note matches the same words by then. It is the convention `osyr update` already uses (`CONFIRM_REQUIRED` + `confirm`).
 
@@ -164,3 +168,30 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
   ffmpeg gets the photo as a file the window opened (`pipe:N`, no link followed) and the reader its first bytes name
   (`jpeg_pipe`, `png_pipe`...): never the name on a command line, never a format that opens other files. Every other
   view is drawn as before.
+
+## What Browser decided (7 Dec 2026)
+
+- **A plain browser, not a driven one.** cog (WPE WebKit) is started without `--automation`, so nothing tells a site
+  it is driven (Google refuses to sign in to a WebDriver session, not to the engine). One cog process per tab
+  (app id `falken-browser.t<N>`, its window on workspace 2 in a tabbed column); all tabs share one profile,
+  cookies in `~/.local/share/falken/browser/cookies.sqlite` and the sites' own storage under `data/` there. Open,
+  back, forward and reload go through cog's own remote control (`cogctl`, D-Bus), or from inside the page when that
+  is not there. Searches go to DuckDuckGo.
+- **Reading and acting: a WebKit web extension** (OSYR's package `falken-browser-ext`, in C), one Unix socket per page
+  in `$XDG_RUNTIME_DIR/falken/browser` (mode 700, checked by both sides; only the same user is answered). It speaks
+  one JSON object per line (`hello`, `read`, `find`, `item`, `fill`, `press`, `go`, `back`, `forward`, `reload`); its
+  reader runs in an isolated script world, so the page cannot see or change it. It refuses password, one-time-code
+  and card fields and never reads their values. Its protocol is described at the top of `browser_app.py`; the tests
+  use a stand-in (`tests/browser_fake.py`).
+- **Ten capabilities**, the plan's names: `open`, `read`, `find`, `follow`, `back`, `forward`, `reload`, `tabs`
+  (list, switch, close), `fill`, `press`. Reading and moving are `read`; `fill` is `modify` and undo clears the field
+  (only on the same page); `press` is `modify`, `delete`, `send` or `spend` by what the extension says it would do: a
+  form that posts, or goes to another site, is `send`, and its preview names the site, the address and every field and
+  value that goes (passwords as dots); a card field or words that pay make it `spend`; words that delete, `delete`; a
+  search on the same site is a plain press. What is pressed is what was shown: the extension gives a ticket with the
+  preview and presses only if the button, its form and the values are still the same.
+- **Addresses the user did not type** are the operating system's to ask about (`falken/address`): `open` and
+  `follow` have a preview that gives the address and whether a link stays on the same site, computed by the same
+  function that opens it. Only `http:` and `https:`; a page that went to another scheme is not read.
+- **Later:** bookmarks (`~/Bookmarks.html`), history (`history.tsv`, kept always), downloads (`~/Downloads`), saved
+  passwords (encrypted with the login password, filled only when the user presses a key in the window), `sign_in`.
