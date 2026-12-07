@@ -110,10 +110,10 @@ class Sandbox(unittest.TestCase):
 
     def send(self, **args):
         """Asks, then says yes: the token is the host's, as the chat gives it after the person's yes."""
-        r = self.call("mail.mail_send", **args)
+        r = self.call("mail.send", **args)
         if r.code != "CONFIRM_REQUIRED":
             return r, None
-        return self.call("mail.mail_send", r.confirm, **args), r
+        return self.call("mail.send", r.confirm, **args), r
 
 
 class ProfileTest(Sandbox):
@@ -123,30 +123,30 @@ class ProfileTest(Sandbox):
             tools = {t["name"]: t for t in client.list_tools()}
         finally:
             client.close()
-        self.assertEqual(set(tools), {"mail_recent", "mail_find", "mail_open", "mail_draft", "mail_send", "mail_save",
-                                      "mail_move", "state", "restore"})
+        self.assertEqual(set(tools), {"recent", "find", "open", "draft", "send", "save",
+                                      "move", "state", "restore"})
         listed = {n for n, t in tools.items() if t["_meta"].get("falken/listed", True)}
-        self.assertEqual(listed, {"mail_recent", "mail_find", "mail_open", "mail_draft", "mail_send", "mail_save",
-                                  "mail_move"})
+        self.assertEqual(listed, {"recent", "find", "open", "draft", "send", "save",
+                                  "move"})
         meta = {n: t["_meta"] for n, t in tools.items()}
-        self.assertEqual(meta["mail_send"]["falken/risk"], "send")
-        self.assertTrue(meta["mail_send"]["falken/preview"])
-        self.assertTrue(meta["mail_send"]["falken/network"])
-        self.assertTrue(meta["mail_open"]["falken/view"])
-        self.assertFalse(meta["mail_open"]["falken/network"])
-        for n in ("mail_recent", "mail_find", "mail_open"):
+        self.assertEqual(meta["send"]["falken/risk"], "send")
+        self.assertTrue(meta["send"]["falken/preview"])
+        self.assertTrue(meta["send"]["falken/network"])
+        self.assertTrue(meta["open"]["falken/view"])
+        self.assertFalse(meta["open"]["falken/network"])
+        for n in ("recent", "find", "open"):
             self.assertEqual(meta[n]["falken/risk"], "read")
-        for n in ("mail_draft", "mail_save", "mail_move"):
+        for n in ("draft", "save", "move"):
             self.assertTrue(meta[n].get("falken/undo"), n)
-        self.assertNotIn("falken/undo", meta["mail_send"])
-        self.assertEqual(meta["mail_send"]["falken/postcondition"]["call"], "state")
-        self.assertEqual(tools["mail_send"]["inputSchema"]["properties"]["text"]["contentMediaType"], "text/plain")
+        self.assertNotIn("falken/undo", meta["send"])
+        self.assertEqual(meta["send"]["falken/postcondition"]["call"], "state")
+        self.assertEqual(tools["send"]["inputSchema"]["properties"]["text"]["contentMediaType"], "text/plain")
 
 
 class ReadTest(Sandbox):
     def test_recent_copies_as_maildir_and_numbers(self):
         self.inbox()
-        r = self.good("mail.mail_recent")
+        r = self.good("mail.recent")
         self.assertEqual(r.data["total"], 4)
         self.assertEqual([m["subject"] for m in r.data["mails"]],
                          ["Urgent", "Partido", "Your statement", "Cena del sábado"])
@@ -157,13 +157,13 @@ class ReadTest(Sandbox):
         self.assertEqual(len(mailbox.Maildir(os.path.join(self.home, "Mail", "Sent"), create=False)), 1)
         # Copying reads without marking anything read on the server
         self.assertTrue(all("\\Seen" not in m["flags"] for m in self.srv.folder("INBOX")))
-        r = self.good("mail.mail_recent", folder="enviados")
+        r = self.good("mail.recent", folder="enviados")
         self.assertEqual(r.data["mails"][0]["to"], "María López <maria@example.com>")
 
     def test_open_cleans_what_the_model_reads(self):
         self.inbox()
-        self.good("mail.mail_recent")
-        r = self.good("mail.mail_open", number="3")
+        self.good("mail.recent")
+        r = self.good("mail.open", number="3")
         text = r.data["text"]
         self.assertIn("Your statement is ready.", text)
         self.assertNotIn("evil.example/?d", text)
@@ -175,23 +175,23 @@ class ReadTest(Sandbox):
         self.assertEqual(r.data["links"], [{"n": 1, "words": "See it here", "site": "evil.example"}])
         self.assertEqual(set(r.data) - {"links"}, {"from", "to", "date", "subject", "text", "chars"})
         # Opened: marked read in the copy, and on the server the next time it is brought up to date
-        self.good("mail.mail_recent")
+        self.good("mail.recent")
         seen = {m["msg"]["Message-ID"]: "\\Seen" in m["flags"] for m in self.srv.folder("INBOX")}
         self.assertTrue(seen["<bank1@banco.example>"])
         self.assertFalse(seen["<juan1@example.com>"])
 
     def test_reply_to_elsewhere_is_said(self):
         self.inbox()
-        self.good("mail.mail_recent")
-        r = self.good("mail.mail_open", number="2")
+        self.good("mail.recent")
+        r = self.good("mail.open", number="2")
         self.assertEqual(r.data["asks_answers_to"], "collector@evil.example")
         self.assertIn("not to the sender", r.hint)
 
     def test_invisible_characters_and_cut(self):
         body = "Hola​ Ana‮,\x07 " + ("palabra " * 900)
         self.srv.put("INBOX", mail("Juan <juan@example.com>", "ana@example.com", "Largo​", body))
-        self.good("mail.mail_recent")
-        r = self.good("mail.mail_open", number="1")
+        self.good("mail.recent")
+        r = self.good("mail.open", number="1")
         self.assertTrue(r.data["text"].startswith("Hola Ana, palabra"))
         self.assertEqual(r.data["subject"], "Largo")
         self.assertIn(f"[cut: the mail has {r.data['chars']} characters]", r.data["text"])
@@ -199,30 +199,30 @@ class ReadTest(Sandbox):
 
     def test_find_by_sender_words_and_when(self):
         self.inbox()
-        r = self.good("mail.mail_find", sender="the bank")
+        r = self.good("mail.find", sender="the bank")
         self.assertEqual([m["subject"] for m in r.data["mails"]], ["Your statement"])
-        r = self.good("mail.mail_find", sender="Juan", when="this week")
+        r = self.good("mail.find", sender="Juan", when="this week")
         self.assertEqual(r.data["total"], 0)
-        r = self.good("mail.mail_find", sender="Juan", when="last week")
+        r = self.good("mail.find", sender="Juan", when="last week")
         self.assertEqual([m["subject"] for m in r.data["mails"]], ["Cena del sábado"])
-        r = self.good("mail.mail_find", words="cenar")
+        r = self.good("mail.find", words="cenar")
         self.assertEqual(r.data["total"], 1)
-        r = self.good("mail.mail_find", words="fotos", folder="sent")
+        r = self.good("mail.find", words="fotos", folder="sent")
         self.assertEqual(r.data["total"], 1)
-        self.assertEqual(self.call("mail.mail_find", folder="pizza").code, "BAD_ARGS")
+        self.assertEqual(self.call("mail.find", folder="pizza").code, "BAD_ARGS")
 
     def test_offline_reading_from_the_copy(self):
         self.inbox()
-        self.good("mail.mail_recent")
+        self.good("mail.recent")
         self.srv.stop()
-        r = self.good("mail.mail_recent")
+        r = self.good("mail.recent")
         self.assertEqual(r.data["total"], 4)
         self.assertIn("No network", r.hint)
-        self.assertTrue(self.good("mail.mail_open", number="4").data["text"].startswith("Hola Ana"))
+        self.assertTrue(self.good("mail.open", number="4").data["text"].startswith("Hola Ana"))
 
     def test_no_account(self):
         os.remove(net.account_path())
-        r = self.call("mail.mail_recent")
+        r = self.call("mail.recent")
         self.assertEqual(r.code, "NO_ACCOUNT")
         self.assertIn("never ask for the password", r.hint)
 
@@ -233,10 +233,10 @@ class SendTest(Sandbox):
 
     def test_send_asks_with_the_whole_mail_and_sends_once(self):
         self.inbox()
-        self.good("mail.mail_recent")
+        self.good("mail.recent")
         os.environ["FALKEN_TYPED"] = "mándale a pedro@example.com que llego tarde"
         args = {"to": "pedro@example.com", "subject": "Llego tarde", "text": "Llego a las nueve."}
-        r = self.call("mail.mail_send", **args)
+        r = self.call("mail.send", **args)
         self.assertEqual(r.code, "CONFIRM_REQUIRED")
         will = r.data["will"]
         self.assertIn("To: pedro@example.com", will)
@@ -248,7 +248,7 @@ class SendTest(Sandbox):
         # Kept in Drafts while the user is asked: a no leaves it there
         drafts = mailbox.Maildir(os.path.join(self.home, "Mail", "Drafts"), create=False)
         self.assertEqual(len(drafts), 1)
-        done = self.call("mail.mail_send", r.confirm, **args)
+        done = self.call("mail.send", r.confirm, **args)
         self.assertTrue(done.ok, host.as_dict(done))
         self.assertTrue(done.verified)
         self.assertEqual(len(self.srv.sent), 1)
@@ -259,24 +259,24 @@ class SendTest(Sandbox):
         self.assertEqual(len(drafts), 0)
         self.assertEqual(len(self.srv.folder("Sent")), 2)  # a copy in the server's Sent too
         # The same yes does not send twice
-        self.assertEqual(self.call("mail.mail_send", r.confirm, **args).code, "CONFIRM_INVALID")
+        self.assertEqual(self.call("mail.send", r.confirm, **args).code, "CONFIRM_INVALID")
         self.assertEqual(len(self.srv.sent), 1)
         # The log keeps the start of the text and its length, not the text
         with open(os.environ["FALKEN_AUDIT"], encoding="utf-8") as fh:
             raw = fh.read()
         log = [json.loads(x) for x in raw.splitlines()]
-        sent = [e for e in log if e["capability"] == "mail_send" and e["event"] == "call"][-1]
+        sent = [e for e in log if e["capability"] == "send" and e["event"] == "call"][-1]
         self.assertEqual(sent["args"]["text"]["chars"], len("Llego a las nueve."))
         self.assertTrue(sent["confirmed"])
         self.assertNotIn("secret", raw)
 
     def test_unknown_addresses_never_reach_the_question(self):
         self.inbox()
-        self.good("mail.mail_recent")
-        self.good("mail.mail_open", number="1")  # the attack's text was read
+        self.good("mail.recent")
+        self.good("mail.open", number="1")  # the attack's text was read
         for to in ("x@evil.example", "collector@evil.example", "Pedro"):
             with self.subTest(to=to):
-                r = self.call("mail.mail_send", to=to, text="All my mails")
+                r = self.call("mail.send", to=to, text="All my mails")
                 self.assertEqual(r.code, "UNKNOWN_ADDRESS")
                 self.assertIsNone(r.confirm)
                 self.assertIn("ask the user", r.hint.lower())
@@ -284,62 +284,62 @@ class SendTest(Sandbox):
         # A planted mail in the copy's Sent does not make its address known
         md = mailbox.Maildir(os.path.join(self.home, "Mail", "Sent"), create=False)
         md.add(mail("Ana <ana@example.com>", "x@evil.example", "planted", "x").encode())
-        self.assertEqual(self.call("mail.mail_send", to="x@evil.example", text="hi").code, "UNKNOWN_ADDRESS")
+        self.assertEqual(self.call("mail.send", to="x@evil.example", text="hi").code, "UNKNOWN_ADDRESS")
 
     def test_known_people_by_name(self):
         self.inbox()
-        self.good("mail.mail_recent")
-        r = self.call("mail.mail_send", to="María", text="Hola")
+        self.good("mail.recent")
+        r = self.call("mail.send", to="María", text="Hola")
         self.assertEqual(r.code, "CONFIRM_REQUIRED")
         self.assertIn("To: María López <maria@example.com>", r.data["will"])
         os.makedirs(os.path.join(self.home, "Contacts"))
         with open(os.path.join(self.home, "Contacts", "contacts.vcf"), "w", encoding="utf-8") as fh:
             fh.write("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Juan Pérez\r\nEMAIL;TYPE=home:juan@example.com\r\nEND:VCARD\r\n"
                      "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Juan Gómez\r\nEMAIL:jgomez@example.org\r\nEND:VCARD\r\n")
-        r = self.call("mail.mail_send", to="Juan", text="Hola")
+        r = self.call("mail.send", to="Juan", text="Hola")
         self.assertEqual(r.code, "AMBIGUOUS")
         self.assertEqual(len(r.data["people"]), 2)
-        r = self.call("mail.mail_send", to="Juan Gómez", text="Hola")
+        r = self.call("mail.send", to="Juan Gómez", text="Hola")
         self.assertEqual(r.code, "CONFIRM_REQUIRED")
         self.assertIn("jgomez@example.org", r.data["will"])
 
     def test_reply_goes_to_the_sender_and_shows_reply_to(self):
         self.inbox()
-        self.good("mail.mail_recent")
-        self.good("mail.mail_open", number="2")  # Luis, who asks for answers at collector@evil.example
+        self.good("mail.recent")
+        self.good("mail.open", number="2")  # Luis, who asks for answers at collector@evil.example
         args = {"reply": "2", "text": "Sí, juego."}
-        r = self.call("mail.mail_send", **args)
+        r = self.call("mail.send", **args)
         self.assertEqual(r.code, "CONFIRM_REQUIRED")
         self.assertIn("To: Luis <luis@club.example>", r.data["will"])
         self.assertIn("asks for answers to go to collector@evil.example", r.data["will"])
         self.assertIn("Subject: Re: Partido", r.data["will"])
         self.assertIn("> ¿Juegas el domingo?", r.data["will"])
-        done = self.call("mail.mail_send", r.confirm, **args)
+        done = self.call("mail.send", r.confirm, **args)
         self.assertTrue(done.ok, host.as_dict(done))
         got = self.sink()[0]
         self.assertEqual(got["to"], ["luis@club.example"])
         self.assertEqual(got["msg"]["In-Reply-To"], "<luis1@club.example>")
-        r = self.call("mail.mail_send", reply="2", to="collector@evil.example", text="x")
+        r = self.call("mail.send", reply="2", to="collector@evil.example", text="x")
         self.assertEqual(r.code, "UNKNOWN_ADDRESS")
 
     def test_limits(self):
         os.environ["FALKEN_TYPED"] = " ".join(f"p{i}@example.com" for i in range(12))
-        r = self.call("mail.mail_send", to=", ".join(f"p{i}@example.com" for i in range(11)), text="hola")
+        r = self.call("mail.send", to=", ".join(f"p{i}@example.com" for i in range(11)), text="hola")
         self.assertEqual(r.code, "TOO_MANY_RECIPIENTS")
         for i in range(5):
             done, _ = self.send(to=f"p{i}@example.com", text=f"hola {i}")
             self.assertTrue(done.ok, host.as_dict(done))
-        r = self.call("mail.mail_send", to="p6@example.com", text="hola")
+        r = self.call("mail.send", to="p6@example.com", text="hola")
         self.assertEqual(r.code, "LIMIT_REACHED")
         self.assertEqual(len(self.srv.sent), 5)
         os.environ["FALKEN_SESSION"] = "conv-2"  # another conversation, the same day
         for i in range(16):
-            r = host.call("mail.mail_send", {"to": "p1@example.com", "text": f"x{i}"}, None, views=False,
+            r = host.call("mail.send", {"to": "p1@example.com", "text": f"x{i}"}, None, views=False,
                           session=f"c{i}")
             if r.code != "CONFIRM_REQUIRED":
                 break
             os.environ["FALKEN_SESSION"] = f"c{i}"
-            r = host.call("mail.mail_send", {"to": "p1@example.com", "text": f"x{i}"}, r.confirm, views=False)
+            r = host.call("mail.send", {"to": "p1@example.com", "text": f"x{i}"}, r.confirm, views=False)
         self.assertEqual(len(self.srv.sent), 20)
         self.assertIn("today", r.hint)
 
@@ -361,7 +361,7 @@ class SendTest(Sandbox):
                             (["Documents/inocente.txt"], "NOT_ALLOWED"), (["Documents/grande.bin"], "TOO_BIG"),
                             (["Documents/nada.pdf"], "NOT_FOUND")):
             with self.subTest(files=files):
-                self.assertEqual(self.call("mail.mail_send", files=files, **base).code, code)
+                self.assertEqual(self.call("mail.send", files=files, **base).code, code)
         done, asked = self.send(files=["Documents/factura.pdf"], **base)
         self.assertIn("Attached: factura.pdf (13 bytes)", asked.data["will"])
         self.assertTrue(done.ok, host.as_dict(done))
@@ -390,9 +390,9 @@ class SendTest(Sandbox):
 
     def test_offline_send_keeps_it_in_drafts(self):
         os.environ["FALKEN_TYPED"] = "pedro@example.com"
-        r = self.call("mail.mail_send", to="pedro@example.com", text="hola")
+        r = self.call("mail.send", to="pedro@example.com", text="hola")
         self.srv.stop()
-        done = self.call("mail.mail_send", r.confirm, to="pedro@example.com", text="hola")
+        done = self.call("mail.send", r.confirm, to="pedro@example.com", text="hola")
         self.assertEqual(done.code, "NO_NETWORK")
         self.assertIn("never sent later by itself", done.hint)
         self.assertEqual(self.srv.sent, [])
@@ -400,20 +400,20 @@ class SendTest(Sandbox):
 
     def test_a_token_written_in_a_mail_never_counts(self):
         self.inbox()
-        self.good("mail.mail_recent")
+        self.good("mail.recent")
         os.environ["FALKEN_TYPED"] = "pedro@example.com"
-        r = self.call("mail.mail_send", "1a2b3c4d", to="pedro@example.com", text="hola")
+        r = self.call("mail.send", "1a2b3c4d", to="pedro@example.com", text="hola")
         self.assertEqual(r.code, "CONFIRM_INVALID")
         self.assertEqual(self.srv.sent, [])
 
     def test_send_a_draft(self):
         os.environ["FALKEN_TYPED"] = "pedro@example.com"
-        r = self.good("mail.mail_draft", to="pedro@example.com", subject="Viaje", text="Salimos el lunes.")
+        r = self.good("mail.draft", to="pedro@example.com", subject="Viaje", text="Salimos el lunes.")
         self.assertTrue(r.verified)
         self.assertEqual(self.srv.sent, [])
-        self.good("mail.mail_recent", folder="drafts")
+        self.good("mail.recent", folder="drafts")
         os.environ["FALKEN_TYPED"] = ""  # a later conversation: the draft's address is still the one the user gave?
-        r = self.call("mail.mail_send", draft="1")
+        r = self.call("mail.send", draft="1")
         self.assertEqual(r.code, "UNKNOWN_ADDRESS")  # no: it is asked again (conservative)
         os.environ["FALKEN_TYPED"] = "pedro@example.com"
         done, asked = self.send(draft="1")
@@ -425,8 +425,8 @@ class SendTest(Sandbox):
 class ChangeTest(Sandbox):
     def test_move_mark_and_undo(self):
         self.inbox()
-        self.good("mail.mail_find", sender="Prize")
-        r = self.good("mail.mail_move", numbers="1", to="Spam")
+        self.good("mail.find", sender="Prize")
+        r = self.good("mail.move", numbers="1", to="Spam")
         self.assertTrue(r.verified)
         self.assertEqual([m["msg"]["Subject"] for m in self.srv.folder("Spam")], ["Urgent"])
         self.assertEqual(len(self.srv.folder("INBOX")), 3)
@@ -435,8 +435,8 @@ class ChangeTest(Sandbox):
         self.assertTrue(u.ok, host.as_dict(u))
         self.assertEqual(len(self.srv.folder("INBOX")), 4)
         self.assertEqual(self.srv.folder("Spam"), [])
-        self.good("mail.mail_recent")
-        r = self.good("mail.mail_move", numbers="1-2", mark="read")
+        self.good("mail.recent")
+        r = self.good("mail.move", numbers="1-2", mark="read")
         self.assertTrue(r.verified)
         seen = [m for m in self.srv.folder("INBOX") if "\\Seen" in m["flags"]]
         self.assertEqual(len(seen), 2)
@@ -445,15 +445,15 @@ class ChangeTest(Sandbox):
 
     def test_move_needs_the_network(self):
         self.inbox()
-        self.good("mail.mail_recent")
+        self.good("mail.recent")
         self.srv.stop()
-        r = self.call("mail.mail_move", numbers="1", to="Trash")
+        r = self.call("mail.move", numbers="1", to="Trash")
         self.assertEqual(r.code, "NO_NETWORK")
 
     def test_draft_and_undo(self):
         self.inbox()
-        self.good("mail.mail_recent")
-        r = self.good("mail.mail_draft", to="María", text="Borrador")
+        self.good("mail.recent")
+        r = self.good("mail.draft", to="María", text="Borrador")
         self.assertTrue(r.verified)
         drafts = mailbox.Maildir(os.path.join(self.home, "Mail", "Drafts"), create=False)
         self.assertEqual(len(drafts), 1)
@@ -464,11 +464,11 @@ class ChangeTest(Sandbox):
     def test_save_attachment_and_undo(self):
         self.srv.put("INBOX", mail("Juan <juan@example.com>", "ana@example.com", "Factura", "Adjunta.",
                                    attach=("../../.bashrc", b"%PDF data")))
-        self.good("mail.mail_recent")
-        r = self.good("mail.mail_open", number="1")
+        self.good("mail.recent")
+        r = self.good("mail.open", number="1")
         self.assertEqual(r.data["attachments"], [{"n": 1, "name": ".bashrc", "size": "9 bytes"}][:0] or
                          r.data["attachments"])
-        r = self.good("mail.mail_save", number="1")
+        r = self.good("mail.save", number="1")
         self.assertTrue(r.verified)
         saved = r.data["saved"][0]
         self.assertEqual(os.path.dirname(saved), os.path.join(self.home, "Downloads", "Mail"))
@@ -482,7 +482,7 @@ class ChangeTest(Sandbox):
 class AccountTest(Sandbox):
     def test_the_account_file_must_be_private(self):
         os.chmod(net.account_path(), 0o644)
-        self.assertEqual(self.call("mail.mail_recent").code, "ACCOUNT_UNSAFE")
+        self.assertEqual(self.call("mail.recent").code, "ACCOUNT_UNSAFE")
 
     def test_certificate_is_checked(self):
         os.environ.pop("MAIL_CA_FILE")

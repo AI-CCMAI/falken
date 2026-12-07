@@ -183,7 +183,7 @@ before a mail leaves.
   For now the application reads that file itself; the host handing it over on an open file waits for the change in
   the host (and for each application's own box, F.1).
 - **A Maildir copy** in `~/Mail` (Inbox, Sent, Drafts, Archive, Spam, Trash; `$MAIL_DIR`), the last six months,
-  whole mails up to 25 MB (bigger: the header, and `mail_save` fetches the rest). Brought up to date when a
+  whole mails up to 25 MB (bigger: the header, and `save` fetches the rest). Brought up to date when a
   capability that declares `falken/network` runs, at most once every two minutes (`MAIL_SYNC_EVERY`); read with
   `BODY.PEEK`, so copying marks nothing read. Offline, finding and reading use the copy and the hint says so.
   Which file is which server mail, and to whom the user has written, is kept in the host's state folder
@@ -201,7 +201,7 @@ before a mail leaves.
   `UNKNOWN_ADDRESS` before any question; a name becomes an address only from Sent or the contacts, and two people
   of that name are `AMBIGUOUS`. A reply goes to From; a Reply-To elsewhere is said on its own line and must pass the
   same rule.
-- **Sending is the one thing that asks, always.** `mail_send` has risk `send`: the host asks with the preview,
+- **Sending is the one thing that asks, always.** `send` has risk `send`: the host asks with the preview,
   which is the whole mail (from, to, copy, subject, the answered mail, the Reply-To line, every attachment with its
   size, the text with the quote) and "Once sent, this cannot be taken back." The preview fixes the arguments (the
   addresses, the text, the Message-ID, the files and their sizes), so the mail confirmed is the mail sent; a file
@@ -214,10 +214,10 @@ before a mail leaves.
   the photos Photos found or showed last. Saving one is a `create` into `~/Downloads/Mail` under a cleaned name
   (never hidden, never outside); Mail never opens one.
 - **Everything but sending can be undone** and asks nothing: a draft (deleted), a move or a mark (put back,
-  found again by Message-ID), a saved attachment (removed if unchanged). `mail_draft`, `mail_save` and
-  `mail_move` declare `falken/undo`. No forwarding as it is, no deleting for good (Trash only), no rules.
-- **Seven capabilities offered** (`mail_recent`, `mail_find`, `mail_open`, `mail_draft`, `mail_send`,
-  `mail_save`, `mail_move`), two for the host (`state` for the checks, `restore` for undo). `mail_open` puts the
+  found again by Message-ID), a saved attachment (removed if unchanged). `draft`, `save` and
+  `move` declare `falken/undo`. No forwarding as it is, no deleting for good (Trash only), no rules.
+- **Seven capabilities offered** (`recent`, `find`, `open`, `draft`, `send`,
+  `save`, `move`; the agent sees them as `mail_recent`…), two for the host (`state` for the checks, `restore` for undo). `open` puts the
   mail on the screen only with `screen`, so its text is always in the answer to be said.
 - **Tests without an account:** `tests/mail_fake.py` is a small IMAP server and SMTP sink over TLS on 127.0.0.1
   (a test certificate, trusted through `MAIL_CA_FILE`); it also runs as a program for OSYR's benchmark.
