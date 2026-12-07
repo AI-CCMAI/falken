@@ -870,6 +870,11 @@ class StubTest(Sandbox):
         tools = {t["name"]: t for t in host.describe_app("stub")["tools"]}
         self.assertIs(tools["asks"]["_meta"]["falken/confirm"], True)
         self.assertNotIn("falken/confirm", tools["plain"]["_meta"])
+
+    def test_a_capability_can_declare_that_its_answers_carry_an_undo(self):
+        tools = {t["name"]: t for t in host.describe_app("notes")["tools"]}
+        self.assertIs(tools["rename"]["_meta"]["falken/undo"], True)
+        self.assertNotIn("falken/undo", tools["get"]["_meta"])
         r = self.call("stub.plain", w="a")
         self.assertTrue(r.ok)
         r = self.call("stub.asks", w="a")

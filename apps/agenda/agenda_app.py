@@ -1539,7 +1539,7 @@ WRITTEN = {"call": "state", "args": {"id": "$result.data.id"},
             "when": WHEN, "end": END, "notice": NOTICE, "repeat": REPEAT, "until": UNTIL, "place": PLACE,
             "text": {"type": "string", "contentMediaType": "text/plain",
                      "description": "anything else to keep with it, in the user's words"}},
-    required=["title", "when"], postcondition=WRITTEN)
+    required=["title", "when"], postcondition=WRITTEN, undo=True)
 def add(title, when, end=None, notice=None, repeat=None, until=None, place=None, text=None):
     title = clean(title)
     if not title:
@@ -1591,7 +1591,7 @@ def add(title, when, end=None, notice=None, repeat=None, until=None, place=None,
             "repeat": {"type": "string", "enum": list(REPEATS) + ["never"],
                        "description": "how it repeats now (never: it stops repeating)"},
             "until": UNTIL},
-    required=["event"], postcondition=WRITTEN)
+    required=["event"], postcondition=WRITTEN, undo=True)
 def change(event, day=None, when=None, end=None, title=None, place=None, notice=None, repeat=None, until=None):
     if all(v is None for v in (when, end, title, place, notice, repeat, until)):
         return fail("BAD_ARGS", "Say what changes: when, end, title, place, notice, repeat or until.")
@@ -1721,7 +1721,7 @@ def preview_delete(event, day=None):
     params={"event": EVENT,
             "day": {**DAY_PARAM, "description": "for one that repeats: only that day is taken out; without it, every "
                                                 "day it repeats"}},
-    required=["event"], preview=preview_delete, postcondition=WRITTEN)
+    required=["event"], preview=preview_delete, postcondition=WRITTEN, undo=True)
 def delete(event, day=None):
     t0 = now()
     cal, err = load()
@@ -1754,7 +1754,7 @@ def delete(event, day=None):
 @app.capability(
     risk="modify", listed=False, name="revert",
     description="put the appointments a change touched back as they were (what undo calls)",
-    params={"version": {"type": "string"}}, required=["version"])
+    params={"version": {"type": "string"}}, required=["version"], undo=True)
 def revert(version):
     path = os.path.join(versions_dir(), os.path.basename(str(version)) + ".json")
     if os.path.islink(versions_dir()) or os.path.islink(path):

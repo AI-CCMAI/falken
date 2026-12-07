@@ -1160,7 +1160,7 @@ def state(album):
     description="put photos in an album, making the album if it is new: the photos found or shown last, all or "
                 "some by their numbers (the photos are not moved or copied)",
     params={"album": ALBUM, "numbers": NUMBERS},
-    required=["album"], postcondition=ALBUM_STATE)
+    required=["album"], postcondition=ALBUM_STATE, undo=True)
 def album_add(album, numbers=None):
     err = albums_ready()
     if err:
@@ -1215,7 +1215,7 @@ def album_add(album, numbers=None):
             "numbers": {"type": "string", "title": "numbers",
                         "description": "their numbers in the album, as photos.show with the album gives them: 2, "
                                        "1-5, 1 3 7"}},
-    required=["album", "numbers"], postcondition=ALBUM_STATE)
+    required=["album", "numbers"], postcondition=ALBUM_STATE, undo=True)
 def album_remove(album, numbers):
     err = albums_ready()
     if err:
@@ -1259,7 +1259,7 @@ def preview_album_delete(album):
 @app.capability(
     risk="delete", name="album_delete",
     description="delete an album: the list goes, its photos stay where they are",
-    params={"album": ALBUM}, required=["album"], preview=preview_album_delete, postcondition=ALBUM_STATE)
+    params={"album": ALBUM}, required=["album"], preview=preview_album_delete, postcondition=ALBUM_STATE, undo=True)
 def album_delete(album):
     err = albums_ready()
     if err:
@@ -1280,7 +1280,7 @@ def album_delete(album):
 @app.capability(
     risk="modify", listed=False, name="revert",
     description="put the albums a change touched back as they were (what undo calls)",
-    params={"version": {"type": "string"}}, required=["version"])
+    params={"version": {"type": "string"}}, required=["version"], undo=True)
 def revert(version):
     path = os.path.join(versions_dir(), os.path.basename(str(version)) + ".json")
     if os.path.islink(versions_dir()) or os.path.islink(path):

@@ -827,7 +827,7 @@ def preview_delete(playlist):
     params={"playlist": {"type": "string", "title": "playlist", "description": "the playlist's name"}},
     required=["playlist"], preview=preview_delete,
     postcondition={"call": "state", "args": {"playlist": "$args.playlist"},
-                   "expect": {"ok": True, "data": {"exists": False}}})
+                   "expect": {"ok": True, "data": {"exists": False}}}, undo=True)
 def delete(playlist):
     path = playlist_file(str(playlist))
     if not path:
@@ -855,7 +855,7 @@ def state(playlist):
 
 @app.capability(risk="modify", listed=False, name="revert",
                 description="put a playlist back as it was before a change (what undo calls)",
-                params={"version": {"type": "string"}}, required=["version"])
+                params={"version": {"type": "string"}}, required=["version"], undo=True)
 def revert(version):
     path = os.path.join(versions_dir(), os.path.basename(str(version)) + ".json")
     if os.path.islink(versions_dir()) or os.path.islink(path):

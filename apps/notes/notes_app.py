@@ -687,7 +687,7 @@ def browse():
             "text": text("what the note says, in the user's own words")}, required=["title"],
     postcondition={"call": "state", "args": {"id": "$result.data.id"},
                    "expect": {"ok": True, "data": {"exists": True, "title": "$result.data.title",
-                                                   "rev": "$result.data.rev"}}})
+                                                   "rev": "$result.data.rev"}}}, undo=True)
 def create(title, text=""):
     title = " ".join(title.split()).lstrip("# ").strip()
     if not title:
@@ -712,7 +712,7 @@ def create(title, text=""):
             "after": {**N, "description": "the number of the part it goes after (0: at the start); without it, "
                                           "at the end"}},
     required=["note", "text"],
-    postcondition=WRITTEN)
+    postcondition=WRITTEN, undo=True)
 def add(note, text, after=None):
     n, err = find(note)
     if err:
@@ -747,7 +747,7 @@ def add(note, text, after=None):
             "text": text("the whole part as it must read now: copy it from notes.get and change only the words that change, "
                          "never only the new value")},
     required=["note", "part", "text"],
-    postcondition=WRITTEN)
+    postcondition=WRITTEN, undo=True)
 def change(note, part, text):
     n, err = find(note)
     if err:
@@ -776,7 +776,7 @@ def change(note, part, text):
     risk="modify", description="take one part out of a note, or several",
     params={"note": NOTE, "part": {"type": "string", "title": "n", "pattern": "[0-9][0-9, -]*",
                                    "description": "a number, a range 3-5 or a list 2,4"}},
-    required=["note", "part"], postcondition=WRITTEN)
+    required=["note", "part"], postcondition=WRITTEN, undo=True)
 def remove(note, part):
     n, err = find(note)
     if err:
@@ -823,7 +823,7 @@ def preview_rewrite(note, text):
 @app.capability(
     risk="modify", confirm=True, description="replace everything a note says",
     params={"note": NOTE, "text": text("all that the note must say now")}, required=["note", "text"],
-    preview=preview_rewrite, postcondition=WRITTEN)
+    preview=preview_rewrite, postcondition=WRITTEN, undo=True)
 def rewrite(note, text):
     n, err = find(note)
     if err:
@@ -839,7 +839,7 @@ def rewrite(note, text):
     params={"note": NOTE, "title": {"type": "string", "title": "new title", "description": "the new title"}},
     required=["note", "title"],
     postcondition={"call": "state", "args": {"id": "$result.data.id"},
-                   "expect": {"ok": True, "data": {"exists": True, "title": "$result.data.title"}}})
+                   "expect": {"ok": True, "data": {"exists": True, "title": "$result.data.title"}}}, undo=True)
 def rename(note, title):
     n, err = find(note)
     if err:
@@ -878,7 +878,7 @@ def preview_delete(note):
     risk="delete", description="move a whole note to the trash",
     params={"note": NOTE}, required=["note"], preview=preview_delete,
     postcondition={"call": "state", "args": {"id": "$result.data.id"},
-                   "expect": {"ok": True, "data": {"exists": False, "trash": True}}})
+                   "expect": {"ok": True, "data": {"exists": False, "trash": True}}}, undo=True)
 def delete(note):
     n, err = find(note)
     if err:
@@ -899,7 +899,7 @@ def delete(note):
     risk="create", description="bring a note back from the trash",
     params={"note": NOTE}, required=["note"],
     postcondition={"call": "state", "args": {"id": "$result.data.id"},
-                   "expect": {"ok": True, "data": {"exists": True}}})
+                   "expect": {"ok": True, "data": {"exists": True}}}, undo=True)
 def restore(note):
     n, err = find(note, trash=True)
     if err:
@@ -915,7 +915,7 @@ def restore(note):
     risk="modify", listed=False,
     description="put a note back as it was in a kept version (what undo calls)",
     params={"id": {"type": "string"}, "version": {"type": "string"}}, required=["id", "version"],
-    postcondition=WRITTEN)
+    postcondition=WRITTEN, undo=True)
 def revert(id, version):
     if not valid_id(id) or not has(id):
         return fail("NOT_FOUND", "The note is no longer there.", {"id": id})
