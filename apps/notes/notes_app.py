@@ -596,7 +596,8 @@ def list_notes(query=None, offset=0):
 
 @app.capability(
     risk="read", idempotent=True,
-    description="read a note, to tell the user what it says or to know the numbers of its parts",
+    description="read a note, to tell the user what it says or to know the numbers of its parts; not when they "
+                "ask to see it, look at it or have it shown (show me, muéstrame, enséñame): that is notes.show",
     params={"note": NOTE, "start": {**N, "description": "first part to give, in a long note"}},
     required=["note"])
 def get(note, start=1):
@@ -647,7 +648,8 @@ def state(id):
 
 @app.capability(
     risk="read", idempotent=True, view=True,
-    description="put a note on the user's screen, when they ask to see it or that you show it or open it "
+    description="put a note on the user's screen, when they ask to see it, look at it, pull it up or that you show "
+                "it or open it (show me, muéstrame, enséñame, quiero ver) "
                 "(with no note: all their notes, for them to choose)",
     params={"note": NOTE})
 def show(note=None):

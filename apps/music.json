@@ -1,5 +1,5 @@
 {
   "name": "music",
-  "description": "the user's music: their songs, artists, albums and playlists. To play something, to pause, skip or change the volume of what is playing, to know what is playing, and to make playlists",
+  "description": "the user's music: their songs, artists, albums and playlists. To play something, to pause, skip or change the volume of what is playing, to know what is playing, and to make playlists (listas de reproducción: a list of songs is a playlist, not a note). 'next', 'skip', 'siguiente', 'pausa' with nothing else said are about what is playing",
   "command": ["python3", "{dir}/music/music_app.py"]
 }
