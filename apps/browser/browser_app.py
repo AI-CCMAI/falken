@@ -631,13 +631,13 @@ for _name, _what in (("back", "go back to the previous page"), ("forward", "go f
 
 @app.capability(
     risk="read", name="tabs",
-    description="the open tabs (each with its number, title and site); switch to one or close one by its number",
-    params={"action": {"type": "string", "enum": ["list", "switch", "close"], "title": "action",
-                       "description": "list (the default), switch or close"},
-            "tab": {"type": "integer", "title": "tab", "description": "the tab's number, for switch and close"}})
+    description="the open tabs (each with its number, title and site); or switch to one, or close one, by its number",
+    params={"switch": {"type": "integer", "title": "tab", "description": "the number of the tab to switch to"},
+            "close": {"type": "integer", "title": "tab", "description": "the number of the tab to close"}})
 @guarded
-def tabs(action="list", tab=None):
+def tabs(switch=None, close=None):
     st = live_tabs()
+    action, tab = ("switch", switch) if switch is not None else ("close", close) if close is not None else ("list", None)
     ids = [t["id"] for t in st["tabs"]]
     if action in ("switch", "close"):
         if not isinstance(tab, int) or not 1 <= tab <= len(ids):
