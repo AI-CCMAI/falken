@@ -12,13 +12,14 @@ Every mail is text written by a stranger, and the model reads it. So, enforced h
   line of outside content at its end. Reading never acts: no receipts, no images, no links opened.
 - Only known addresses receive (decided by Carlos): one the user typed in this conversation (the host gives the
   person's words in FALKEN_TYPED), one the user has written to (in Sent, as the server had it) or in the
-  contacts file (~/Contacts/contacts.vcf), or the sender of the mail being answered. Any other is refused before
-  the question (UNKNOWN_ADDRESS); a name is made an address only from Sent or the contacts (two: AMBIGUOUS).
+  contacts file (~/Contacts/contacts.vcf), or the sender of the mail being answered (not of one in Spam or
+  Trash). Any other is refused before the question (UNKNOWN_ADDRESS); a name is made an address only from Sent or the contacts (two: AMBIGUOUS).
 - Sending always asks (risk send; the host asks with the preview, which is the whole mail and the line "Once
   sent, this cannot be taken back."). One yes sends one mail; at most 10 recipients a mail, 5 mails a
   conversation and 20 a day. A reply goes to the From address; a Reply-To elsewhere is shown and must pass the
   same rule.
-- Attachments only from the home, never from a hidden place, 25 MB in all.
+- Attachments only from the home, never from a hidden place, never a key or a password file, never a file with a
+  second name (a hard link), 25 MB in all.
 
 Everything else can be undone (a draft, a move, a mark, a saved attachment); sending cannot, and there is no
 delay before a mail leaves (decided by Carlos): the question with the whole mail shown is the guard. Not in this
@@ -59,6 +60,8 @@ MAX_PER_CONVERSATION = 5
 MAX_PER_DAY = 20
 MAX_ATTACH = 25 * 1024 * 1024
 MAX_QUOTE = 2000
+MAX_SHOWN = 3000  # characters of a mail's text shown in the question before sending; the rest is said by its length
+UNTRUSTED = ("Spam", "Trash")  # the sender of a mail answered from here is not a known address
 NO_ACCOUNT = ("There is no mail account set up. The user sets it up themselves (in OSYR: osyr mail account, in a "
               "window of its own); never ask for the password in the chat.")
 ONCE_SENT = "Once sent, this cannot be taken back."
@@ -82,9 +85,12 @@ SAME = [{"bank", "banco", "banque", "bancos"}, {"invoice", "factura", "facturas"
 # --- Small things -------------------------------------------------------------------------------------------------
 
 def today():
-    fixed = os.environ.get("MAIL_TODAY")
+    fixed = net.switch("MAIL_TODAY")
     if fixed:
-        return datetime.strptime(fixed, "%Y-%m-%d").date()
+        try:
+            return datetime.strptime(fixed, "%Y-%m-%d").date()
+        except ValueError:
+            pass
     return date.today()
 
 
@@ -109,8 +115,12 @@ def plural(n, word):
 
 
 def who(name, addr):
+    """"Name <address>", or the address alone when the name is empty or has an '@' in it (a name such as
+    "boss@company.example" would pass for the address it is not)."""
     name = tx.shown(name or "", 50)
-    return f"{name} <{addr}>" if name and name.lower() != addr else addr
+    if not name or name.lower() == addr or "@" in name or "＠" in name or "﹫" in name:
+        return addr
+    return f"{name} <{addr}>"
 
 
 def when_text(d):
@@ -170,14 +180,18 @@ def refresh(roles=net.ROLES, force=False):
         return idx, None
     if not (force or net.sync_due(idx)):
         return idx, None
+    when = when_text(datetime.fromtimestamp(idx["synced"])) if idx.get("synced") else "never"
     try:
         acc = net.load_account()
         net.sync(acc, idx, roles)
     except net.MailError as e:
         if e.code == "NO_NETWORK":
-            when = when_text(datetime.fromtimestamp(idx["synced"])) if idx.get("synced") else "never"
             return idx, f"No network: this is the copy on this computer (last brought up to date: {when})."
         return idx, e.hint
+    except net.NET_ERRORS as e:  # the connection broke halfway: what came is kept, the rest comes next time
+        return idx, (f"The connection to the mail server broke while the copy was brought up to date "
+                     f"({type(e).__name__}): this is the copy on this computer, with what had come (last whole "
+                     f"update: {when}).")
     finally:
         try:
             net.save_index(idx)
@@ -191,18 +205,23 @@ def header_of(role, key, data=None):
     if data is None:
         return None
     msg = net.parse(data)
-    try:
-        d = email.utils.parsedate_to_datetime(str(msg.get("Date") or ""))
-        d = d.astimezone() if d.tzinfo else d
-        d = d.replace(tzinfo=None)
-    except (TypeError, ValueError, IndexError):
-        d = None
-    frm = net.addresses(msg.get("From"))
     return {"folder": role, "key": key, "mid": net.message_id(msg, data), "msg": msg, "data": data,
-            "from": frm[0] if frm else ("", ""), "to": net.addresses(msg.get("To")) + net.addresses(msg.get("Cc")),
-            "subject": tx.clean(str(msg.get("Subject") or "")), "date": d,
+            "from": (net.addresses(net.header(msg, "From")) or [("", "")])[0],
+            "to": net.addresses(net.header(msg, "To")) + net.addresses(net.header(msg, "Cc")),
+            "subject": tx.clean(net.header(msg, "Subject")), "date": date_of(net.header(msg, "Date")),
             "seen": role in ("Sent", "Drafts") or "S" in net.local_flags(role, key),
-            "partial": bool(msg.get("X-Falken-Partial"))}
+            "partial": bool(net.header(msg, "X-Falken-Partial"))}
+
+
+def date_of(text):
+    """A Date header as a local time without zone; None for one that is not a date (or one past the year 9999 once
+    put in this computer's zone)."""
+    try:
+        d = email.utils.parsedate_to_datetime(text or "")
+        d = d.astimezone() if d.tzinfo else d
+        return d.replace(tzinfo=None)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
 
 
 def folder_mails(role):
@@ -214,7 +233,10 @@ def folder_mails(role):
         return []
     out = []
     for k in keys:
-        h = header_of(role, k)
+        try:
+            h = header_of(role, k)
+        except Exception:  # noqa: BLE001 — one mail Mail cannot read is left out, never the whole folder
+            h = None
         if h:
             out.append(h)
     out.sort(key=lambda h: h["date"] or datetime.min, reverse=True)
@@ -327,23 +349,37 @@ def pick(numbers, opened_ok=True):
 
 def attachments_of(msg, count_only=False):
     out = []
-    for part in msg.walk():
-        if part.is_multipart():
-            continue
-        disp = part.get_content_disposition()
-        name = part.get_filename()
-        if disp == "attachment" or (name and disp != "inline") or (name and not part.get_content_type().startswith(
-                "text/")):
+    for part in parts_of(msg):
+        try:
+            if part.is_multipart():
+                continue
+            disp = part.get_content_disposition()
+            name = part.get_filename()
+            ctype = part.get_content_type()
+        except Exception:  # noqa: BLE001 — a part whose header cannot be read: an attachment with no name
+            disp, name, ctype = "attachment", None, "application/octet-stream"
+        if disp == "attachment" or (name and disp != "inline") or (name and not ctype.startswith("text/")):
             if count_only:
                 out.append(1)
                 continue
             try:
                 payload = part.get_payload(decode=True) or b""
-            except (ValueError, TypeError):
+            except Exception:  # noqa: BLE001
                 payload = b""
             out.append({"name": safe_name(name or "attachment"), "size": len(payload), "part": part,
-                        "type": part.get_content_type()})
+                        "type": ctype})
     return len(out) if count_only else out
+
+
+def parts_of(msg):
+    """The parts of a mail; a structure the parser cannot walk gives what it gave before failing."""
+    out = []
+    try:
+        for part in msg.walk():
+            out.append(part)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 def safe_name(name):
@@ -354,21 +390,30 @@ def safe_name(name):
 
 
 def body_text(msg):
-    """(text, links) of a mail as a person would read it, before cutting."""
+    """(text, links) of a mail as a person would read it, before cutting. When a mail has both a plain and an HTML
+    text, the HTML's visible text is the one read: it is what a mail program shows, and a plain part that says
+    something else is a place to hide words from the person."""
     try:
-        part = msg.get_body(preferencelist=("plain", "html"))
-    except (KeyError, TypeError):
+        part = msg.get_body(preferencelist=("html", "plain"))
+    except Exception:  # noqa: BLE001
         part = None
     if part is None:
         return "", []
     try:
         content = part.get_content()
-    except (LookupError, ValueError, AssertionError, TypeError):
-        raw = part.get_payload(decode=True) or b""
-        content = raw.decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001 — an unknown charset, a broken encoding: decoded as it can be
+        try:
+            raw = part.get_payload(decode=True) or b""
+        except Exception:  # noqa: BLE001
+            raw = b""
+        content = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else ""
     if not isinstance(content, str):
         return "", []
-    if part.get_content_type() == "text/html":
+    try:
+        html = part.get_content_type() == "text/html"
+    except Exception:  # noqa: BLE001
+        html = False
+    if html:
         return tx.html_text(content)
     text = tx.clean_body(content)
     return text, tx.plain_links(text)
@@ -385,7 +430,7 @@ def reading(h, limit=tx.MAX_TEXT):
            "chars": total}
     if h["folder"] != "Inbox":
         out["folder"] = h["folder"]
-    reply_to = net.addresses(h["msg"].get("Reply-To"))
+    reply_to = net.addresses(net.header(h["msg"], "Reply-To"))
     if reply_to and h["from"][1] and reply_to[0][1] != h["from"][1]:
         out["asks_answers_to"] = reply_to[0][1]
     atts = attachments_of(h["msg"])
@@ -401,7 +446,7 @@ def reading(h, limit=tx.MAX_TEXT):
 # --- Who can receive ---------------------------------------------------------------------------------------------
 
 def contacts_path():
-    return os.environ.get("CONTACTS_FILE") or os.path.join(os.path.expanduser("~"), "Contacts", "contacts.vcf")
+    return net.switch("CONTACTS_FILE") or os.path.join(os.path.expanduser("~"), "Contacts", "contacts.vcf")
 
 
 def read_contacts():
@@ -450,7 +495,25 @@ def sent_log():
             continue
         if isinstance(e, dict):
             out.append(e)
-    return out
+    # A mail is written down before it is sent ("sending"), then marked "sent" or "failed" by a line of its own
+    # (older logs have only the line of a mail sent)
+    marks = {e.get("mid"): e.get("status") for e in out if "to" not in e and e.get("status") in ("sent", "failed")}
+    attempts = []
+    for e in out:
+        if "to" in e:
+            e = dict(e, status=marks.get(e.get("mid"), e.get("status") or "sent"))
+            attempts.append(e)
+    return attempts
+
+
+def write_sent_log(entry):
+    """One line more in the log of what was sent; OSError when it cannot be written."""
+    net.real_dir(net.state_dir())
+    fd = os.open(sent_log_path(), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise OSError("the log of mails sent is not a file")
+        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def known_people(idx):
@@ -462,6 +525,8 @@ def known_people(idx):
             if isinstance(pair, list) and len(pair) == 2:
                 out.append((pair[0], pair[1], "sent"))
     for e in sent_log():
+        if e["status"] != "sent":  # a mail that did not leave (or may not have) makes no one known
+            continue
         for pair in e.get("to") or []:
             if isinstance(pair, list) and len(pair) == 2:
                 out.append((pair[0], pair[1], "sent"))
@@ -528,7 +593,7 @@ def limits(count):
     if count > MAX_RECIPIENTS:
         return fail("TOO_MANY_RECIPIENTS", f"At most {MAX_RECIPIENTS} recipients a mail. The user can send to more "
                                            "from their mail program in the box.")
-    log = sent_log()
+    log = [e for e in sent_log() if e["status"] != "failed"]  # one that may have left counts
     here = [e for e in log if e.get("session") == session()]
     if len(here) >= MAX_PER_CONVERSATION:
         return fail("LIMIT_REACHED", f"{MAX_PER_CONVERSATION} mails have been sent in this conversation, the most "
@@ -553,8 +618,31 @@ def photos_last():
         return []
 
 
+# Files never attached wherever they are, by their name: keys, password stores and the like (the rules of OSYR's
+# zones, which Falken cannot import: lib/zones.py SECRET). A hidden place (a name starting with '.') is refused too.
+SECRET_NAME = re.compile(
+    r"(?i)^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?|identity|ssh_host_\w+_key|[^/]*_key|shadow|gshadow|credentials"
+    r"|logins\.json|key[34]\.db|cookies\.sqlite|wallet\.dat|[^/]*wpa_supplicant[^/]*\.conf"
+    r"|secring\.gpg|pubring\.kbx|trustdb\.gpg|[^/]*_history)$"
+    r"|\.(kdbx|kdb|key|pem|p12|pfx|jks|keystore|ppk|ovpn|keychain|keychain-db)$")
+SECRET_DIR = {"keyrings", "private-keys-v1.d", "openpgp-revocs.d", "password-store", "system-connections"}
+
+
+def secret_place(rel):
+    """Why a path of the home (relative to it) cannot be attached, or None."""
+    parts = [c for c in rel.split(os.sep) if c]
+    if any(c.startswith(".") for c in parts):
+        return "is in a hidden place"
+    if any(c in SECRET_DIR for c in parts[:-1]):
+        return "is in a folder of keys or passwords"
+    if parts and SECRET_NAME.search(parts[-1]):
+        return "looks like a key or a password file"
+    return None
+
+
 def attach_files(files, photos=False):
-    """([{"path", "name", "size"}], error): only regular files of the home, never in a hidden place, 25 MB."""
+    """([{"path", "name", "size"}], error): only regular files of the home with one name, never in a hidden place,
+    never a key or a password file (by the path given and by where it really is), 25 MB."""
     root = net.home()
     paths = [str(f) for f in (files or []) if str(f).strip()]
     if photos:
@@ -572,14 +660,18 @@ def attach_files(files, photos=False):
         rel_given = os.path.relpath(os.path.abspath(given), root)
         if rel.startswith("..") or rel_given.startswith(".."):
             return None, fail("NOT_ALLOWED", f"{tx.shown(p, 80)}: only files of the user's home can be attached.")
-        if any(c.startswith(".") for c in rel.split(os.sep) + rel_given.split(os.sep)):
-            return None, fail("NOT_ALLOWED", f"{tx.shown(p, 80)} is in a hidden place: it cannot be attached.")
+        why = secret_place(rel_given) or secret_place(rel)
+        if why:
+            return None, fail("NOT_ALLOWED", f"{tx.shown(p, 80)} {why}: it cannot be attached.")
         try:
             st = os.lstat(given)
         except OSError:
             return None, fail("NOT_FOUND", f"There is no file {tx.shown(p, 80)}.")
         if not stat.S_ISREG(st.st_mode):
             return None, fail("NOT_ALLOWED", f"{tx.shown(p, 80)} is not a file of its own (a folder or a link).")
+        if st.st_nlink > 1:
+            return None, fail("NOT_ALLOWED", f"{tx.shown(p, 80)} has more than one name (a hard link): it cannot be "
+                                             "attached. A copy of it can.")
         total += st.st_size
         if total > MAX_ATTACH:
             return None, fail("TOO_BIG", "Attachments of more than 25 MB in all cannot be sent: fewer files.")
@@ -607,11 +699,12 @@ def compose(acc, to, cc, subject, text, files, mid, answering=None):
     msg["Message-ID"] = mid
     if answering:
         msg["In-Reply-To"] = answering["mid"]
-        refs = str(answering["msg"].get("References") or "").split()
+        refs = [r for r in net.header(answering["msg"], "References").split()
+                if re.fullmatch(r"<[^<>\s]+>", r)]
         msg["References"] = " ".join((refs + [answering["mid"]])[-10:])
     msg.set_content(text)
     for f in files:
-        data = net.read_private(f["path"])
+        data = net.read_private(f["path"], single_link=True)
         ctype, _ = mimetypes.guess_type(f["name"])
         main, sub = (ctype or "application/octet-stream").split("/", 1)
         msg.add_attachment(data, maintype=main, subtype=sub, filename=f["name"])
@@ -650,7 +743,7 @@ def prepare(to=None, cc=None, subject=None, text=None, reply=None, draft=None, f
         subject = subject if subject is not None else kept["subject"]
         if text is None:
             text = body_text(kept["msg"])[0]
-        in_reply_to = in_reply_to or (str(kept["msg"].get("In-Reply-To") or "").strip() or None)
+        in_reply_to = in_reply_to or (net.header(kept["msg"], "In-Reply-To").strip() or None)
     if reply is not None and str(reply).strip():
         got, err = pick(reply)
         if err:
@@ -663,11 +756,14 @@ def prepare(to=None, cc=None, subject=None, text=None, reply=None, draft=None, f
     sender = answering["from"][1] if answering else None
     if answering and not (to and str(to).strip()):
         to = sender
-    sender_name = answering["from"][0] if answering else ""
-    recipients, err = resolve(to, idx, sender, sender_name)
+    # The sender of the mail answered is known (rule 2c) only for a mail of Inbox, Sent, Drafts or Archive: one
+    # in Spam or Trash was put there as a stranger's
+    trusted = sender if answering and answering["folder"] not in UNTRUSTED else None
+    sender_name = answering["from"][0] if trusted else ""
+    recipients, err = resolve(to, idx, trusted, sender_name)
     if err:
         return None, err
-    copies, err = resolve(cc, idx, sender, sender_name)
+    copies, err = resolve(cc, idx, trusted, sender_name)
     if err:
         return None, err
     if not recipients:
@@ -693,11 +789,12 @@ def prepare(to=None, cc=None, subject=None, text=None, reply=None, draft=None, f
     if kept and not message_id:
         message_id = kept["mid"]
     mid = message_id if isinstance(message_id, str) and re.fullmatch(r"<[^<>\s@]+@[^<>\s@]+>", message_id) else None
-    if mid and (by_mid(mid, ("Sent",)) or any(e.get("mid") == mid for e in sent_log())):
+    if mid and (by_mid(mid, ("Sent",)) or any(e.get("mid") == mid and e["status"] == "sent"
+                                                           for e in sent_log())):
         return None, fail("ALREADY_SENT", "That mail was sent already.")
     mail = {"acc": acc, "to": recipients, "cc": copies, "subject": subject, "text": body, "files": atts,
             "answering": answering, "draft": kept, "mid": mid or new_mid(acc["address"])}
-    reply_to = net.addresses(answering["msg"].get("Reply-To")) if answering else []
+    reply_to = net.addresses(net.header(answering["msg"], "Reply-To")) if answering else []
     if reply_to and reply_to[0][1] != sender:
         mail["asks_answers_to"] = reply_to[0][1]
     return mail, None
@@ -719,7 +816,17 @@ def shown_mail(mail):
                      f"{', '.join(a for _, a in mail['to'])}.")
     for f in mail["files"]:
         lines.append(f"Attached: {f['name']} ({size_text(f['size'])})")
-    lines += ["", mail["text"], "", ONCE_SENT]
+    text, was_cut = tx.cut(mail["text"], MAX_SHOWN)
+    if was_cut:
+        rest = len(mail["text"]) - len(text.rstrip(" …"))
+        text += f"\n[{rest} more characters of text not shown here; the whole mail is in Drafts]"
+    # Where it goes, again right before the question: a long text must not push it out of sight
+    again = "To: " + ", ".join(a for _, a in mail["to"])
+    if mail["cc"]:
+        again += " / Copy: " + ", ".join(a for _, a in mail["cc"])
+    again += " / Attached: " + (", ".join(f"{f['name']} ({size_text(f['size'])})" for f in mail["files"])
+                                if mail["files"] else "nothing")
+    lines += ["", text, "", again, ONCE_SENT]
     return "\n".join(lines)
 
 
@@ -745,7 +852,7 @@ def keep_draft(mail, pending=False):
     if pending:
         msg["X-Falken-Pending"] = session()
         for h in folder_mails("Drafts"):
-            if str(h["msg"].get("X-Falken-Pending") or "") == session():
+            if net.header(h["msg"], "X-Falken-Pending") == session():
                 net.remove_local("Drafts", h["key"])
     data = msg.as_bytes()
     return net.add_local("Drafts", data, True), msg
@@ -960,21 +1067,29 @@ def cap_open(number=None, words=None, screen=False):
     risk="read", idempotent=True, listed=False, name="state",
     description="where mails are now, by Message-ID, and whether saved files are there (for checks)",
     params={"message_id": {"type": "string"}, "ids": {"type": "array", "items": {"type": "string"}},
-            "files": {"type": "array", "items": {"type": "string"}}})
-def state(message_id=None, ids=None, files=None):
+            "files": {"type": "array", "items": {"type": "string"}},
+            "look_in": {"type": "object", "description": "for each id, the folder to look in first (mails can share "
+                                                         "a Message-ID)"}})
+def state(message_id=None, ids=None, files=None, look_in=None):
     data = {}
     if message_id:
         h = by_mid(message_id)
         data["folder"] = h["folder"] if h else None
-    if ids:
+    if ids is not None:
         where, seen = {}, {}
+        look_in = look_in if isinstance(look_in, dict) else {}
         for mid in ids:
-            h = by_mid(str(mid))
+            first = look_in.get(mid)
+            h = (by_mid(str(mid), (first,)) if first in net.ROLES else None) or by_mid(str(mid))
             where[mid] = h["folder"] if h else None
             seen[mid] = bool(h and h["seen"])
         data["where"], data["seen"] = where, seen
     if files:
-        data["files"] = {f: os.path.isfile(f) and not os.path.islink(f) for f in files}
+        # Only for the files Mail saves (in Downloads/Mail): never an answer about any other place
+        root = os.path.join(os.path.expanduser("~"), "Downloads", "Mail")
+        data["files"] = {f: (os.path.isfile(f) and not os.path.islink(f)) if os.path.dirname(str(f)) == root
+                         and os.path.realpath(os.path.dirname(str(f))) == os.path.realpath(root) else None
+                         for f in files}
     return ok(data)
 
 
@@ -1034,12 +1149,32 @@ def cap_send(**args):
     if err:
         return err
     acc = mail["acc"]
-    msg = compose(acc, mail["to"], mail["cc"], mail["subject"], mail["text"], mail["files"], mail["mid"],
-                  mail["answering"])
+    try:
+        msg = compose(acc, mail["to"], mail["cc"], mail["subject"], mail["text"], mail["files"], mail["mid"],
+                      mail["answering"])
+    except OSError:
+        return fail("FILE_CHANGED", "A file to attach cannot be read as it was when the user was asked: nothing was "
+                                    "sent.")
     rcpts = [a for _, a in mail["to"] + mail["cc"]]
+    # Written down before it leaves: the limits must count it even if what follows fails. If it cannot be written,
+    # it is not sent (the limits would not hold)
+    entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "day": today().isoformat(), "session": session(),
+             "to": [[n, a] for n, a in mail["to"] + mail["cc"]], "subject": tx.shown(mail["subject"], 80),
+             "text": tx.shown(mail["text"], 60), "chars": len(mail["text"]),
+             "attachments": [f["name"] for f in mail["files"]], "mid": mail["mid"], "status": "sending"}
+    try:
+        write_sent_log(entry)
+    except OSError:
+        return fail("CANNOT_WRITE", "Mail cannot write down what it sends (the limits of mails a conversation and "
+                                    "a day need it): nothing was sent. Tell the user.")
     try:
         answer = net.send(acc, msg, rcpts)
     except net.MailError as e:
+        if e.code != "SEND_FAILED":  # surely not sent (no connection, refused); SEND_FAILED may have left: counted
+            try:
+                write_sent_log({"mid": mail["mid"], "status": "failed"})
+            except OSError:
+                pass
         try:
             remove_drafts_of(mail["mid"])
             keep_draft(mail)
@@ -1048,15 +1183,8 @@ def cap_send(**args):
         hint = e.hint + " It is kept in Drafts; it is never sent later by itself."
         return fail("NO_NETWORK" if e.code == "NO_NETWORK" else e.code, hint, {"kept": "Drafts"})
     data = msg.as_bytes()
-    entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "day": today().isoformat(), "session": session(),
-             "to": [[n, a] for n, a in mail["to"] + mail["cc"]], "subject": tx.shown(mail["subject"], 80),
-             "text": tx.shown(mail["text"], 60), "chars": len(mail["text"]),
-             "attachments": [f["name"] for f in mail["files"]], "mid": mail["mid"], "server": answer}
     try:
-        net.real_dir(net.state_dir())
-        fd = os.open(sent_log_path(), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        write_sent_log({"mid": mail["mid"], "status": "sent", "server": answer})
     except OSError:
         pass
     remove_drafts_of(mail["mid"])
@@ -1071,7 +1199,7 @@ def cap_send(**args):
                     net.append(conn, folders["Sent"], data, "(\\Seen)")
             finally:
                 net.logout(conn)
-        except net.MailError:
+        except (net.MailError,) + net.NET_ERRORS:
             note = "The copy in the server's Sent folder could not be made; the one on this computer is there."
     if mail["answering"] and mail["answering"]["folder"] == "Inbox":
         pass  # (the answered mark is left to the server's own mail program)
@@ -1130,10 +1258,13 @@ def cap_save(number=None, which=None):
             try:
                 folders = net.server_folders(conn)
                 net.select(conn, folders.get(h["folder"], "INBOX"), True)
-                uid = net.uid_of(idx, h["folder"], h["mid"]) or (net.search_mid(conn, h["mid"]) or [None])[0]
+                uid = net.one_uid(conn, idx, h["folder"], h["mid"], uid_of_key(idx, h["folder"], h["key"]))
                 whole = net.fetch(conn, [uid], "(UID BODY.PEEK[])").get(uid) if uid else None
             finally:
                 net.logout(conn)
+        except net.NET_ERRORS as e:
+            e = net.broken(e)
+            return fail(e.code, e.hint)
         except net.MailError as e:
             return fail(e.code, e.hint)
         if not whole or not whole.get("data"):
@@ -1175,24 +1306,34 @@ def cap_save(number=None, which=None):
               undo={"call": "restore", "args": {"change": cid}})
 
 
+def uid_of_key(idx, role, key):
+    """The server's UID of the mail of the copy with this key (the one the user picked, even when another mail
+    shares its Message-ID); None when the index does not have it."""
+    for u, e in ((idx["folders"].get(role) or {}).get("uids") or {}).items():
+        if e.get("key") == key:
+            return int(u)
+    return None
+
+
 def move_on_server(acc, moves, mark):
-    """Moves (and marks) the mails on the server; returns the moves done, with where they are now."""
+    """Moves (and marks) the mails on the server, one UID each; each move gets "uid", the mail's UID where it is now
+    (None when the server did not say it and the copy cannot tell), and "validity", that folder's UIDVALIDITY."""
     idx = net.load_index()
     conn = net.imap_login(acc)
     try:
         folders = net.server_folders(conn)
         for m in moves:
+            m["uid"] = None
             src = folders.get(m["from"])
             if not src:
                 continue
             net.select(conn, src, False)
-            uid = net.uid_of(idx, m["from"], m["mid"])
-            uids = [uid] if uid else net.search_mid(conn, m["mid"])
-            if not uids:
+            uid = net.one_uid(conn, idx, m["from"], m["mid"], m.pop("at", None))
+            if uid is None:
                 continue
-            spec = ",".join(str(u) for u in uids)
             if mark:
-                conn.uid("STORE", spec, "+FLAGS.SILENT" if mark == "read" else "-FLAGS.SILENT", "(\\Seen)")
+                net.store_seen(conn, uid, mark == "read")
+            m["uid"] = uid
             if m["to"] != m["from"]:
                 dst = folders.get(m["to"])
                 if not dst:
@@ -1200,20 +1341,20 @@ def move_on_server(acc, moves, mark):
                         raise net.MailError("NO_FOLDER", f"The account has no {m['to']} folder.")
                     conn.create(net.quote("Archive"))
                     dst = "Archive"
-                if "MOVE" in conn.capabilities:
-                    typ, _ = conn.uid("MOVE", spec, net.quote(dst))
-                else:
-                    typ, _ = conn.uid("COPY", spec, net.quote(dst))
-                    if typ == "OK":
-                        conn.uid("STORE", spec, "+FLAGS.SILENT", "(\\Deleted)")
-                        conn.expunge()
-                if typ != "OK":
-                    raise net.MailError("SERVER_ERROR", "The mail server did not move the mail.")
+                m["uid"] = net.move_uid(conn, uid, dst)
         net.sync(acc, idx, sorted({m["from"] for m in moves} | {m["to"] for m in moves},
                                   key=net.ROLES.index), conn=conn)
         net.save_index(idx)
+    except net.NET_ERRORS as e:
+        raise net.broken(e) from None
     finally:
         net.logout(conn)
+    for m in moves:
+        f = idx["folders"].get(m["to"]) or {}
+        m["validity"] = f.get("uidvalidity")
+        if m["uid"] is None:  # the server did not say where it went: the copy knows, if only one has that id there
+            uids = [int(u) for u, e in (f.get("uids") or {}).items() if e.get("mid") == m["mid"]]
+            m["uid"] = uids[0] if len(uids) == 1 else None
 
 
 @app.capability(
@@ -1223,7 +1364,8 @@ def move_on_server(acc, moves, mark):
     params={"numbers": NUMBERS, "to": {"type": "string", "enum": ["Archive", "Spam", "Trash", "Inbox"],
                                        "description": "where to"},
             "mark": {"type": "string", "enum": ["read", "unread"]}},
-    postcondition={"call": "state", "args": {"ids": "$result.data.ids"},
+    postcondition={"call": "state", "args": {"ids": "$result.data.ids",
+                                             "look_in": "$result.data.where"},
                    "expect": {"ok": True, "data": {"where": "$result.data.where", "seen": "$result.data.seen"}}},
     undo=True)
 def cap_move(numbers=None, to=None, mark=None):
@@ -1235,7 +1377,9 @@ def cap_move(numbers=None, to=None, mark=None):
     acc, err = account_or_none()
     if err:
         return err
-    moves = [{"mid": h["mid"], "from": h["folder"], "to": to or h["folder"], "seen": h["seen"]} for h in mails]
+    idx = net.load_index()
+    moves = [{"mid": h["mid"], "from": h["folder"], "to": to or h["folder"], "seen": h["seen"],
+              "at": uid_of_key(idx, h["folder"], h["key"])} for h in mails]
     try:
         move_on_server(acc, moves, mark)
     except net.MailError as e:
@@ -1256,18 +1400,60 @@ def cap_move(numbers=None, to=None, mark=None):
               undo={"call": "restore", "args": {"change": cid}})
 
 
+def put_back(acc, back):
+    """Moves the mails of an undo back, each by the UID kept when it was moved (or one the copy or the server can
+    tell apart from any other with its Message-ID), and their read marks as they were. Returns the moves done, for
+    an undo of the undo."""
+    moves = [dict(m) for m in back]
+    for m in back:
+        m["uid"] = None
+    idx = net.load_index()
+    conn = net.imap_login(acc)
+    try:
+        folders = net.server_folders(conn)
+        for m, done in zip(back, moves):
+            src = folders.get(m["from"])
+            if not src:
+                continue
+            net.select(conn, src, False)
+            uid = net.one_uid(conn, idx, m["from"], m["mid"], m.get("at"))
+            if uid is None:
+                continue
+            net.store_seen(conn, uid, m["seen"])
+            m["uid"] = uid
+            if m["to"] != m["from"] and folders.get(m["to"]):
+                m["uid"] = net.move_uid(conn, uid, folders[m["to"]])
+            done["uid"] = m["uid"]
+        net.sync(acc, idx, sorted({m["from"] for m in back} | {m["to"] for m in back}, key=net.ROLES.index),
+                 conn=conn)
+        net.save_index(idx)
+    except net.NET_ERRORS as e:
+        raise net.broken(e) from None
+    finally:
+        net.logout(conn)
+    for done in moves:
+        done.pop("at", None)
+        done["validity"] = (idx["folders"].get(done["to"]) or {}).get("uidvalidity")
+    return [m for m, b in zip(moves, back) if b["uid"] is not None or b["to"] == b["from"]]
+
+
 @app.capability(
     risk="modify", network=True, listed=False, name="restore",
     description="take back a change of Mail: a draft kept, a move or a mark, a saved attachment (what undo calls)",
-    params={"change": {"type": "string"}}, required=["change"])
+    params={"change": {"type": "string"}}, required=["change"],
+    postcondition={"call": "state", "args": {"ids": "$result.data.ids",
+                                             "look_in": "$result.data.where"},
+                   "expect": {"ok": True, "data": {"where": "$result.data.where", "seen": "$result.data.seen"}}})
 def restore(change):
     c = load_change(change)
     if c is None:
         return fail("NO_SUCH_CHANGE", "That change is no longer kept.")
     kind = c.get("kind")
     if kind == "draft":
-        remove_drafts_of(str(c.get("mid")))
-        return ok({"draft": "deleted"}, say="The draft is gone.")
+        mid = str(c.get("mid"))
+        remove_drafts_of(mid)
+        return ok({"draft": "deleted", "ids": [mid], "where": {mid: None}, "seen": {mid: False}},
+                  say="The draft is gone.")
     if kind == "save":
         removed, kept = [], []
         root = os.path.join(os.path.expanduser("~"), "Downloads", "Mail")
@@ -1284,40 +1470,36 @@ def restore(change):
                 removed.append(os.path.basename(p))
             else:
                 kept.append(os.path.basename(p))
-        return ok({"removed": removed, "kept": kept},
+        return ok({"removed": removed, "kept": kept, "ids": [], "where": {}, "seen": {}},
                   say="Removed from Downloads/Mail: " + (", ".join(removed) or "nothing") + "." +
                       (f" Changed since, so kept: {', '.join(kept)}." if kept else ""))
     if kind == "move":
         acc, err = account_or_none()
         if err:
             return err
-        back = [{"mid": m["mid"], "from": m["to"], "to": m["from"], "seen": m["seen"]} for m in c.get("moves", [])]
+        back = []
+        idx = net.load_index()
+        for m in c.get("moves", []):
+            if not isinstance(m, dict) or m.get("to") not in net.ROLES or m.get("from") not in net.ROLES:
+                continue
+            stored = m.get("uid") if (idx["folders"].get(m["to"]) or {}).get("uidvalidity") == m.get("validity") \
+                else None
+            back.append({"mid": str(m.get("mid")), "from": m["to"], "to": m["from"], "seen": bool(m.get("seen")),
+                         "at": stored if isinstance(stored, int) else None})
         try:
-            idx = net.load_index()
-            conn = net.imap_login(acc)
-            try:
-                folders = net.server_folders(conn)
-                for m in back:
-                    if not folders.get(m["from"]):
-                        continue
-                    net.select(conn, folders[m["from"]], False)
-                    uids = net.search_mid(conn, m["mid"]) or ([net.uid_of(idx, m["from"], m["mid"])]
-                                                              if net.uid_of(idx, m["from"], m["mid"]) else [])
-                    if not uids:
-                        continue
-                    spec = ",".join(str(u) for u in uids)
-                    conn.uid("STORE", spec, "+FLAGS.SILENT" if m["seen"] else "-FLAGS.SILENT", "(\\Seen)")
-                    if m["to"] != m["from"] and folders.get(m["to"]):
-                        conn.uid("MOVE", spec, net.quote(folders[m["to"]]))
-                net.sync(acc, idx, sorted({m["from"] for m in back} | {m["to"] for m in back},
-                                          key=net.ROLES.index), conn=conn)
-                net.save_index(idx)
-            finally:
-                net.logout(conn)
+            undone = put_back(acc, back)
         except net.MailError as e:
             return fail(e.code, e.hint)
-        cid = keep_change({"kind": "move", "moves": back, "mark": None})
-        return ok({"ids": [m["mid"] for m in back]}, say=f"{plural(len(back), 'mail')} back as they were.",
+        missing = [m for m in back if m["uid"] is None and m["to"] != m["from"]]
+        if back and len(missing) == len(back):
+            return fail("NOT_FOUND", "The mails are no longer where they were put (moved or deleted since): nothing "
+                                     "was changed.")
+        cid = keep_change({"kind": "move", "moves": undone, "mark": None})
+        where = {m["mid"]: m["to"] for m in back if m not in missing}
+        seen = {m["mid"]: m["seen"] for m in back if m not in missing}
+        return ok({"ids": list(where), "where": where, "seen": seen},
+                  say=f"{plural(len(where), 'mail')} back as they were." +
+                      (f" {plural(len(missing), 'mail')} could not be found." if missing else ""),
                   undo={"call": "restore", "args": {"change": cid}})
     return fail("NO_SUCH_CHANGE", "That change is no longer kept.")
 
