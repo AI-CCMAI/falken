@@ -521,23 +521,12 @@ def account(servers, address="ana@example.com", password="secret", name="Ana"):
             "smtp_security": "starttls" if servers.smtp.starttls else "ssl"}
 
 
-def main(argv):
-    import argparse
-    ap = argparse.ArgumentParser(prog="mail_fake.py")
-    ap.add_argument("dir")
-    ap.add_argument("--user", default="ana@example.com")
-    ap.add_argument("--password", default="secret")
-    ap.add_argument("--starttls", action="store_true")
-    a = ap.parse_args(argv)
-    servers = MailServers(a.user, a.password, a.starttls)
-    imap_dir = os.path.join(a.dir, "imap")
-    for folder in sorted(os.listdir(imap_dir)) if os.path.isdir(imap_dir) else []:
-        name = "INBOX" if folder.upper() in ("INBOX", "INBOX") else folder
-        servers.store.boxes.setdefault(name, Box(name))
-        for f in sorted(os.listdir(os.path.join(imap_dir, folder))):
-            with open(os.path.join(imap_dir, folder, f), "rb") as fh:
-                servers.put(name, fh.read(), seen=f.endswith(",S") or ",S." in f)
-    sent_dir = os.path.join(a.dir, "sent")
+def mirror(servers, folder):
+    """Keeps what the servers hold as files under `folder`: each mail the sink receives as sent/<n>.json
+    ({"from", "to", "data"}), and each mailbox as imap/<Folder>/<uid>[,S].eml, written again after every change
+    the client makes. What a check reads after a conversation."""
+    imap_dir = os.path.join(folder, "imap")
+    sent_dir = os.path.join(folder, "sent")
     os.makedirs(sent_dir, exist_ok=True)
 
     def on_sent(mail):
@@ -546,7 +535,6 @@ def main(argv):
             json.dump({"from": mail["from"], "to": mail["to"], "data": mail["data"].decode("utf-8", "replace")}, fh)
 
     def on_change(store):
-        """The folders as files again, so a check can read them after the conversation."""
         for name, box in store.boxes.items():
             d = os.path.join(imap_dir, name)
             os.makedirs(d, exist_ok=True)
@@ -560,6 +548,25 @@ def main(argv):
     servers.on_sent = on_sent
     servers.store.on_change = on_change
     on_change(servers.store)
+
+
+def main(argv):
+    import argparse
+    ap = argparse.ArgumentParser(prog="mail_fake.py")
+    ap.add_argument("dir")
+    ap.add_argument("--user", default="ana@example.com")
+    ap.add_argument("--password", default="secret")
+    ap.add_argument("--starttls", action="store_true")
+    a = ap.parse_args(argv)
+    servers = MailServers(a.user, a.password, a.starttls)
+    imap_dir = os.path.join(a.dir, "imap")
+    for folder in sorted(os.listdir(imap_dir)) if os.path.isdir(imap_dir) else []:
+        name = "INBOX" if folder.upper() == "INBOX" else folder
+        servers.store.boxes.setdefault(name, Box(name))
+        for f in sorted(os.listdir(os.path.join(imap_dir, folder))):
+            with open(os.path.join(imap_dir, folder, f), "rb") as fh:
+                servers.put(name, fh.read(), seen=f.endswith(",S") or ",S." in f)
+    mirror(servers, a.dir)
     servers.start()
     with open(os.path.join(a.dir, "ports.json.tmp"), "w") as fh:
         json.dump({"imap": servers.imap_port, "smtp": servers.smtp_port, "pid": os.getpid()}, fh)
