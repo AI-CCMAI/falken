@@ -423,6 +423,40 @@ class BrowserTest(Sandbox):
         self.good("browser.tabs", switch=1)
         self.assertEqual(self.good("browser.read").data["title"], "Shop")
 
+    def test_the_link_and_the_engine_leave_a_trace_without_the_pages(self):
+        """What happens on the link goes to browser-link.log in fixed words (a page linked, one refused), and what
+        the engine and the link write on stderr to their .err files: never an address or a title in the log."""
+        import socket as sk
+        self.open_shop()
+        state = self.env["FALKEN_STATE"]
+        # The engine's and the link's error output are files of the state folder, the user's alone
+        for name in ("browser-engine.err", "browser-link.err"):
+            path = os.path.join(state, name)
+            self.assertTrue(os.path.isfile(path), name)
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        # A page that links is counted; a program that does not say which page it is, refused, with why
+        c = sk.socket(sk.AF_UNIX, sk.SOCK_STREAM)
+        c.connect(os.path.join(self.env["XDG_RUNTIME_DIR"], "falken", "browser-link", "link.sock"))
+        c.sendall(b"not json\n")
+        c.close()
+        log = os.path.join(state, "browser-link.log")
+        lines = []
+        for _ in range(50):
+            lines = self.lines(log)
+            if any(e.get("event") == "page_refused" for e in lines):
+                break
+            time.sleep(0.1)
+        events = [e["event"] for e in lines]
+        self.assertIn("start", events)
+        self.assertIn("page_linked", events)
+        self.assertEqual([e.get("why") for e in lines if e["event"] == "page_refused"], ["bad_hello"])
+        with open(log, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertNotIn("shop.example", text)
+        self.assertNotIn("Shop", text)
+        for e in lines:
+            self.assertLessEqual(set(e), {"t", "event", "why"})
+
     def test_tabs(self):
         self.open_shop()
         self.good("browser.follow", n=2, new_tab=True)

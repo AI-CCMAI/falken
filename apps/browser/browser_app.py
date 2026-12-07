@@ -229,6 +229,18 @@ def control(req, timeout=ASK_WAIT):
     return out
 
 
+def error_output(name):
+    """Where a program the browser starts writes its errors: NAME.err in Falken's state folder (host.error_file),
+    so that a link that crashed or an engine that would not draw leaves a trace; None (nowhere) when it cannot be
+    opened. A problem report reads only the shape of a traceback and how many lines there are, never the text:
+    the engine's messages can name the pages."""
+    try:
+        from falken import host
+        return host.error_file(name)
+    except Exception:
+        return None
+
+
 def ensure_link():
     """The link runs (started here, in the background, when it does not): it ends by itself with the last tab."""
     try:
@@ -238,8 +250,13 @@ def ensure_link():
         pass
     runtime_dir("browser-link")
     try:
-        subprocess.Popen([sys.executable, "-I", "-B", LINK], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+        err = error_output("browser-link")
+        try:
+            subprocess.Popen([sys.executable, "-I", "-B", LINK], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL if err is None else err, start_new_session=True, close_fds=True)
+        finally:
+            if err is not None:
+                os.close(err)
     except OSError as e:
         raise BrowserError("NOT_INSTALLED", "The browser's link did not start.", {"error": str(e)})
     deadline = time.monotonic() + LINK_WAIT
@@ -405,11 +422,16 @@ def start_tab(url):
            f"--web-extensions-dir={os.environ.get('FALKEN_BROWSER_EXT') or '/usr/lib/falken-browser/extensions'}",
            f"--sandbox-ro-path={runtime_dir('browser-link')}",
            f"--cookie-jar=sqlite:{os.path.join(profile, 'cookies.sqlite')}", url]
+    err = error_output("browser-engine")
     try:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL if err is None else err,
                                 start_new_session=True, env=env)
     except OSError as e:
         raise BrowserError("NOT_INSTALLED", "The browser engine did not start.", {"error": str(e)})
+    finally:
+        if err is not None:
+            os.close(err)
     st["tabs"].append({"id": tab, "pid": proc.pid, "start": start_time(proc.pid)})
     st["next"] = int(st.get("next") or 1) + 1
     st["current"] = tab
