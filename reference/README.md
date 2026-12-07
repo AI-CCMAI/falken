@@ -17,6 +17,8 @@ apps/
   agenda/agenda_app.py  Agenda: one iCalendar file, ~/Calendar/agenda.ics
   photos.json           manifest of Photos
   photos/photos_app.py  Photos: the photos in ~/Pictures, albums as lists in ~/Pictures/Albums
+  slides.json           manifest of Slides
+  slides/slides_app.py  Slides: presentations as OpenDocument files (.odp) in ~/Documents
 bin/falken-host         launcher from the repository
 tests/                  end-to-end tests over real MCP
 ```
@@ -164,3 +166,31 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
   ffmpeg gets the photo as a file the window opened (`pipe:N`, no link followed) and the reader its first bytes name
   (`jpeg_pipe`, `png_pipe`...): never the name on a command line, never a format that opens other files. Every other
   view is drawn as before.
+
+## What Slides decided (7 Dec 2026)
+
+The office plan is OSYR's `docs/OFFICE-PLAN.md`; Slides is the first of its three applications to be built, and for
+now its ODF code is its own (the shared `apps/office/` library comes when Documents and Sheets are merged).
+
+- **ODF, written by hand.** A presentation is `~/Documents/<id>.odp` (OpenDocument 1.3): `mimetype` first and stored,
+  `content.xml`, `styles.xml`, `meta.xml`, the manifest and its pictures, written with `zipfile` from templates with
+  escaping. Slide 1 is the title slide (title and subtitle); every other slide is a title, points on two levels,
+  speaker notes and perhaps one photo from `~/Pictures` (JPEG or PNG, embedded, its proportions kept). Three looks:
+  plain, dark, warm. Opened by real LibreOffice (converted to PDF and to PPTX) in the tests' optional check.
+- **Read back only what it wrote.** A file is the application's own when `meta:generator` is "Falken Office 1" and its
+  `content.xml` and `styles.xml` are exactly what it would write again; anything else (an `.odp` changed in
+  LibreOffice, a `.pptx`, a file in `~/Downloads`) is read only, and `new` with `from` makes a copy that says what it
+  lost (its look, pictures, charts, animations, macros).
+- **Read cleaned.** Comments, hidden text (tiny, the background's colour, `display: none`) and hidden slides are left
+  out or marked; links are words with their site, never opened; linked pictures are never followed. Macros (ODF
+  `Basic/`, `Scripts/`, OOXML `vbaProject.bin`, `.pptm`) are never run: the answer says so and copies drop them.
+  Zips are read with limits (100 MB unpacked, 2,000 parts, 100:1 for a big part, no path that leaves the file);
+  XML with a DOCTYPE is refused; a presentation is a regular file, never followed through a link.
+- **Text that does not fit is refused**, with how much to cut: lines are counted, not pixels (8 lines of 60
+  characters, half as wide beside a picture; the title 2 lines of 45).
+- **PDF and PowerPoint through the box.** `export` (and `show` with `pictures`) call `osyr box convert <file> --to
+  pdf|pptx --out <folder> --json` (`SLIDES_CONVERT_CMD` replaces it), LibreOffice in a one-off container with no
+  network; the pictures of the slides are that PDF through `pdftoppm` (`SLIDES_PDFTOPPM`). An export is a new file
+  in `~/Documents`; undo moves it to the trash. Old `.ppt` files are read through the same conversion.
+- **Capabilities offered:** `find`, `read`, `show`, `new`, `change`, `add`, `remove`, `move`, `export`, `delete`.
+  Every change keeps the file before it (`~/Documents/.versions/<id>/`) and undo puts it back; delete asks.
