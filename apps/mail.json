@@ -1,0 +1,5 @@
+{
+  "name": "mail",
+  "description": "the user's mail (one account): finding and reading their mails, writing and sending mails and answers, saving attachments, and putting mails away in Archive, Spam or Trash",
+  "command": ["python3", "{dir}/mail/mail_app.py"]
+}
