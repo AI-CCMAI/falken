@@ -16,7 +16,8 @@ white text, field codes, comments), and their links are shown as words with thei
 never run. "Work on it" makes an .odt copy (documents.new with from), and the answer says what the copy lost.
 
 PDF and Word copies are made by LibreOffice in a one-off box with no network and macros off (`osyr box convert`,
-or the command in $FALKEN_CONVERT): a new file beside the document, which undo deletes.
+or the command in $FALKEN_CONVERT): a new file beside the document, never over one that is there; undo moves
+it to the trash, and only while it is still as it was made.
 
 Nothing is lost: every change keeps the document as it was in ~/Documents/.versions/<name>/, and deleting moves it
 to ~/Documents/.trash. Each answer says how to undo it.
@@ -152,6 +153,34 @@ def write_file(path, data):
         raise
 
 
+def lock_of(path):
+    """LibreOffice's lock file of a file it has open (.~lock.<name>#, beside it)."""
+    return os.path.join(os.path.dirname(path), f".~lock.{os.path.basename(path)}#")
+
+
+def open_elsewhere(path, said=None):
+    """The failure to answer with while LibreOffice has the file open; None when it has not."""
+    if not os.path.lexists(lock_of(path)):
+        return None
+    name = said or os.path.basename(path)
+    return fail("OPEN_IN_LIBREOFFICE", f"'{name}' is open in LibreOffice: changing it here now would lose what is "
+                                       "being done there. Tell the user to close it there first, then try again.",
+                {"file": name})
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def free_name(folder, name):
+    """name, or 'name (2).ext'... : one that is neither in the folder nor in the trash."""
+    base, ext = os.path.splitext(name)
+    out, n = name, 2
+    while os.path.lexists(os.path.join(folder, out)) or os.path.lexists(os.path.join(trash_dir(), out)):
+        out, n = f"{base} ({n}){ext}", n + 1
+    return out
+
+
 def fold(text):
     return "".join(c for c in unicodedata.normalize("NFKD", str(text).casefold()) if not unicodedata.combining(c))
 
@@ -231,6 +260,13 @@ def path_of_id(said):
     p = os.path.normpath(p)
     root = next((r for r in (docs_dir(), downloads_dir(), home()) if p.startswith(r + os.sep)), None)
     if root is None or any(part.startswith(".") for part in os.path.relpath(p, root).split(os.sep)):
+        return None
+    # where it really is (a folder that is a link to a hidden place does not open it): inside the home
+    # (or the folder named for Documents or Downloads), no hidden part on the way
+    real = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
+    inside = [os.path.realpath(r) for r in (docs_dir(), downloads_dir(), home())]
+    if not any(real.startswith(r + os.sep) and not any(part.startswith(".") for part in
+                                                       os.path.relpath(real, r).split(os.sep)) for r in inside):
         return None
     if is_file(p) and os.path.splitext(p)[1].lower() in FOREIGN_EXTS:
         return p
@@ -472,6 +508,9 @@ def own_doc(document):
 
 
 def saved(d, r, blocks=None, layout=None, say="", hint=None, **data):
+    busy = open_elsewhere(d["path"], d["id"])
+    if busy:
+        return busy
     stamp = keep_version(d)
     rev = write_doc(d["path"], r.title or d["name"], r.blocks if blocks is None else blocks,
                     layout or r.layout)
@@ -951,6 +990,19 @@ def layout(document, size=None, orientation=None, margins=None, font=None, font_
 EXPORTS = {"pdf": ".pdf", "docx": ".docx", "txt": ".txt"}
 
 
+def exports_file():
+    """What export made: {file name in Documents: a hash of what it wrote}. Only those are taken away again."""
+    return os.path.join(versions_dir(), ".documents-exports.json")
+
+
+def load_exports():
+    try:
+        d = json.loads(read_bytes(exports_file(), 1 << 20).decode("utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError, Refused):
+        return {}
+
+
 @app.capability(
     risk="create",
     description="save a copy of a document as PDF, Word (.docx) or plain text, a new file beside it in Documents "
@@ -966,7 +1018,6 @@ def export(document, format):
     ext = EXPORTS[format]
     if d["ext"] == ext:
         return fail("ALREADY", f"'{d['id']}' is already a {format.upper()} file.", {"id": d["id"]})
-    target = os.path.join(docs_dir(), file_name(d["name"]) + ext)
     real_dir(docs_dir())
     if format == "txt":
         try:
@@ -974,50 +1025,78 @@ def export(document, format):
         except (Refused, OSError) as e:
             return fail("CANNOT_READ", f"'{d['id']}' cannot be read: {e}.", {"id": d["id"]})
         data = docodf.plain_text(r.blocks).encode("utf-8")
-        made = None
     else:
         os.makedirs(cache_dir(), mode=0o700, exist_ok=True)
         work = tempfile.mkdtemp(prefix="export-", dir=cache_dir())
-        made = os.path.join(work, os.path.basename(target))
-        res = convert(d["path"], format, made)
-        if res is not None:
+        try:
+            made = os.path.join(work, file_name(d["name"]) + ext)
+            res = convert(d["path"], format, made)
+            if res is not None:
+                return res
+            data = read_bytes(made, 1 << 30)
+        finally:
             shutil.rmtree(work, ignore_errors=True)
-            return res
-        data = None
-    before = None
-    if os.path.lexists(target):
-        if not is_file(target):
-            return fail("NAME_TAKEN", f"'{doc_id(target)}' is there and is not a file.", {"file": doc_id(target)})
-        before = keep_version(info(target))
-    if made:
-        with open(made, "rb") as fh:
-            data = fh.read()
-        shutil.rmtree(os.path.dirname(made), ignore_errors=True)
+    # a name of its own: a file already there (the user's, or an earlier copy) is never written over
+    target = os.path.join(docs_dir(), free_name(docs_dir(), file_name(d["name"]) + ext))
     write_file(target, data)
+    real_dir(versions_dir())
+    exports = load_exports()
+    exports[os.path.basename(target)] = sha(data)
+    write_file(exports_file(), json.dumps(exports))
     fid = doc_id(target)
     return ok({"id": d["id"], "file": fid, "path": target, "size": len(data)},
               say=f"'{d['name']}' saved as {format.upper()}: {fid}.",
               hint="The file is in the user's Documents folder. To send it, Mail takes the file.",
-              undo={"call": "unexport", "args": {"file": fid, **({"version": before} if before else {})}})
+              undo={"call": "unexport", "args": {"file": fid}})
+
+
+def an_export(file):
+    """(path, None) of a copy export made and nobody changed since, or (None, the failure)."""
+    name = os.path.basename(str(file or "").strip())
+    path = os.path.join(docs_dir(), name)
+    exports = load_exports()
+    if not name or name.startswith(".") or name not in exports or not is_file(path):
+        return None, fail("NOT_AN_EXPORT", f"'{name}' is not a copy this application made: it is not taken away "
+                                           "from here.", {"file": name})
+    try:
+        same = sha(read_bytes(path, 1 << 30)) == exports[name]
+    except (OSError, Refused):
+        same = False
+    if not same:
+        return None, fail("CHANGED_SINCE", f"'{name}' was changed after this application made it, so it stays: "
+                                           "the changes are someone's work.", {"file": name})
+    return path, None
+
+
+def preview_unexport(file):
+    path, err = an_export(file)
+    if err:
+        return err
+    name = os.path.basename(path)
+    return ok({"will": f"Move the copy '{name}' to the trash", "args": {"file": name}})
 
 
 @app.capability(
-    risk="modify", listed=False,
-    description="take an exported file away again, or put back the one it replaced (what undo calls)",
-    params={"file": {"type": "string"}, "version": {"type": "string"}}, required=["file"], undo=False)
-def unexport(file, version=None):
-    p = path_of_id(file)
-    if not p or p.endswith(EXT):
-        return fail("NOT_FOUND", "That file is no longer there.", {"file": file})
-    d = info(p)
-    if version:
-        old = os.path.join(versions_dir(d["name"]), os.path.basename(version) + d["ext"])
-        if not is_file(old):
-            return fail("NO_SUCH_VERSION", "The file it replaced is no longer kept.", {"file": file})
-        write_file(p, read_bytes(old))
-        return ok({"file": file}, say=f"'{file}' is back as it was before.")
-    os.remove(p)
-    return ok({"file": file}, say=f"'{file}' was taken away.")
+    risk="delete", listed=False,
+    description="move a copy that export made to the trash (what undo of an export calls)",
+    params={"file": {"type": "string"}}, required=["file"], preview=preview_unexport,
+    postcondition={"call": "state", "args": {"id": "$result.data.file"},
+                   "expect": {"ok": True, "data": {"exists": False}}}, undo=True)
+def unexport(file):
+    path, err = an_export(file)
+    if err:
+        return err
+    name = os.path.basename(path)
+    busy = open_elsewhere(path)
+    if busy:
+        return busy
+    real_dir(trash_dir())
+    dest = os.path.join(trash_dir(), name)
+    if os.path.lexists(dest):
+        os.replace(dest, os.path.join(trash_dir(), free_name(trash_dir(), name)))
+    os.replace(path, dest)
+    return ok({"file": name}, say=f"The copy '{name}' moved to the trash.",
+              undo={"call": "restore", "args": {"document": name}})
 
 
 def preview_delete(document):
@@ -1042,6 +1121,9 @@ def delete(document):
     if d["ext"] != ".odt" or os.path.dirname(d["path"]) != docs_dir():
         return fail("FROM_ELSEWHERE", f"'{d['id']}' was not written by this application, so it is not deleted from "
                                       "here.", {"id": d["id"]})
+    busy = open_elsewhere(d["path"], d["id"])
+    if busy:
+        return busy
     real_dir(trash_dir())
     name = os.path.basename(d["path"])
     dest = os.path.join(trash_dir(), name)
@@ -1069,7 +1151,8 @@ def restore(document):
         return fail("NAME_TAKEN", "A document with this name is already there.", {"id": doc_id(dest)})
     os.replace(d["path"], dest)
     return ok({"id": doc_id(dest)}, say=f"Document '{d['name']}' restored.",
-              undo={"call": "delete", "args": {"document": doc_id(dest)}})
+              undo={"call": "delete", "args": {"document": doc_id(dest)}} if dest.endswith(EXT)
+              else {"call": "unexport", "args": {"file": os.path.basename(dest)}})
 
 
 @app.capability(
@@ -1081,7 +1164,13 @@ def revert(id, version):
     p = path_of_id(id)
     if not p or not p.endswith(EXT):
         return fail("NOT_FOUND", "The document is no longer there.", {"id": id})
+    if os.path.dirname(p) != docs_dir():   # versions are kept only of the documents written here
+        return fail("FROM_ELSEWHERE", f"'{doc_id(p)}' was not written by this application: it has no versions "
+                                      "here.", {"id": doc_id(p)})
     d = info(p)
+    busy = open_elsewhere(p, d["id"])
+    if busy:
+        return busy
     old = os.path.join(versions_dir(d["name"]), os.path.basename(version) + EXT)
     if not is_file(old) or os.path.islink(os.path.dirname(old)):
         return fail("NO_SUCH_VERSION", "That version is no longer kept.", {"id": id, "version": version})

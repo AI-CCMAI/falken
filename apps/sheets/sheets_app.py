@@ -153,6 +153,21 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()[:16]
 
 
+def lock_of(path):
+    """LibreOffice's lock file of a file it has open (.~lock.<name>#, beside it)."""
+    return os.path.join(os.path.dirname(path), f".~lock.{os.path.basename(path)}#")
+
+
+def open_elsewhere(path):
+    """The failure to answer with while LibreOffice has the file open; None when it has not."""
+    if not os.path.lexists(lock_of(path)):
+        return None
+    name = os.path.basename(path)
+    return fail("OPEN_IN_LIBREOFFICE", f"'{name}' is open in LibreOffice: changing it here now would lose what is "
+                                       "being done there. Tell the user to close it there first, then try again.",
+                {"file": name})
+
+
 # --- Which sheet is meant --------------------------------------------------------------------------
 
 def candidates():
@@ -191,6 +206,9 @@ def given_path(said):
     if not (real == h or real.startswith(h + os.sep)):
         return None
     p = os.path.join(real, os.path.basename(p))
+    # no hidden place on the way, where it really is (~/.ssh, ~/.config...: what the user keeps out of sight)
+    if any(part.startswith(".") for part in os.path.relpath(p, h).split(os.sep)):
+        return None
     return p if is_file(p) and p.lower().endswith(SHEET_EXTS) else None
 
 
@@ -300,6 +318,9 @@ def keep_version(path):
 
 def saved(path, book, say, hint=None, **data):
     """Keeps the version before, writes the workbook and answers with how to undo it."""
+    busy = open_elsewhere(path)
+    if busy:
+        return busy
     stamp = keep_version(path)
     content = O.to_bytes(book, stem(path))
     write_file(path, content)
@@ -1237,6 +1258,9 @@ def unexport(file):
     if not is_file(path) or name not in exports or sha(O.read_bytes(path)) != exports[name]:
         return fail("NOT_AN_EXPORT", "That file is not a copy this application made, or it changed since: it stays.",
                     {"file": name})
+    busy = open_elsewhere(path)
+    if busy:
+        return busy
     real_dir(trash_dir())
     dest = os.path.join(trash_dir(), name)
     if os.path.lexists(dest):
@@ -1265,6 +1289,9 @@ def delete(sheet):
     path, _, err = editable(sheet)
     if err:
         return err
+    busy = open_elsewhere(path)
+    if busy:
+        return busy
     name = os.path.basename(path)
     real_dir(trash_dir())
     dest = os.path.join(trash_dir(), name)
@@ -1310,6 +1337,9 @@ def revert(file, version):
     old = os.path.join(versions_dir(name), os.path.basename(str(version)) + ".ods")
     if not is_file(old) or not own_folder(versions_dir(name)):
         return fail("NO_SUCH_VERSION", "That version is no longer kept.", {"file": name, "version": version})
+    busy = open_elsewhere(path)
+    if busy:
+        return busy
     stamp = keep_version(path)
     data = O.read_bytes(old)
     write_file(path, data)

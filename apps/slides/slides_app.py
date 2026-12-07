@@ -174,6 +174,25 @@ def write_file(path, data):
         raise
 
 
+def lock_of(path):
+    """LibreOffice's lock file of a file it has open (.~lock.<name>#, beside it)."""
+    return os.path.join(os.path.dirname(path), f".~lock.{os.path.basename(path)}#")
+
+
+def open_elsewhere(path, name=None):
+    """The failure to answer with while LibreOffice has the file open; None when it has not."""
+    if not os.path.lexists(lock_of(path)):
+        return None
+    name = name or os.path.basename(path)
+    return fail("OPEN_IN_LIBREOFFICE", f"'{name}' is open in LibreOffice: changing it here now would lose what is "
+                                       "being done there. Tell the user to close it there first, then try again.",
+                {"file": os.path.basename(path)})
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
 def fold(text):
     return "".join(c for c in unicodedata.normalize("NFKD", str(text).casefold()) if not unicodedata.combining(c))
 
@@ -248,10 +267,25 @@ def member(z, name, limit=MAX_UNPACKED):
 DOCTYPE = re.compile(rb"<!\s*(DOCTYPE|ENTITY)", re.I)
 
 
+def not_utf8(data):
+    """XML that is not plain UTF-8: a UTF-16 or UTF-32 mark, NUL bytes, something else at the start, or another
+    encoding declared. The DOCTYPE check reads bytes and would not see one written in UTF-16, so such XML is
+    refused (ODF and OOXML are always UTF-8)."""
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    head = data[:4]
+    if b"\x00" in head or head[:2] in (b"\xfe\xff", b"\xff\xfe") or not data.lstrip()[:1] == b"<":
+        return True
+    m = re.match(rb"<\?xml\b[^>]*?\bencoding\s*=\s*[\"']([^\"']*)[\"']", data[:400])
+    return bool(m) and m.group(1).lower() not in (b"utf-8", b"utf8")
+
+
 def parse_xml(data):
     """XML of the file; one with a DOCTYPE is refused (ODF and OOXML never need one; entities come with it)."""
     if ET is None:
         raise Unsafe("this Python cannot read XML (no pyexpat)")
+    if not_utf8(data):
+        raise Unsafe("its XML is not in UTF-8, which presentations always are")
     if DOCTYPE.search(data):
         raise Unsafe("it has a DOCTYPE, which presentations never need")
     try:
@@ -1171,6 +1205,9 @@ def write_deck(pid, deck):
 
 def saved(deck, say, hint=None, **data):
     """Keeps the version before, writes the presentation and answers with how to undo it."""
+    busy = open_elsewhere(path_of(deck["id"]), deck["name"])
+    if busy:
+        return busy
     stamp = keep_version(deck["id"])
     write_deck(deck["id"], deck)
     return ok({"id": deck["id"], "rev": rev_of(deck), "slides": len(deck["slides"]), **data}, say=say, hint=hint,
@@ -1710,6 +1747,10 @@ def export(presentation, format="pdf"):
             return fail("CONVERT_FAILED", f"The conversion did not give a {format.upper()} file.")
         shutil.copyfile(out, target + ".part", follow_symlinks=False)
         os.replace(target + ".part", target)
+    real_dir(versions_dir())
+    exports = load_exports()
+    exports[os.path.basename(target)] = sha(read_bytes(target))
+    write_file(exports_file(), json.dumps(exports).encode("utf-8"))
     name = f"{os.path.basename(os.path.normpath(docs))}/{os.path.basename(target)}"
     hint = "Macros were left out." if deck.get("macros") else None
     return ok({"id": deck["id"], "file": name, "path": target, "format": format},
@@ -1717,10 +1758,50 @@ def export(presentation, format="pdf"):
               undo={"call": "discard", "args": {"file": target}})
 
 
+def exports_file():
+    """What export made: {file name in Documents: a hash of what it wrote}. Only those are discarded."""
+    return os.path.join(versions_dir(), ".slides-exports.json")
+
+
+def load_exports():
+    try:
+        d = json.loads(read_bytes(exports_file(), 1 << 20).decode("utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError, Unsafe):
+        return {}
+
+
 def export_path(file):
     """An exported file of this application: a .pdf or .pptx directly in Documents."""
     p = os.path.join(documents_dir(), os.path.basename(str(file)))
     return p if os.path.splitext(p)[1].lower() in (".pdf", ".pptx") else None
+
+
+def an_export(file):
+    """(path, None) of a copy export made and nobody changed since, or (None, the failure)."""
+    p = export_path(file)
+    name = os.path.basename(str(file))
+    if not p or not regular(p):
+        return None, fail("NOT_FOUND", "That copy is no longer there.", {"file": name})
+    exports = load_exports()
+    try:
+        same = name in exports and sha(read_bytes(p)) == exports[name]
+    except (OSError, Unsafe):
+        same = False
+    if name not in exports:
+        return None, fail("NOT_AN_EXPORT", f"'{name}' is not a copy this application made: it is not discarded from "
+                                           "here.", {"file": name})
+    if not same:
+        return None, fail("CHANGED_SINCE", f"'{name}' was changed after this application made it, so it stays: the "
+                                           "changes are someone's work.", {"file": name})
+    return p, None
+
+
+def preview_discard(file):
+    p, err = an_export(file)
+    if err:
+        return err
+    return ok({"will": f"Move the copy {os.path.basename(p)} to the trash", "args": {"file": str(file)}})
 
 
 @app.capability(
@@ -1734,13 +1815,16 @@ def exported(file):
 @app.capability(
     risk="delete", listed=False, description="move an exported copy to the trash (what undo of an export calls)",
     params={"file": {"type": "string"}}, required=["file"],
-    preview=lambda file: ok({"will": f"Move the copy {os.path.basename(str(file))} to the trash"}),
+    preview=preview_discard,
     postcondition={"call": "exported", "args": {"file": "$args.file"},
                    "expect": {"ok": True, "data": {"exists": False}}})
 def discard(file):
-    p = export_path(file)
-    if not p or not regular(p):
-        return fail("NOT_FOUND", "That copy is no longer there.", {"file": os.path.basename(str(file))})
+    p, err = an_export(file)
+    if err:
+        return err
+    busy = open_elsewhere(p)
+    if busy:
+        return busy
     real_dir(trash_dir())
     dest, k = os.path.join(trash_dir(), os.path.basename(p)), 2
     while os.path.lexists(dest):
@@ -1782,6 +1866,9 @@ def delete(presentation):
             k += 1
         os.replace(path_of(c["id"], True), path_of(f"{c['id']}-{k}", True))
     name = shown(titled(c))
+    busy = open_elsewhere(path_of(c["id"]), name)
+    if busy:
+        return busy
     os.replace(path_of(c["id"]), path_of(c["id"], True))
     return ok({"id": c["id"], "title": name}, say=f"Presentation '{name}' moved to the trash.",
               undo={"call": "restore", "args": {"presentation": c["id"]}})
@@ -1813,6 +1900,9 @@ def revert(id, version):
     old = os.path.join(versions_dir(id), os.path.basename(version) + ".odp")
     if not regular(old) or os.path.islink(os.path.dirname(old)):
         return fail("NO_SUCH_VERSION", "That version is no longer kept.", {"id": id, "version": version})
+    busy = open_elsewhere(path_of(id), id)
+    if busy:
+        return busy
     stamp = keep_version(id)
     data = read_bytes(old)
     write_file(path_of(id), data)

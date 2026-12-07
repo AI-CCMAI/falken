@@ -571,10 +571,25 @@ def member(z, name, limit=MAX_UNPACKED):
     return data
 
 
+def not_utf8(data):
+    """XML that is not plain UTF-8: a UTF-16 or UTF-32 mark, NUL bytes, something else at the start, or another
+    encoding declared. The DOCTYPE check reads bytes and would not see one written in UTF-16, so such XML is
+    refused (ODF and OOXML are always UTF-8)."""
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    head = data[:4]
+    if b"\x00" in head or head[:2] in (b"\xfe\xff", b"\xff\xfe") or not data.lstrip()[:1] == b"<":
+        return True
+    m = re.match(rb"<\?xml\b[^>]*?\bencoding\s*=\s*[\"']([^\"']*)[\"']", data[:400])
+    return bool(m) and m.group(1).lower() not in (b"utf-8", b"utf8")
+
+
 def parse_xml(data):
-    """XML without DOCTYPE (no entities: no entity bomb, no outside file pulled in)."""
+    """XML without DOCTYPE (no entities: no entity bomb, no outside file pulled in), in UTF-8 only."""
     import xml.etree.ElementTree as ET   # (needs pyexpat: only here, so writing works without it)
-    if re.search(rb"<!\s*(DOCTYPE|ENTITY)", data[:65536], re.I) or re.search(rb"<!\s*ENTITY", data, re.I):
+    if not_utf8(data):
+        raise Refused("its XML is not in UTF-8, which documents always are")
+    if re.search(rb"<!\s*(DOCTYPE|ENTITY)", data, re.I):
         raise Refused("it carries a DOCTYPE, which documents never need")
     try:
         return ET.fromstring(data)

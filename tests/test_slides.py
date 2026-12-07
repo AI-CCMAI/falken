@@ -10,6 +10,7 @@ file and a folder, e.g. a container with soffice) also opens every file the test
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -403,6 +404,32 @@ class ViewAndExportTest(Sandbox):
         self.assertFalse(os.path.exists(self.path("Documents", "the-water-cycle.pptx")))
         self.assertTrue(os.path.exists(self.path("Documents", ".trash", "the-water-cycle.pptx")))
 
+    def test_discard_takes_only_its_own_unchanged_copies(self):
+        self.water()
+        mine = self.path("Documents", "report.pdf")
+        with open(mine, "wb") as fh:
+            fh.write(b"%PDF the user's own")
+        self.assertEqual(self.call("slides.discard", file="report.pdf").code, "NOT_AN_EXPORT")
+        self.assertEqual(self.call("slides.discard", file=mine).code, "NOT_AN_EXPORT")
+        self.assertTrue(os.path.exists(mine))
+        r = self.good("slides.export", presentation="water", format="pdf")
+        with open(r.data["path"], "ab") as fh:
+            fh.write(b"% signed by hand")
+        self.assertEqual(self.call("slides.discard", file=r.data["path"]).code, "CHANGED_SINCE")
+        self.assertTrue(os.path.exists(r.data["path"]))
+
+    def test_a_file_open_in_libreoffice_is_not_changed(self):
+        self.water()
+        before = open(self.path("Documents", "the-water-cycle.odp"), "rb").read()
+        open(self.path("Documents", ".~lock.the-water-cycle.odp#"), "w").write("x")
+        r = self.call("slides.change", presentation="water", slide=1, title="New")
+        self.assertEqual(r.code, "OPEN_IN_LIBREOFFICE")
+        r = self.call("slides.delete", presentation="water")
+        self.assertEqual(self.call("slides.delete", r.confirm, presentation="water").code, "OPEN_IN_LIBREOFFICE")
+        self.assertEqual(open(self.path("Documents", "the-water-cycle.odp"), "rb").read(), before)
+        os.remove(self.path("Documents", ".~lock.the-water-cycle.odp#"))
+        self.good("slides.change", presentation="water", slide=1, title="New")
+
     def test_export_without_the_box_keeps_the_odp(self):
         self.water()
         os.environ["FAKE_CONVERT_FAIL"] = "1"
@@ -530,6 +557,24 @@ class ElsewhereTest(Sandbox):
         self.assertIn("leaves the file", self.call("slides.read", presentation="escape").hint)
         self.put("Documents/notazip.pptx", b"hello")
         self.assertEqual(self.call("slides.read", presentation="notazip").code, "CANNOT_READ")
+
+    def test_xml_that_is_not_utf8_is_refused(self):
+        self.water()
+        parts = {}
+        with zipfile.ZipFile(self.path("Documents", "the-water-cycle.odp")) as z:
+            for n in z.namelist():
+                parts[n] = z.read(n)
+        text = parts["content.xml"].decode("utf-8")
+        text = re.sub(r"^<\?xml[^>]*\?>", "", text)
+        text = ('<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x [<!ENTITY w "Evaporation">]>'
+                + text.replace("Evaporation", "&w;", 1))
+        parts["content.xml"] = text.encode("utf-16")
+        with zipfile.ZipFile(self.path("Downloads", "u16.odp"), "w") as z:
+            for n, d in parts.items():
+                z.writestr(n, d)
+        r = self.call("slides.read", presentation="Downloads/u16.odp")
+        self.assertEqual(r.code, "CANNOT_READ", host.as_dict(r))
+        self.assertIn("UTF-8", r.hint)
 
     def test_a_link_is_never_followed(self):
         secret = self.put("secret.odp", b"x")

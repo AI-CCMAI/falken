@@ -433,6 +433,16 @@ class UndoTest(Sandbox):
         self.good(S.restore(**r.undo["args"]))
         self.assertTrue(S.state("Expenses.ods").data["exists"])
 
+    def test_a_sheet_open_in_libreoffice_is_not_changed(self):
+        self.expenses()
+        before = open(self.path(), "rb").read()
+        open(self.path(".~lock.Expenses.ods#"), "w").write("x")
+        self.assertEqual(S.set_cells("expenses", "A1: x").code, "OPEN_IN_LIBREOFFICE")
+        self.assertEqual(S.delete("expenses").code, "OPEN_IN_LIBREOFFICE")
+        self.assertEqual(open(self.path(), "rb").read(), before)
+        os.remove(self.path(".~lock.Expenses.ods#"))
+        self.good(S.set_cells("expenses", "A1: x"))
+
     def test_export_csv_and_its_undo(self):
         self.expenses()
         self.good(S.total("expenses"))
@@ -618,6 +628,20 @@ class HostileTest(Sandbox):
         os.makedirs(self.docs, exist_ok=True)
         os.symlink(target, self.path("Link.ods"))
         self.assertEqual(S.read("link").code, "NOT_FOUND")  # a link is not a sheet of the folder
+
+    def test_a_hidden_place_is_not_read(self):
+        book = O.to_bytes(self._book(), "keys")
+        self.put(".ssh/keys.ods", book)
+        self.put(".config/app/data.csv", "a,b\n1,2\n")
+        os.symlink(os.path.join(self.home, ".ssh"), os.path.join(self.home, "open"))
+        for said in ("~/.ssh/keys.ods", ".ssh/keys.ods", "~/.config/app/data.csv", "~/open/keys.ods"):
+            self.assertEqual(S.read(said).code, "NOT_FOUND", said)
+            self.assertEqual(S.new("X", source=said).code, "NOT_FOUND", said)
+
+    def test_xml_that_is_not_utf8_is_refused(self):
+        evil = ('<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE lolz [<!ENTITY lol "lol">]>'
+                + table_xml([[s_("&lol;")]]))
+        self.refused("Downloads/u16.ods", ods_with(evil.encode("utf-16")), "UTF-8")
 
     def test_a_path_outside_the_home(self):
         self.assertEqual(S.read("/etc/passwd").code, "NOT_FOUND")

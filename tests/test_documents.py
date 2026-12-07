@@ -166,7 +166,8 @@ class ProfileTest(Sandbox):
                           "delete": "delete"})
         # every capability that changes something says it always answers with an undo
         self.assertEqual({n for n, t in tools.items() if t["_meta"].get("falken/undo")},
-                         {"new", "add", "change", "remove", "layout", "export", "delete", "restore", "revert"})
+                         {"new", "add", "change", "remove", "layout", "export", "unexport", "delete", "restore",
+                          "revert"})
         self.assertEqual(tools["new"]["inputSchema"]["properties"]["text"]["contentMediaType"], "text/markdown")
 
     def test_hints_name_capabilities_as_the_host_knows_them(self):
@@ -281,6 +282,51 @@ class WritingTest(Sandbox):
         self.assertEqual(self.call("documents.read", document=".versions/A").code, "NOT_FOUND")
         self.assertEqual(documents_app.file_name("../.hidden/x\u202e"), "hiddenx")
 
+    def test_revert_only_for_documents_written_here(self):
+        r = self.good("documents.new", title="A", text="uno")
+        r = self.good("documents.add", document="A.odt", text="dos")
+        stamp = r.undo["args"]["version"]
+        os.makedirs(self.docs("Work"), exist_ok=True)
+        work = self.put("DOCUMENTS_DIR", os.path.join("Work", "A.odt"), b"PK someone else's")
+        r = self.call("documents.revert", id="Work/A.odt", version=stamp)
+        self.assertEqual(r.code, "FROM_ELSEWHERE")
+        self.assertEqual(open(work, "rb").read(), b"PK someone else's")
+
+    def test_a_file_open_in_libreoffice_is_not_changed(self):
+        r = self.good("documents.new", title="A", text="uno")
+        stamp = self.good("documents.add", document="A.odt", text="dos").undo["args"]["version"]
+        before = open(self.docs("A.odt"), "rb").read()
+        open(self.docs(".~lock.A.odt#"), "w").write("ana,host,01.01.2026")
+        for cap, args in (("documents.add", {"document": "A.odt", "text": "tres"}),
+                          ("documents.revert", {"id": "A.odt", "version": stamp})):
+            r = self.call(cap, **args)
+            self.assertEqual(r.code, "OPEN_IN_LIBREOFFICE", cap)
+            self.assertIn("LibreOffice", r.hint or "")
+        r = self.call("documents.delete", document="A.odt")
+        self.assertEqual(self.call("documents.delete", r.confirm, document="A.odt").code, "OPEN_IN_LIBREOFFICE")
+        self.assertEqual(open(self.docs("A.odt"), "rb").read(), before)
+        os.remove(self.docs(".~lock.A.odt#"))
+        self.good("documents.add", document="A.odt", text="tres")
+
+    def test_a_folder_link_to_a_hidden_place_is_not_followed(self):
+        os.makedirs(self.docs(".private"))
+        self.put("DOCUMENTS_DIR", os.path.join(".private", "keys.txt"), b"secret")
+        os.symlink(self.docs(".private"), self.docs("Open"))
+        self.assertEqual(self.call("documents.read", document="Open/keys.txt").code, "NOT_FOUND")
+
+    def test_xml_that_is_not_utf8_is_refused(self):
+        body = p("hola &w;")
+        xml = (f'<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x [<!ENTITY w "mundo">]><w:document xmlns:w="{W}">'
+               f'<w:body>{body}</w:body></w:document>')
+        buf = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(docx(""))) as src, zipfile.ZipFile(buf, "w") as z:
+            for n in src.namelist():
+                z.writestr(n, xml.encode("utf-16") if n == "word/document.xml" else src.read(n))
+        self.put("DOWNLOADS_DIR", "u16.docx", buf.getvalue())
+        r = self.call("documents.read", document="~/Downloads/u16.docx")
+        self.assertFalse(r.ok, host.as_dict(r))
+        self.assertIn("UTF-8", r.hint)
+
     def test_a_link_in_the_folder_is_not_a_document(self):
         os.makedirs(self.env["DOCUMENTS_DIR"])
         secret = os.path.join(self.tmp.name, "secret.txt")
@@ -302,16 +348,61 @@ class ExportTest(Sandbox):
         self.assertEqual(call[0], self.docs("Carta.odt"))
         self.assertEqual(call[1:3], ["--to", "pdf"])
         self.assertEqual(call[-1], "--json")
-        self.assertTrue(host.undo("documents").ok)
+        r = host.undo("documents")   # undo moves the copy to the trash: the user confirms it
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        self.assertTrue(host.undo("documents", r.confirm).ok)
         self.assertFalse(os.path.exists(self.docs("Carta.pdf")))
+        self.assertTrue(os.path.exists(self.docs(".trash", "Carta.pdf")))
         self.good("documents.export", document="carta", format="docx")
         self.assertIn("word/document.xml", zipfile.ZipFile(self.docs("Carta.docx")).namelist())
-        # A second export keeps the first, and undo puts it back
+        # A second export is a new file beside the first; undo takes only the new one away
         before = open(self.docs("Carta.docx"), "rb").read()
-        self.good("documents.export", document="carta", format="docx")
-        self.assertTrue(host.undo("documents").ok)
+        r = self.good("documents.export", document="carta", format="docx")
+        self.assertEqual(r.data["file"], "Carta (2).docx")
+        r = host.undo("documents")
+        self.assertTrue(host.undo("documents", r.confirm).ok)
         self.assertEqual(open(self.docs("Carta.docx"), "rb").read(), before)
+        self.assertFalse(os.path.exists(self.docs("Carta (2).docx")))
         self.assertEqual(self.parts("carta")[0], "Calle Mayor 3\n28001 Madrid")   # the .odt, not its copies
+
+    def test_export_never_writes_over_a_file_that_is_there(self):
+        self.good("documents.new", title="Carta", text=LETTER)
+        mine = self.put("DOCUMENTS_DIR", "Carta.txt", b"my own notes")
+        r = self.good("documents.export", document="Carta.odt", format="txt")
+        self.assertEqual(r.data["file"], "Carta (2).txt")
+        self.assertEqual(open(mine, "rb").read(), b"my own notes")
+        r = self.good("documents.export", document="Carta.odt", format="pdf")
+        self.assertEqual(r.data["file"], "Carta.pdf")
+        self.put("DOCUMENTS_DIR", "Carta.pdf", b"%PDF my signed copy")   # replaced by the user afterwards
+        r = self.good("documents.export", document="Carta.odt", format="pdf")
+        self.assertEqual(r.data["file"], "Carta (2).pdf")
+        self.assertEqual(open(self.docs("Carta.pdf"), "rb").read(), b"%PDF my signed copy")
+
+    def test_unexport_takes_only_its_own_copies(self):
+        self.good("documents.new", title="Carta", text=LETTER)
+        thesis = self.put("DOWNLOADS_DIR", "thesis.txt", b"years of work")
+        notes = self.put("DOCUMENTS_DIR", "notes.md", b"mine")
+        for f in ("~/Downloads/thesis.txt", "notes.md", "Carta.odt", "../x.txt", ".documents-exports.json"):
+            r = self.call("documents.unexport", file=f)
+            self.assertEqual(r.code, "NOT_AN_EXPORT", (f, host.as_dict(r)))
+        self.assertEqual(open(thesis, "rb").read(), b"years of work")
+        self.assertEqual(open(notes, "rb").read(), b"mine")
+        self.assertTrue(os.path.exists(self.docs("Carta.odt")))
+        # a copy it made, edited since: it stays, and the answer says why
+        self.good("documents.export", document="Carta.odt", format="txt")
+        with open(self.docs("Carta.txt"), "a") as f:
+            f.write("added by hand")
+        r = self.call("documents.unexport", file="Carta.txt")
+        self.assertEqual(r.code, "CHANGED_SINCE")
+        self.assertIn("added by hand", open(self.docs("Carta.txt")).read())
+        # it asks first (a delete), then moves it to the trash; undo brings it back
+        r = self.good("documents.export", document="Carta.odt", format="txt")
+        r = self.call("documents.unexport", file=r.data["file"])
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        self.good("documents.unexport", r.confirm, file="Carta (2).txt")
+        self.assertTrue(os.path.exists(self.docs(".trash", "Carta (2).txt")))
+        self.assertTrue(host.undo("documents").ok)
+        self.assertTrue(os.path.exists(self.docs("Carta (2).txt")))
 
     def test_txt_is_made_here(self):
         self.good("documents.new", title="Nota", text="# Hola\n\n- uno\n\n| a | b |\n|---|---|\n| 1 | 2 |")

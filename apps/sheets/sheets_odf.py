@@ -860,10 +860,25 @@ class SafeZip:
         return bytes(out)
 
 
+def not_utf8(data):
+    """XML that is not plain UTF-8: a UTF-16 or UTF-32 mark, NUL bytes, something else at the start, or another
+    encoding declared. The DOCTYPE check reads bytes and would not see one written in UTF-16, so such XML is
+    refused (ODF and OOXML are always UTF-8)."""
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    head = data[:4]
+    if b"\x00" in head or head[:2] in (b"\xfe\xff", b"\xff\xfe") or not data.lstrip()[:1] == b"<":
+        return True
+    m = re.match(rb"<\?xml\b[^>]*?\bencoding\s*=\s*[\"']([^\"']*)[\"']", data[:400])
+    return bool(m) and m.group(1).lower() not in (b"utf-8", b"utf8")
+
+
 def parse_xml(data):
-    """XML with no DOCTYPE and no ENTITY (ODF and OOXML never need one)."""
+    """XML with no DOCTYPE and no ENTITY (ODF and OOXML never need one), in UTF-8 only."""
     if data is None:
         return None
+    if not_utf8(data):
+        raise Unreadable("its XML is not in UTF-8, which these files always are; it was not read")
     head = data.lower()
     if b"<!doctype" in head or b"<!entity" in head:
         raise Unreadable("it carries a DOCTYPE, which these files never need; it was not read")
