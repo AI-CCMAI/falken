@@ -458,9 +458,8 @@ class UndoTest(Sandbox):
             fh.write("import json, os, sys\n"
                      "src, fmt, out = sys.argv[1], sys.argv[3], sys.argv[5]\n"
                      f"open({log!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
-                     "name = os.path.splitext(os.path.basename(src))[0] + '.' + fmt\n"
-                     "open(os.path.join(out, name), 'wb').write(b'%PDF-1.4 fake' if fmt == 'pdf' else b'PK fake')\n"
-                     "print(json.dumps({'ok': True, 'code': 'OK', 'data': {'file': name}}))\n")
+                     "open(out, 'xb').write(b'%PDF-1.4 fake' if fmt == 'pdf' else b'PK fake')\n"
+                     "print(json.dumps({'ok': True, 'code': 'OK', 'data': {'file': out}}))\n")
         os.environ["SHEETS_CONVERT_CMD"] = json.dumps([sys.executable, fake])
         r = self.good(S.export("expenses", "pdf"))
         self.assertEqual(r.data["file"], "Expenses.pdf")
@@ -468,10 +467,8 @@ class UndoTest(Sandbox):
             self.assertTrue(fh.read().startswith(b"%PDF"))
         with open(log) as fh:
             argv = json.loads(fh.readline())
-        self.assertEqual(os.path.basename(argv[0]), "Expenses.ods")
-        self.assertEqual(argv[1:3], ["--to", "pdf"])
-        self.assertEqual((argv[3], argv[5]), ("--out", "--json"))
-        self.assertNotEqual(os.path.dirname(argv[0]), self.docs)  # the box sees a copy, never the folder
+        # the sheet and the new file, both in the home outside hidden places (what osyr box convert accepts)
+        self.assertEqual(argv, [self.path(), "--to", "pdf", "--out", self.path("Expenses.pdf"), "--json"])
         self.good(S.export("expenses", "xlsx"))
         self.assertTrue(os.path.exists(self.path("Expenses.xlsx")))
         # without the box (or offline): said, and the sheet stays as it was

@@ -20,11 +20,9 @@ import json
 import os
 import re
 import secrets
-import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1124,20 +1122,21 @@ class ConvertError(Exception):
     """The conversion did not happen: the message says why (for the person) and what to do."""
 
 
-def box_convert(src, fmt, outdir):
-    """A copy of `src` in format `fmt` (pdf, xlsx) made by LibreOffice in a one-off box, into `outdir`; returns
-    the new file's path. The command is OSYR's (OFFICE-PLAN 2.3):
+def box_convert(src, fmt, out):
+    """A copy of `src` in format `fmt` (pdf, xlsx) written to the new file `out`, made by LibreOffice in a one-off
+    box. The command is OSYR's (OFFICE-PLAN 2.3):
 
-        osyr box convert <input file> --to <pdf|xlsx|docx|pptx|odt|ods|odp> --out <folder> --json
+        osyr box convert <input file> --to <format> --out <output file or folder> --json
 
-    one input file, one output folder (both mounted, nothing else), no network, macros off, 60 s. On success it
-    exits 0 and writes <folder>/<input's name without extension>.<fmt>; with --json its last line is OSYR's answer
-    ({"ok", "code", "data": {"file": ...}, "hint"}), and a failure's hint says why (LibreOffice not installed in
-    the box yet, offline...). $SHEETS_CONVERT_CMD (a JSON list) stands in for the command (tests, the bench)."""
+    Both inside the home and outside hidden places; the box gets a copy of the input (never its folder), no
+    network, macros off; the output must not exist yet (a folder: <folder>/<input's name>.<format>). It exits 0
+    when the file is made; with --json its last line is OSYR's answer ({"ok", "code", "data", "hint"}), and a
+    failure's hint says why (LibreOffice not installed in the box yet, and how to ask for it; offline...).
+    $SHEETS_CONVERT_CMD (a JSON list) stands in for `osyr box convert` (tests, the bench)."""
     cmd = os.environ.get("SHEETS_CONVERT_CMD")
     base = json.loads(cmd) if cmd else ["osyr", "box", "convert"]
     try:
-        p = subprocess.run(base + [src, "--to", fmt, "--out", outdir, "--json"], capture_output=True, text=True,
+        p = subprocess.run(base + [src, "--to", fmt, "--out", out, "--json"], capture_output=True, text=True,
                            timeout=600, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise ConvertError(f"the box could not convert it ({type(e).__name__})")
@@ -1148,7 +1147,8 @@ def box_convert(src, fmt, outdir):
             break
         except ValueError:
             continue
-    out = os.path.join(outdir, stem(src) + "." + fmt)
+    if not isinstance(answer, dict):
+        answer = {}
     if p.returncode != 0 or answer.get("ok") is False or not is_file(out):
         raise ConvertError((answer.get("hint") or answer.get("code") or (p.stderr or "").strip()[-200:]
                             or "the box made no file"))
@@ -1193,24 +1193,12 @@ def export(sheet, format):
         data = O.to_csv(book.sheets[0]).encode("utf-8")
         write_file(target, data)
     else:
-        tmp = tempfile.mkdtemp(prefix="sheets-convert-")
         try:
-            src = os.path.join(tmp, "in")
-            os.mkdir(src)
-            out = os.path.join(tmp, "out")
-            os.mkdir(out)
-            copy = os.path.join(src, os.path.basename(path))
-            with open(copy, "wb") as fh:
-                fh.write(O.read_bytes(path))
-            try:
-                made = box_convert(copy, format, out)
-            except ConvertError as e:
-                return fail("NOT_CONVERTED", f"No {format.upper()} was made: {e}. The sheet itself is as it was.",
-                            {"sheet": stem(path)})
-            data = O.read_bytes(made)
-            write_file(target, data)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+            box_convert(path, format, target)  # (the box reads a copy of the sheet; the sheet is never changed)
+        except ConvertError as e:
+            return fail("NOT_CONVERTED", f"No {format.upper()} was made: {e}. The sheet itself is as it was.",
+                        {"sheet": stem(path)})
+        data = O.read_bytes(target)
     real_dir(versions_dir())
     exports = load_exports()
     exports[name] = sha(data)

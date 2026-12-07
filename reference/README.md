@@ -186,8 +186,8 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
 - **Charts are real ODF charts** (bar, line, pie): an embedded chart object that LibreOffice draws and keeps live. By
   month when the labels are dates, by label when labels repeat: the sums go in a tab of their own (`By month`), made
   again from the data at every change. The view draws them as bars of blocks.
-- **PDF and Excel come from the box.** `export` gives `osyr box convert <file> --to <pdf|xlsx> --out <folder>
-  --json` a copy of the sheet in a folder of its own and takes back `<folder>/<name>.<fmt>`; CSV is written here.
+- **PDF and Excel come from the box.** `export` runs `osyr box convert <sheet> --to <pdf|xlsx> --out <new file>
+  --json` (the box gets a copy, no network, macros off) for a new file beside the sheet; CSV is written here.
   Undo moves the copy to the trash, and only a copy it made, unchanged.
 - **What comes from elsewhere** is fenced (`<sheet-cells>`), without control or invisible characters, comments or
   hidden rows, columns and sheets; macros are never run (`Basic/`, `Scripts/`, `vbaProject.bin` are only said),
