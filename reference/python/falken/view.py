@@ -1178,6 +1178,20 @@ def run_once(app_name, source, w, h, plain):
 
 
 def main(argv=None):
+    """The window, and when it crashes, its traceback in the state folder's views.err as well
+    (host.error_file): inside its terminal the traceback is gone with the window."""
+    try:
+        return _main(argv)
+    except Exception:
+        fd = host.error_file("views")
+        if fd is not None:
+            import traceback
+            with os.fdopen(fd, "a", encoding="utf-8", errors="replace") as fh:
+                fh.write(time.strftime("%Y-%m-%dT%H:%M:%S ") + "falken.view crashed\n" + traceback.format_exc())
+        raise
+
+
+def _main(argv=None):
     ap = argparse.ArgumentParser(prog="falken.view", description="The host's window for views.")
     ap.add_argument("app")
     ap.add_argument("--headless", action="store_true", help="no terminal: hold the lock and poll")

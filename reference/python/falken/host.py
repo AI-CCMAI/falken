@@ -383,9 +383,32 @@ def view_command(app_name, title):
     return [str(w).replace("{app}", app_name).replace("{title}", title) for w in words]
 
 
-def start_apart(cmd, env):
+ERR_MAX = 64 * 1024  # bytes of a program's error output kept (then .old; the two together, twice that)
+
+
+def error_file(name):
+    """A file in the state folder for what a program started apart writes on stderr (NAME.err):
+    a window's crash leaves its traceback there, not nowhere. The previous run's is kept as
+    NAME.err.old when it grew past ERR_MAX. Never a link; None when it cannot be opened (then
+    the output goes nowhere, as before). It is the user's alone: a message can name their files,
+    so a problem report reads only the shape of a traceback in it (file, line, kind of error)."""
+    try:
+        os.makedirs(state_dir(), mode=0o700, exist_ok=True)
+        path = os.path.join(state_dir(), name + ".err")
+        try:
+            if os.lstat(path).st_size > ERR_MAX:
+                os.replace(path, path + ".old")
+        except FileNotFoundError:
+            pass
+        return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError:
+        return None
+
+
+def start_apart(cmd, env, err_name=None):
     """Starts a program that outlives this one and is nobody's child: nothing is left to
-    wait for, whether the host is a command that ends at once or a program that stays."""
+    wait for, whether the host is a command that ends at once or a program that stays.
+    err_name: what it writes on stderr goes to that file of the state folder (error_file)."""
     pid = os.fork()
     if pid:
         os.waitpid(pid, 0)
@@ -396,8 +419,9 @@ def start_apart(cmd, env):
         if os.fork() == 0:
             status = 127  # only reached if the program cannot be started
             null = os.open(os.devnull, os.O_RDWR)
+            err = error_file(err_name) if err_name else None
             for fd in (0, 1, 2):
-                os.dup2(null, fd)
+                os.dup2(err if fd == 2 and err is not None else null, fd)
             os.execvpe(cmd[0], cmd, env)
     finally:
         os._exit(status)
@@ -419,7 +443,7 @@ def open_view(app_name, title, cap_name, args):
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(p for p in (LIB_DIR, env.get("PYTHONPATH")) if p)
     try:
-        start_apart(cmd, env)
+        start_apart(cmd, env, err_name="views")
     except OSError as e:
         return f"the window could not be opened: {e}"
     deadline = time.monotonic() + VIEW_WAIT

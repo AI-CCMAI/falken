@@ -487,5 +487,52 @@ class AppTest(unittest.TestCase):
         self.assertEqual(p.wait(timeout=5), 0)
 
 
+class ErrorFileTest(unittest.TestCase):
+    """A window's crash leaves its traceback in the state folder (views.err), capped, never through a link."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old = os.environ.get("FALKEN_STATE")
+        os.environ["FALKEN_STATE"] = os.path.join(self.tmp.name, "state")
+
+    def tearDown(self):
+        if self.old is None:
+            os.environ.pop("FALKEN_STATE", None)
+        else:
+            os.environ["FALKEN_STATE"] = self.old
+        self.tmp.cleanup()
+
+    def test_capped_private_and_no_link(self):
+        fd = host.error_file("views")
+        os.write(fd, b"x" * (host.ERR_MAX + 10))
+        os.close(fd)
+        path = os.path.join(os.environ["FALKEN_STATE"], "views.err")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        os.close(host.error_file("views"))  # past the cap: the old one steps aside
+        self.assertEqual(os.path.getsize(path), 0)
+        self.assertEqual(os.path.getsize(path + ".old"), host.ERR_MAX + 10)
+        os.unlink(path)
+        os.symlink(os.path.join(self.tmp.name, "elsewhere"), path)
+        self.assertIsNone(host.error_file("views"))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "elsewhere")))
+
+    def test_a_crash_of_the_window_is_written_down(self):
+        real = view._main
+
+        def broken(argv=None):
+            raise ValueError("boom")
+        view._main = broken
+        try:
+            with self.assertRaises(ValueError):
+                view.main(["notes"])
+        finally:
+            view._main = real
+        with open(os.path.join(os.environ["FALKEN_STATE"], "views.err"), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("falken.view crashed", text)
+        self.assertIn("Traceback (most recent call last)", text)
+        self.assertIn("ValueError", text)
+
+
 if __name__ == "__main__":
     unittest.main()

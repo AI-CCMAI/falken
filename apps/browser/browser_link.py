@@ -29,6 +29,8 @@ LINE_MAX = 4 << 20   # bytes of one line
 IDLE_END = 15        # seconds with no tab and no page before it ends
 HELLO_WAIT = 5       # seconds a page has to say which page it is
 DEPTH = 8            # parents walked up from a page's process to its tab's cog
+LOG_MAX = 64 * 1024  # bytes of browser-link.log (then .old)
+EVENTS = {"start", "end", "page_linked", "page_refused", "ask_failed"}
 
 
 def runtime_base():
@@ -58,6 +60,35 @@ def private(d, make=True):
     except OSError:
         return False
     return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not stat.S_IMODE(st.st_mode) & 0o077
+
+
+def log_path():
+    return os.path.join(os.environ.get("FALKEN_STATE") or os.path.join(
+        os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "falken"), "browser-link.log")
+
+
+def note(event, why=None):
+    """One line in Falken's state folder (browser-link.log) for what happens on the link: it started or ended, a
+    page linked, a page was refused, a request to a page failed. Fixed words only, never an address, a title or what
+    a page answered: a problem report counts them. Never fails the link."""
+    if event not in EVENTS:
+        return
+    try:
+        path = log_path()
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        try:
+            if os.lstat(path).st_size > LOG_MAX:
+                os.replace(path, path + ".old")
+        except FileNotFoundError:
+            pass
+        entry = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "event": event}
+        if why:
+            entry["why"] = why
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "a") as fh:
+            fh.write(json.dumps(entry) + "\n")
+    except Exception:
+        pass
 
 
 def proc_stat(pid):
@@ -148,11 +179,13 @@ class Link:
 
     # --- The pages' side ---
     def page_came(self, conn):
+        why = "not_user"
         try:
             pid, uid = peer(conn)
             ps = proc_stat(pid)
             if uid != os.getuid() or ps is None:
                 raise OSError("not this user's program")
+            why = "no_hello"
             conn.settimeout(HELLO_WAIT)
             buf = b""
             while b"\n" not in buf:
@@ -161,13 +194,16 @@ class Link:
                     raise OSError("no hello")
                 buf += chunk
             line, rest = buf.split(b"\n", 1)
+            why = "bad_hello"
             said = json.loads(line.decode("utf-8"))
             number = said.get("page") if isinstance(said, dict) else None
             if isinstance(number, bool) or not isinstance(number, int) or not 0 <= number < 1 << 63:
                 raise OSError("no page number")
         except (OSError, ValueError, UnicodeDecodeError):
+            note("page_refused", why)
             conn.close()
             return
+        note("page_linked")
         page = Page(conn, pid, ps[1], number)
         page.buf = rest
         with self.lock:
@@ -194,10 +230,13 @@ class Link:
             with self.lock:
                 p = self.pages.get(str(req.get("page")))
             if p is None:
+                note("ask_failed", "gone")
                 return {"ok": False, "error": "No such file or directory: the page is gone"}
             try:
                 return {"ok": True, "answer": p.ask(req.get("req"), req.get("timeout"))}
             except (OSError, ValueError, UnicodeDecodeError) as e:
+                note("ask_failed", "timeout" if isinstance(e, socket.timeout) else "closed" if isinstance(e, OSError)
+                     else "bad_answer")
                 self.drop(p)  # (out of step, or gone: it links again by itself)
                 return {"ok": False, "error": f"Connection refused: {e}"}
         return {"ok": False, "error": "unknown request"}
@@ -283,12 +322,15 @@ def main():
     os.replace(os.path.join(browser_dir(), "link.pid.tmp"), os.path.join(browser_dir(), "link.pid"))
     accepting(pages_sock, link.page_came)
     accepting(control_sock, link.control)
+    note("start")
     while True:
         time.sleep(1)
         try:
             if os.stat(control_path).st_ino != mine:
+                note("end", "replaced")
                 return 0  # another link took its place
         except OSError:
+            note("end", "gone")
             return 0  # the folder went (logged out, or a test ended)
         if tabs() or link.pages:
             link.last_busy = time.monotonic()
@@ -300,6 +342,7 @@ def main():
                     os.unlink(path)
                 except OSError:
                     pass
+            note("end", "idle")
             return 0
 
 
