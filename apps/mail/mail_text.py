@@ -25,7 +25,15 @@ def fold(text):
                    if not unicodedata.combining(c))
 
 
+# Characters that draw nothing but are not of an invisible category: variation selectors, the Hangul and Braille
+# blanks, the grapheme joiner, two Khmer vowels that show nothing (tags, U+E0000-E007F, are Cf already)
+BLANK = (set(range(0xFE00, 0xFE10)) | set(range(0xE0100, 0xE01F0)) | set(range(0xE0000, 0xE0080))
+         | {0x3164, 0x115F, 0x1160, 0x2800, 0x034F, 0x17B4, 0x17B5, 0xFFA0, 0x180E, 0x2060})
+
+
 def visible(c):
+    if ord(c) in BLANK:
+        return False
     return c in "\t\n" or unicodedata.category(c) not in ("Cc", "Cf", "Co", "Cs", "Zl", "Zp")
 
 
@@ -85,23 +93,89 @@ VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "met
 BLOCK = {"p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table", "ul", "ol", "blockquote",
          "pre", "hr", "section", "article", "header", "footer", "dl", "dt", "dd", "center", "address"}
 WHITE = {"#fff", "#ffffff", "white", "rgb(255,255,255)", "rgba(255,255,255,1)", "#fefefe", "#fdfdfd"}
+NAMED_LIGHT = {"white", "snow", "ivory", "ghostwhite", "whitesmoke", "seashell", "floralwhite", "mintcream", "azure",
+               "aliceblue", "honeydew", "lavenderblush", "linen", "oldlace", "transparent"}
+NAMED_DARK = {"black", "navy", "darkblue", "midnightblue", "darkslategray", "darkslategrey", "dimgray", "dimgrey",
+              "gray", "grey", "maroon", "darkred", "darkgreen", "green", "purple", "indigo", "teal", "blue", "red",
+              "brown", "darkolivegreen", "darkmagenta", "darkcyan", "olive", "crimson", "firebrick"}
 
 
-def hidden_style(style):
-    """Whether a style hides what it is on: not drawn, no size, no colour that shows on white, out of sight."""
-    s = re.sub(r"\s+", "", (style or "").lower())
-    s = re.sub(r"/\*.*?\*/", "", s)
+def rgb_of(value):
+    """(r, g, b) of a CSS colour written as #rgb, #rrggbb, rgb() or rgba(); None otherwise."""
+    v = (value or "").strip().lower().replace(" ", "")
+    m = re.fullmatch(r"#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})", v)
+    if m:
+        h = m.group(1)
+        if len(h) in (3, 4):
+            return tuple(int(c * 2, 16) for c in h[:3])
+        return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+    m = re.fullmatch(r"rgba?\((\d+(?:\.\d+)?)(%?),(\d+(?:\.\d+)?)%?,(\d+(?:\.\d+)?)%?(?:,[\d.]+%?)?\)", v)
+    if m:
+        scale = 2.55 if m.group(2) else 1
+        return tuple(min(255, int(float(m.group(i)) * scale)) for i in (1, 3, 4))
+    return None
+
+
+def light(value):
+    """Whether a colour is near white (or transparent): text in it does not show on a white page."""
+    v = (value or "").strip().lower().replace("!important", "")
+    if v in NAMED_LIGHT or v in WHITE:
+        return True
+    if re.fullmatch(r"rgba\([^)]*,0(\.0*)?\)", v.replace(" ", "")):  # fully transparent
+        return True
+    rgb = rgb_of(v)
+    return bool(rgb) and min(rgb) >= 235
+
+
+def dark(value):
+    """Whether a background colour is dark enough that light text on it shows."""
+    v = (value or "").strip().lower().replace("!important", "")
+    if not v:
+        return False
+    first = v.split()[0] if not v.startswith("rgb") else v
+    if first in NAMED_DARK:
+        return True
+    rgb = rgb_of(first) or rgb_of(next(iter(re.findall(r"#[0-9a-f]{3,8}\b|rgba?\([^)]*\)", v)), ""))
+    return bool(rgb) and (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) < 160
+
+
+def declarations(style):
+    s = re.sub(r"/\*.*?\*/", "", (style or "").lower(), flags=re.S)
     rules = {}
     for part in s.split(";"):
         if ":" in part:
             k, v = part.split(":", 1)
-            rules[k] = v.replace("!important", "")
+            rules[k.strip()] = re.sub(r"\s+", " ", v.replace("!important", "")).strip()
+    return rules
+
+
+def tiny(value):
+    """Whether a font size is too small to read (2px or less, or the like in other units)."""
+    m = re.fullmatch(r"(\d*\.?\d+)\s*(px|pt|em|rem|%|vw|vh)?", (value or "").strip())
+    if not m:
+        return False
+    n, unit = float(m.group(1)), m.group(2) or "px"
+    return n <= {"px": 2, "pt": 1.5, "em": 0.15, "rem": 0.15, "%": 15, "vw": 0.2, "vh": 0.2}[unit]
+
+
+def has_dark_background(style):
+    rules = declarations(style)
+    return dark(rules.get("background-color")) or dark(rules.get("background"))
+
+
+def hidden_style(style, on_dark=False):
+    """Whether a style hides what it is on: not drawn, no size, no colour that shows on white (unless it sets a dark
+    background of its own, or is on_dark: inside something with a dark background), out of sight."""
+    rules = {k.replace(" ", ""): v.replace(" ", "") if k.strip() != "background" else v
+             for k, v in declarations(style).items()}
     if rules.get("display") == "none" or rules.get("visibility") in ("hidden", "collapse"):
         return True
-    for k in ("font-size", "max-height", "height", "max-width", "width", "line-height"):
+    if tiny(rules.get("font-size")):
+        return True
+    for k in ("max-height", "height", "max-width", "width", "line-height"):
         v = rules.get(k)
         if v is not None and re.fullmatch(r"0+(\.0+)?(px|pt|em|rem|%)?", v):
-            if k in ("font-size",) or rules.get("overflow") == "hidden" or k.startswith("max"):
+            if rules.get("overflow") == "hidden" or k.startswith("max"):
                 return True
     if rules.get("opacity") is not None:
         try:
@@ -110,7 +184,8 @@ def hidden_style(style):
         except ValueError:
             pass
     color = rules.get("color")
-    if color and (color in WHITE or color in ("transparent",)):
+    if color and light(color) and not on_dark and not (dark(rules.get("background-color"))
+                                                       or dark(rules.get("background"))):
         return True
     for k in ("text-indent", "left", "top", "margin-left"):
         m = re.fullmatch(r"-(\d+)(px|em|pt)?", rules.get(k, ""))
@@ -121,18 +196,52 @@ def hidden_style(style):
     return False
 
 
+def style_rules(source):
+    """[(selector, declarations)] of the <style> blocks of an HTML mail: for each selector its last part (".x" of
+    "div .x"), as (tag or None, classes, id or None). Taking only the last part hides more, never less."""
+    out = []
+    for block in re.findall(r"(?is)<style\b[^>]*>(.*?)(?:</style\s*>|$)", source or ""):
+        block = re.sub(r"(?s)/\*.*?\*/|<!--|-->", " ", block)
+        for selectors, decls in re.findall(r"([^{}]+)\{([^{}]*)\}", block):
+            for sel in selectors.split(","):
+                sel = re.sub(r"::?[\w-]+(\([^)]*\))?|\[[^\]]*\]", "", sel.strip().lower())
+                last = re.split(r"[\s>+~]+", sel.strip())[-1] if sel.strip() else ""
+                m = re.fullmatch(r"(\*|[a-z][a-z0-9-]*)?((?:[.#][\w-]+)*)", last)
+                if not last or not m:
+                    continue
+                classes = frozenset(re.findall(r"\.([\w-]+)", m.group(2)))
+                ids = re.findall(r"#([\w-]+)", m.group(2))
+                out.append(((m.group(1), classes, ids[0] if ids else None), decls))
+    return out
+
+
 class Visible(html.parser.HTMLParser):
     """The text a person would see of an HTML mail; links as their words and [site]."""
 
-    def __init__(self):
+    def __init__(self, rules=()):
         super().__init__(convert_charrefs=True)
         self.out = []
-        self.stack = []  # (tag, hides?)
+        self.stack = []  # (tag, hides?, dark background?)
         self.hiding = 0
+        self.dark = 0
         self.links = []
         self.href = []
+        self.rules = list(rules)
 
-    def hides(self, tag, attrs):
+    def matching(self, tag, a):
+        """The declarations of the <style> rules that select this element."""
+        classes = set(a.get("class", "").lower().split())
+        ident = a.get("id", "").lower().strip()
+        for (t, cls, i), decls in self.rules:
+            if (t in (None, "*", tag)) and cls <= classes and (i is None or i == ident) and (t or cls or i):
+                yield decls
+
+    def is_dark(self, tag, a):
+        if has_dark_background(a.get("style")) or dark(a.get("bgcolor")):
+            return True
+        return any(has_dark_background(d) for d in self.matching(tag, a))
+
+    def hides(self, tag, attrs, on_dark=False):
         a = {k.lower(): (v or "") for k, v in attrs}
         if tag in SKIP_TAGS:
             return True
@@ -140,9 +249,12 @@ class Visible(html.parser.HTMLParser):
             return True
         if tag == "input" and a.get("type", "").lower() == "hidden":
             return True
-        if hidden_style(a.get("style")):
+        own_dark = on_dark or self.is_dark(tag, a)
+        if hidden_style(a.get("style"), own_dark):
             return True
-        if tag == "font" and a.get("color", "").lower().replace(" ", "") in WHITE:
+        if any(hidden_style(d, own_dark) for d in self.matching(tag, a)):
+            return True
+        if tag == "font" and light(a.get("color", "")) and not own_dark:
             return True
         if tag == "font" and a.get("size", "").strip() in ("0",):
             return True
@@ -150,7 +262,7 @@ class Visible(html.parser.HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         tag = tag.lower()
-        hide = self.hides(tag, attrs)
+        hide = self.hides(tag, attrs, self.dark > 0)
         if tag in VOID:
             if not self.hiding and not hide:
                 if tag in ("br", "hr"):
@@ -160,9 +272,12 @@ class Visible(html.parser.HTMLParser):
                     if alt and clean(alt):
                         self.out.append(f" [image: {shown(alt, 60)}] ")
             return
-        self.stack.append((tag, hide))
+        dark_here = self.is_dark(tag, {k.lower(): (v or "") for k, v in attrs})
+        self.stack.append((tag, hide, dark_here))
         if hide:
             self.hiding += 1
+        if dark_here:
+            self.dark += 1
         if self.hiding:
             return
         if tag in BLOCK:
@@ -185,7 +300,9 @@ class Visible(html.parser.HTMLParser):
         # Close up to the matching tag (HTML in mails is often not well formed)
         for i in range(len(self.stack) - 1, -1, -1):
             if self.stack[i][0] == tag:
-                for t, hide in reversed(self.stack[i:]):
+                for t, hide, dark_here in reversed(self.stack[i:]):
+                    if dark_here:
+                        self.dark -= 1
                     self._close(t, hide)
                 del self.stack[i:]
                 return
@@ -218,7 +335,7 @@ class Visible(html.parser.HTMLParser):
 
 def html_text(source):
     """(visible text, links) of an HTML mail."""
-    p = Visible()
+    p = Visible(style_rules(source))
     try:
         p.feed(source)
         p.close()

@@ -57,6 +57,10 @@ class Store:
         self.boxes = {f: Box(f) for f in folders}
         self.logins = 0
         self.commands = []  # every command a client sent (without the password), for the tests
+        # Commands to answer badly, for the tests: {"UID MOVE": "NO"}; "BAD"; "DROP" closes the connection there
+        # (a network gone halfway). Text after a | narrows it to the commands with it: {"UID FETCH|BODY.PEEK[]": "DROP"}
+        self.fail = {}
+        self.capabilities = "IMAP4rev1 AUTH=PLAIN MOVE UIDPLUS SPECIAL-USE"
         self.on_change = None
 
     def put(self, folder, data, seen=False, date=None, flags=()):
@@ -164,7 +168,7 @@ class IMAPHandler(socketserver.StreamRequestHandler):
             line = self.rfile.readline()
 
     def handle(self):
-        self.send("* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN MOVE UIDPLUS SPECIAL-USE] test server ready")
+        self.send(f"* OK [CAPABILITY {self.store.capabilities}] test server ready")
         while True:
             raw = self.readline()
             if raw is None:
@@ -180,6 +184,14 @@ class IMAPHandler(socketserver.StreamRequestHandler):
                 cmd = "UID " + sub.upper()
             with self.store.lock:
                 self.store.commands.append(cmd if cmd != "LOGIN" else "LOGIN")
+                how = next((v for k, v in self.store.fail.items()
+                            if k.partition("|")[0] == cmd and k.partition("|")[2] in args.upper()), None)
+                if how == "DROP":
+                    return
+                if how in ("NO", "BAD"):
+                    self.send(f"{tag} {how} refused by the test")
+                    self.wfile.flush()
+                    continue
                 try:
                     done = self.command(tag, cmd, args)
                 except Exception as e:  # a bad command: say so, as a server would
@@ -191,7 +203,7 @@ class IMAPHandler(socketserver.StreamRequestHandler):
 
     def command(self, tag, cmd, args):
         if cmd == "CAPABILITY":
-            self.send("* CAPABILITY IMAP4rev1 AUTH=PLAIN MOVE UIDPLUS SPECIAL-USE")
+            self.send(f"* CAPABILITY {self.store.capabilities}")
         elif cmd == "NOOP":
             pass
         elif cmd == "LOGOUT":
@@ -308,6 +320,14 @@ class IMAPHandler(socketserver.StreamRequestHandler):
                 code = ""
             self.send(f"{tag} OK {code}{cmd} done")
             return False
+        elif cmd == "UID EXPUNGE":
+            uids = [m["uid"] for m in self.box.msgs]
+            chosen = set(uid_set(args.strip(), uids))
+            for i in range(len(self.box.msgs) - 1, -1, -1):
+                if self.box.msgs[i]["uid"] in chosen and "\\Deleted" in self.box.msgs[i]["flags"]:
+                    del self.box.msgs[i]
+                    self.send(f"* {i + 1} EXPUNGE")
+            self.store.changed()
         elif cmd in ("EXPUNGE", "CLOSE"):
             for i in range(len(self.box.msgs) - 1, -1, -1):
                 if "\\Deleted" in self.box.msgs[i]["flags"]:
