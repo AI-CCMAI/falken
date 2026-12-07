@@ -236,7 +236,7 @@ class AgendaTest(Sandbox):
         self.assertTrue(r.say.startswith("Next: Dentista, Tue 2026-12-08"))
         r = self.good("agenda.find", words="fontanero")
         self.assertEqual(r.data["events"], [])
-        self.assertIn("not in the agenda", r.hint)
+        self.assertIn("notes.find", r.hint)  # an empty find points to the notes (run ab1)
 
     def test_move_keeps_what_was_not_said(self):
         self.good("agenda.add", title="Dentista", when="tuesday 17:00", end="18:30", notice="30m")

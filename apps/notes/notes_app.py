@@ -531,7 +531,7 @@ def text(description):
 # (In a hint a capability is written as the host knows it, notes.show: each host spells it the way
 # it offers it to whoever reads, a tool's name or a command.)
 NOT_HERE = ("No note has any of those words, so fewer of the same words will find nothing either. If the user "
-            "spoke of a file or a document, it is not a note.")
+            "spoke of a file or a document, it is not a note; of an appointment, it may be in the agenda (agenda.find).")
 WHAT_NEXT = ("If the user asked to see it or to have it shown: notes.show with its id. To tell them what it "
              "says: notes.get.")
 
@@ -744,7 +744,8 @@ def add(note, text, after=None):
 @app.capability(
     risk="modify", description="write one part of a note again, to change what it says",
     params={"note": NOTE, "part": N,
-            "text": text("the whole part as it must read now, not only the piece that changes")},
+            "text": text("the whole part as it must read now: copy it from notes.get and change only the words that change, "
+                         "never only the new value")},
     required=["note", "part", "text"],
     postcondition=WRITTEN)
 def change(note, part, text):

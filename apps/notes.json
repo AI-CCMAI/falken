@@ -1,5 +1,5 @@
 {
   "name": "notes",
-  "description": "the user's notes and lists. For what they ask to note, write or jot down or to put on a list, and for anything they wrote down before",
+  "description": "the user's notes and lists. For what they ask to note, write or jot down or to put on a list, and for anything they wrote down before, a time or a detail about an appointment too",
   "command": ["python3", "{dir}/notes/notes_app.py"]
 }

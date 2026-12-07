@@ -1440,8 +1440,9 @@ def find(words=None):
                        for s, ev in hits[:MAX_LIST]], "total": len(hits)}
     if not hits:
         return ok(data, say=f"Nothing in the agenda with '{words}'.",
-                  hint="No appointment has those words, ahead or in the last month. If the user spoke of a note or "
-                       "a file, it is not in the agenda.")
+                  hint="No appointment has those words, ahead or in the last month. The user may have written it "
+                       "in a note (the dentist's time, an address): look there with notes.find before saying it "
+                       "is not there.")
     some = best < len(ws)
     say = (f"Nothing has all of '{words}'; " if some else "") + \
         f"{shown(hits[0][1]['title'], 60)}: {when_text(hits[0][1], hits[0][0])}" + \
@@ -1531,8 +1532,8 @@ WRITTEN = {"call": "state", "args": {"id": "$result.data.id"},
 
 @app.capability(
     risk="create", name="add",
-    description="put something with a day in the user's agenda: an appointment, a meeting, a birthday, something "
-                "to do on a day",
+    description="put something NEW with a day in the user's agenda: an appointment, a meeting, a birthday, "
+                "something to do on a day. A reminder for one already there is agenda.change, not a second one",
     params={"title": {"type": "string", "title": "title",
                       "description": "what it is, in the user's words: Dentist, Dinner with Ana"},
             "when": WHEN, "end": END, "notice": NOTICE, "repeat": REPEAT, "until": UNTIL, "place": PLACE,
@@ -1576,8 +1577,8 @@ def add(title, when, end=None, notice=None, repeat=None, until=None, place=None,
 
 @app.capability(
     risk="modify", name="change",
-    description="move an appointment to another day or time, or change its title, end, place, reminder or how it "
-                "repeats",
+    description="change an appointment already in the agenda: set its reminder (remind me an hour before the "
+                "dentist), move it to another day or time, or change its title, end, place or how it repeats",
     params={"event": EVENT,
             "day": {**DAY_PARAM, "description": "the day it is on now: when several have those words, and for one "
                                                 "that repeats, to change only that day"},
