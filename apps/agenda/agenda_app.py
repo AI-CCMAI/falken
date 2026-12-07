@@ -15,6 +15,9 @@ how to undo it. Deleting is asked to the user first (the host does that).
 A reminder is the event's alarm (VALARM), as every calendar program writes it. Firing it is the host's work:
 `notices()` gives the ones that fall in a stretch of time (OSYR's `osyr remind` asks every minute).
 """
+import contextlib
+import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -1097,6 +1100,78 @@ def said_list(pairs, limit=6, days=False):
     return "; ".join(out) + more
 
 
+# --- The lock ------------------------------------------------------------------------------
+# One exclusive flock on .agenda.lock, beside agenda.ics (so $AGENDA_DIR moves it too), is shared with the
+# synchronisation, which takes the same lock. Every read-modify-write (add, change, delete, revert) reads inside
+# it, so no other writer's change is lost. Plain reads (list, find, state, show, notices) take no lock: a write
+# is one atomic rename, so a reader sees the whole old file or the whole new one.
+
+LOCK_TIMEOUT = 10.0  # seconds ($AGENDA_LOCK_TIMEOUT changes it: for tests)
+_held = {"path": None, "fd": None, "depth": 0}
+
+
+class Busy(Exception):
+    pass
+
+
+def lock_path():
+    return os.path.join(agenda_dir(), ".agenda.lock")
+
+
+@contextlib.contextmanager
+def lock():
+    """Holds the agenda's exclusive file lock (~/Calendar/.agenda.lock, or in $AGENDA_DIR) for the block.
+    Waits up to 10 s, then raises Busy (the capabilities answer AGENDA_BUSY). Re-entrant in one process."""
+    path = lock_path()
+    if _held["depth"] and _held["path"] == path:
+        _held["depth"] += 1
+        try:
+            yield
+        finally:
+            _held["depth"] -= 1
+        return
+    real_dir(agenda_dir())
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        limit = float(os.environ.get("AGENDA_LOCK_TIMEOUT") or LOCK_TIMEOUT)
+        end = time.monotonic() + limit
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= end:
+                    raise Busy("the agenda is being synchronised") from None
+                time.sleep(0.05)
+        outer = dict(_held)
+        _held.update(path=path, fd=fd, depth=1)
+        try:
+            yield
+        finally:
+            _held.update(outer)
+    except BaseException:
+        os.close(fd)
+        raise
+    else:
+        os.close(fd)  # closing releases the flock
+
+
+def locked(fn):
+    """A capability that reads and writes the agenda: all of it inside the lock."""
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        try:
+            with lock():
+                return fn(*args, **kwargs)
+        except Busy:
+            return fail("AGENDA_BUSY", "The agenda is being synchronised; try again in a moment.")
+        except OSError as e:
+            if lock_path() in str(e):
+                return fail("CANNOT_WRITE", f"The agenda lock could not be taken: {e}")
+            raise
+    return run
+
+
 # --- Load and save -------------------------------------------------------------------------
 
 def load():
@@ -1540,6 +1615,7 @@ WRITTEN = {"call": "state", "args": {"id": "$result.data.id"},
             "text": {"type": "string", "contentMediaType": "text/plain",
                      "description": "anything else to keep with it, in the user's words"}},
     required=["title", "when"], postcondition=WRITTEN, undo=True)
+@locked
 def add(title, when, end=None, notice=None, repeat=None, until=None, place=None, text=None):
     title = clean(title)
     if not title:
@@ -1592,6 +1668,7 @@ def add(title, when, end=None, notice=None, repeat=None, until=None, place=None,
                        "description": "how it repeats now (never: it stops repeating)"},
             "until": UNTIL},
     required=["event"], postcondition=WRITTEN, undo=True)
+@locked
 def change(event, day=None, when=None, end=None, title=None, place=None, notice=None, repeat=None, until=None):
     if all(v is None for v in (when, end, title, place, notice, repeat, until)):
         return fail("BAD_ARGS", "Say what changes: when, end, title, place, notice, repeat or until.")
@@ -1722,6 +1799,7 @@ def preview_delete(event, day=None):
             "day": {**DAY_PARAM, "description": "for one that repeats: only that day is taken out; without it, every "
                                                 "day it repeats"}},
     required=["event"], preview=preview_delete, postcondition=WRITTEN, undo=True)
+@locked
 def delete(event, day=None):
     t0 = now()
     cal, err = load()
@@ -1755,6 +1833,7 @@ def delete(event, day=None):
     risk="modify", listed=False, name="revert",
     description="put the appointments a change touched back as they were (what undo calls)",
     params={"version": {"type": "string"}}, required=["version"], undo=True)
+@locked
 def revert(version):
     path = os.path.join(versions_dir(), os.path.basename(str(version)) + ".json")
     if os.path.islink(versions_dir()) or os.path.islink(path):

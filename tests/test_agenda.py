@@ -410,5 +410,81 @@ class AgendaTest(Sandbox):
         self.assertTrue(re.search(r"SUMMARY:Reunión ñ+\r\n ñ+", self.ics()))
 
 
+class LockTest(Sandbox):
+    """The app-level lock: ~/Calendar/.agenda.lock, shared with the synchronisation."""
+
+    def holder(self, seconds):
+        """Another process that holds the lock for a while; returns once it has it."""
+        import subprocess
+        os.makedirs(self.env["AGENDA_DIR"], exist_ok=True)
+        code = ("import fcntl,sys,time\nfd=open(sys.argv[1],'a')\nfcntl.flock(fd,fcntl.LOCK_EX)\n"
+                "print('held',flush=True)\ntime.sleep(float(sys.argv[2]))\n")
+        p = subprocess.Popen([sys.executable, "-c", code, agenda.lock_path(), str(seconds)],
+                             stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertEqual(p.stdout.readline().strip(), "held")
+        return p
+
+    def test_lock_file_is_private_and_beside_the_agenda(self):
+        with agenda.lock():
+            pass
+        path = os.path.join(self.env["AGENDA_DIR"], ".agenda.lock")
+        self.assertEqual(agenda.lock_path(), path)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+    def test_reentrant(self):
+        with agenda.lock():
+            with agenda.lock():
+                r = agenda.add(title="Inside", when="tuesday 10:00")  # in this process: it takes the lock again
+                self.assertTrue(r.ok, host.as_dict(r))
+            self.assertEqual(agenda._held["depth"], 1)
+        self.assertEqual(agenda._held["depth"], 0)
+        with agenda.lock():  # released: a second flock in this process would block if it were not
+            pass
+
+    def test_released_on_exception(self):
+        with self.assertRaises(ValueError):
+            with agenda.lock():
+                raise ValueError
+        self.assertEqual(agenda._held["depth"], 0)
+        p = self.holder(0)
+        p.wait()
+        with agenda.lock():
+            pass
+
+    def test_a_change_waits_then_succeeds(self):
+        p = self.holder(1.0)
+        self.good("agenda.add", title="After the wait", when="tuesday 10:00")
+        self.assertIsNotNone(p.poll())  # it only went ahead once the other process let go
+        self.assertIn("After the wait", self.ics())
+
+    def test_busy_past_the_timeout_writes_nothing(self):
+        self.write(OTHER)
+        os.environ["AGENDA_LOCK_TIMEOUT"] = "0.3"
+        self.addCleanup(os.environ.pop, "AGENDA_LOCK_TIMEOUT", None)
+        self.holder(3)
+        for target, args in (("agenda.add", {"title": "X", "when": "tuesday 10:00"}),
+                             ("agenda.revert", {"version": "nothing"})):
+            r = self.call(target, **args)
+            self.assertEqual(r.code, "AGENDA_BUSY", host.as_dict(r))
+            self.assertIn("synchronised", r.hint)
+        self.assertEqual(self.ics(), OTHER)
+
+    def test_another_writers_change_is_kept(self):
+        self.write(OTHER)
+        p = self.holder(1.0)
+        # the other writer changes the file while it holds the lock
+        text = OTHER.replace("END:VCALENDAR\r\n", "BEGIN:VEVENT\r\nUID:sync-9\r\nSUMMARY:From the sync\r\n"
+                             "DTSTART:20261215T090000Z\r\nDURATION:PT30M\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+        self.write(text)
+        self.good("agenda.add", title="From the app", when="tuesday 10:00")
+        out = self.ics()
+        self.assertIn("From the sync", out)
+        self.assertIn("From the app", out)
+        p.wait()
+
+
 if __name__ == "__main__":
     unittest.main()
