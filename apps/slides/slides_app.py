@@ -18,8 +18,9 @@ pictures of its slides that `show` puts on the screen (poppler's pdftoppm draws 
 else they are drawn pixel by pixel here). A chart of a sheet goes on a slide as a picture named
 'sheets://<sheet>/chart': drawn as SVG and PNG into the .odp (LibreOffice and PowerPoint show it), with its numbers
 kept beside them so that it is drawn again sharp. PowerPoint copies, and the PDF and pictures of a presentation from
-elsewhere, are made by LibreOffice in a one-off box: `osyr box convert` (no network, macros off). Nothing is fetched (links are shown as words with their site, linked pictures are not followed) and no
-macro ever runs: a file that carries one is read as text, the answer says so, and copies drop them.
+elsewhere, are made by LibreOffice in a one-off box: `osyr box convert` (no network, macros off). Nothing is
+fetched (links are shown as words with their site, linked pictures are not followed) and no macro ever runs: a file
+that carries one is read as text, the answer says so, and copies drop them.
 
 Nothing is lost: every change keeps the file before it in ~/Documents/.versions/<id>/; delete moves it to
 ~/Documents/.trash; an export is a new file and undo takes it away. Each answer says how to undo it.
@@ -88,6 +89,7 @@ CHART_SIZE = {True: (600.0, 306.0), False: (440.0, 404.0)}  # points: the room a
 CHART_SCALE = 2                                             # pixels a point in the chart's PNG
 SHOW_DPI = 96                                               # pixels an inch in the pictures of the slides
 RENDER = "1"                                                # bumped when the drawing changes (the cache's key)
+KEEP_DRAWN = 12                                             # presentations whose drawn slides stay in the cache
 STOP = {"the", "a", "an", "my", "of", "for", "about", "on", "in", "to", "presentation", "slides", "slideshow",
         "deck", "la", "el", "los", "las", "de", "del", "mi", "mis", "un", "una", "sobre", "en", "presentacion",
         "presentaciones", "diapositivas"}
@@ -902,6 +904,11 @@ def own_pictures(deck):
     if not os.path.exists(done):
         started = time.monotonic()
         shutil.rmtree(folder, ignore_errors=True)
+        old = sorted((e for e in os.scandir(real_dir_tmp())
+                      if e.name.startswith("own-") and e.is_dir(follow_symlinks=False)),
+                     key=lambda e: e.stat(follow_symlinks=False).st_mtime)
+        for e in old[:-(KEEP_DRAWN - 1)]:  # (the pictures of older versions go: a few are kept)
+            shutil.rmtree(e.path, ignore_errors=True)
         os.makedirs(folder)
         engine, tool = None, pdftoppm()
         if tool:
