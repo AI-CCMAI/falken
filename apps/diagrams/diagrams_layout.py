@@ -17,7 +17,7 @@ writer and the SVG, PNG and PDF writers all start from it, so what is exported i
 """
 import math
 
-from diagrams_font import text_width
+from diagrams_text import text_width
 from diagrams_text import COLOURS, fold
 
 FONT = 13

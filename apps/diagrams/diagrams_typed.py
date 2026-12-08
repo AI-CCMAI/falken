@@ -16,7 +16,7 @@ text), so SVG, PNG and PDF show the same picture and no outside file is needed.
 import math
 
 import diagrams_kinds as K
-from diagrams_font import text_width
+from diagrams_text import text_width
 from diagrams_layout import (EDGE, FONT, GROUP_FILL, GROUP_STROKE, LINE, TEXT, colours, ellipse, label_size,
                              layered, lines_width, make_edge, make_node, rounded, wrap)
 

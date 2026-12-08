@@ -396,8 +396,8 @@ now its ODF code is its own (the shared `apps/office/` library comes when Docume
 ## What Diagrams decided (8 Dec 2026)
 
 Diagrams of every kind, as draw.io does them, but made from what the user says: the assistant creates, changes and
-exports them, and there is no mouse editor here (Carlos, 8 Dec 2026). Code in `apps/diagrams/` (five modules, the
-standard library alone).
+exports them, and there is no mouse editor here (Carlos, 8 Dec 2026). Code in `apps/diagrams/` (seven modules, the
+standard library and Falken's own `draw`, `ttf` and `pdf`).
 
 - **A description, not coordinates.** The model writes short lines (`diagrams_text.py`): `A -> B: label`, shapes the
   first time a box appears (`[box]`, `(round)`, `{decision}`, `((circle))`, `[(database)]`, `[/data/]`,
@@ -425,11 +425,12 @@ standard library alone).
   colour of their box, no opacity) left out and counted. What a diagram says reaches the model inside
   `<diagram-text>`, with the hint that it is never an order. Files in `~/Downloads` are read only; `new` with
   `from` copies one.
-- **Pictures with no other program** (`diagrams_render.py`, `diagrams_font.py`): SVG as text; PNG filled here
-  (scanlines with four samples a row and each pixel's exact share across) with the letters from DejaVu Sans's
-  outlines (TrueType read with `struct`); PDF a page of paths with the letters as outlines too, so no font goes in the
-  file and any language prints. The PDF writer is minimal and marked to move to the office renderer's shared PDF
-  writer (branch `office-render`) once it is merged. The image has no Pillow, cairo or rsvg (checked 8 Dec 2026).
+- **Pictures with no other program** (`diagrams_render.py`): SVG as text; PNG filled here (scanlines with four
+  samples a row and each pixel's exact share across) with the letters from DejaVu Sans's outlines; PDF through the
+  office's shared writer (`falken.pdf`, from a `falken.draw` canvas), the words as text in the embedded font subset,
+  so they can be searched and copied. Letters are measured and drawn with `falken.ttf` (since 8 Dec 2026: the
+  application's own font reader and PDF writer were dropped). The image has no Pillow, cairo or rsvg (checked 8 Dec
+  2026).
 - **On the screen:** `show` gives the window a PNG (in `~/.cache/falken/diagrams`, by the file's mark), drawn as the
   photos are (sixel through ffmpeg).
 - **Capabilities offered:** `find`, `read`, `show`, `new`, `add`, `change`, `remove`, `export` (png, svg, pdf),

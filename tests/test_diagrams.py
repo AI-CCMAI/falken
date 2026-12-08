@@ -25,7 +25,6 @@ sys.path.insert(0, os.path.join(ROOT, "apps", "diagrams"))
 
 from falken import host  # noqa: E402
 import diagrams_drawio as drawio  # noqa: E402
-import diagrams_font as dfont  # noqa: E402
 import diagrams_layout as lay  # noqa: E402
 import diagrams_render as render  # noqa: E402
 import diagrams_text as dtext  # noqa: E402
@@ -279,7 +278,7 @@ class DrawioTest(unittest.TestCase):
 
 class RenderTest(unittest.TestCase):
     def test_png_svg_pdf(self):
-        if dfont.font() is None:
+        if dtext.font() is None:
             self.skipTest("no DejaVu Sans")
         tmp = tempfile.mkdtemp()
         try:
@@ -290,8 +289,11 @@ class RenderTest(unittest.TestCase):
                 w, h = int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
                 self.assertEqual((w, h), (d["width"], d["height"]))
                 ET.fromstring(render.svg(d))
-                pdf = render.pdf(d)
-                self.assertTrue(pdf.startswith(b"%PDF-1.4") and pdf.rstrip().endswith(b"%%EOF"))
+                pdf = render.pdf(d, "Título: ñandú")
+                self.assertTrue(pdf.startswith(b"%PDF-1.") and pdf.rstrip().endswith(b"%%EOF"))
+                # written by the shared writer: the words as text in the font's embedded subset
+                self.assertIn(b"/FontFile2", pdf)
+                self.assertIn(b"/ToUnicode", pdf)
                 tool = shutil.which("pdftoppm")
                 if tool:
                     p = os.path.join(tmp, kind + ".pdf")
@@ -304,7 +306,7 @@ class RenderTest(unittest.TestCase):
             shutil.rmtree(tmp)
 
     def test_pixels_are_drawn(self):
-        if dfont.font() is None:
+        if dtext.font() is None:
             self.skipTest("no DejaVu Sans")
         r = render.Raster(40, 20, 1.0)
         r.fill([[(5, 5), (35, 5), (35, 15), (5, 15)]], "#ff0000")
@@ -393,7 +395,7 @@ class ReviewTest(unittest.TestCase):
             drawio.File(page(box("a", "Hi").replace("</mxCell>", deep + "</mxCell>")))
 
     def test_9_a_big_picture_is_made_smaller(self):
-        if dfont.font() is None:
+        if dtext.font() is None:
             self.skipTest("no DejaVu Sans")
         d = drawio.drawing_of(drawio.File(page(box("a", "Hi") + box("b", "Far", x=20000, y=12000))))[0]
         png = render.png(d, 2.0)
@@ -597,7 +599,7 @@ class TypedTest(unittest.TestCase):
         # the general class above, compartments as wide as their words
         self.assertLess(by["Animal"]["y"] + by["Animal"]["h"], by["Dog"]["y"])
         self.assertLess(by["Dog"]["y"] + by["Dog"]["h"], by["Collar"]["y"])
-        self.assertGreaterEqual(by["Animal"]["w"], dfont.text_width("+speak() str", 12))
+        self.assertGreaterEqual(by["Animal"]["w"], dtext.text_width("+speak() str", 12))
         self.assertEqual(len(by["Dog"]["parts"]), 3)
         self.assertEqual(overlaps(d), [])
         heads = {(e["src"], e["dst"]): (e.get("head_start"), e.get("head_end")) for e in d["edges"]}
@@ -845,7 +847,7 @@ class AppTest(Sandbox):
         self.assertEqual(r.data["kind"], "mindmap")
 
     def test_show_puts_a_picture_on_the_screen(self):
-        if dfont.font() is None:
+        if dtext.font() is None:
             self.skipTest("no DejaVu Sans")
         self.flow()
         r = self.good("diagrams.show", diagram="order")
@@ -856,7 +858,7 @@ class AppTest(Sandbox):
         self.assertEqual(r.view["kind"], "list")
 
     def test_export_and_undo(self):
-        if dfont.font() is None:
+        if dtext.font() is None:
             self.skipTest("no DejaVu Sans")
         self.flow()
         for fmt, magic in (("png", b"\x89PNG"), ("svg", b"<svg"), ("pdf", b"%PDF")):
@@ -877,7 +879,7 @@ class AppTest(Sandbox):
         self.assertIn("db -> backup [backup]: nightly", text)
         f = drawio.File(slurp(self.path("Documents", "web-shop.drawio")))
         self.assertIn("mxgraph.networks.tape_storage", f.bytes().decode())
-        if dfont.font() is not None:
+        if dtext.font() is not None:
             r = self.good("diagrams.export", diagram="web shop", format="png")
             self.assertTrue(slurp(r.data["path"]).startswith(b"\x89PNG"))
             r = self.good("diagrams.export", diagram="web shop", format="pdf")
@@ -984,7 +986,7 @@ class AppTest(Sandbox):
         self.assertIn("#ff0000", text)
 
     def test_review_9_export_of_a_huge_drawing_is_smaller_not_an_error(self):
-        if dfont.font() is None:
+        if dtext.font() is None:
             self.skipTest("no DejaVu Sans")
         with open(self.path("Documents", "wide.drawio"), "wb") as fh:
             fh.write(page(box("a", "Hi") + box("b", "Far", x=30000, y=20000)))

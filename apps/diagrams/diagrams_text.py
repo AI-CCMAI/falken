@@ -27,6 +27,18 @@ import re
 import unicodedata
 
 import diagrams_kinds as K
+from falken import draw as _draw
+
+
+def text_width(text, size, bold=False):
+    """The width of a line of text in the drawing's units, measured with the system's TrueType font (falken.ttf,
+    DejaVu Sans) as the office applications measure theirs."""
+    return _draw.measure(text, size, bold)
+
+
+def font(bold=False):
+    """The system's TrueType font (falken.ttf), or None when there is none."""
+    return _draw.font(bold)
 
 KINDS = ("flowchart", "tree", "mindmap", "sequence", "network", "timeline", "graph", "infrastructure", "c4", "class",
          "usecase", "state", "activity", "component")

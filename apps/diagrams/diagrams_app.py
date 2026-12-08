@@ -1077,7 +1077,7 @@ def export(diagram, format="png"):
     fmt = format.lower()
     try:
         d = o.drawing()
-        data = render.png(d, EXPORT_SCALE) if fmt == "png" else (render.svg(d) if fmt == "svg" else render.pdf(d))
+        data = render.png(d, EXPORT_SCALE) if fmt == "png" else (render.svg(d) if fmt == "svg" else render.pdf(d, o.title))
     except Exception as e:   # (a failure of drawing is told, with its kind, never raised; stderr keeps its frames)
         if not isinstance(e, render.RenderError):
             traceback.print_exc(file=sys.stderr)
