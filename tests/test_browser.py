@@ -356,6 +356,14 @@ class BrowserTest(Sandbox):
         self.good("browser.open", target="https://shop.example/")   # (back on the site: any page of it)
         self.assertEqual(browser_fake.control({"op": "exposed", "origins": []})["exposed"], True)
 
+    def test_every_call_that_reaches_the_browser_is_counted(self):
+        before = host.browser_reached()
+        self.good("browser.open", target="https://shop.example/")
+        self.assertGreater(host.browser_reached(), before)
+        before = host.browser_reached()
+        host.call("notes.list", {}, None, request="test")
+        self.assertEqual(host.browser_reached(), before)
+
     def test_a_link_started_again_still_knows_the_filled_sites(self):
         sys.path.insert(0, os.path.dirname(FAKE))
         import browser_fake
