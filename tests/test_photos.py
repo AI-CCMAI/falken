@@ -370,6 +370,18 @@ class PhotosTest(Sandbox):
         text = view.frame(r.view, 70, 20, plain=True)
         self.assertIn("▣ Tue 12 Aug 2025 18:03 · Playa 2025/IMG_0001.jpg", text)
 
+    def test_a_number_with_no_list_shows_nothing(self):
+        # Run of 8 Dec 2026: "number 1" with nothing found or shown before was the oldest of the newest photos,
+        # an older screenshot, put on the screen as if it were the edited copy asked for
+        self.trip()
+        r = host.call("photos.show", {"numbers": "1"}, request="test", views=False)
+        self.assertEqual(r.code, "NOTHING_FOUND_YET")
+        self.assertIn("photos.compare", r.hint)
+        self.assertIsNone(r.view)
+        self.good("photos.find", words="playa")
+        r = host.call("photos.show", {"numbers": "1"}, request="test", views=False)
+        self.assertTrue(r.ok, host.as_dict(r))
+
     def test_the_windows_calls_do_not_change_which_are_these(self):
         self.trip()
         self.good("photos.find", words="playa")

@@ -1461,6 +1461,11 @@ HEADING = re.compile(r"^\s{0,3}#{1,6}\s*(.*?)\s*#*\s*$")
 ITEM = re.compile(r"^(\s*)(?:[-*+•–]|\d{1,3}[.)])\s+(.*)$")
 NOTES = re.compile(r"^\s*>?\s*(?:speaker notes|notes?|notas(?: del orador)?|nota)\s*:\s*(.*)$", re.I)
 QUOTE = re.compile(r"^\s*>\s?(.*)$")
+# A row of a Markdown table ('| Month | Tokens |', '|---|---|'): a slide has points, not tables, so each row
+# becomes a point with its cells side by side (run of 8 Dec 2026: the rows came out as points that began
+# with '|', the separator row too)
+TABLE_ROW = re.compile(r"^\s*(?:[-*+•–]\s+)?\|(.*?)\|?\s*$")
+TABLE_RULE = re.compile(r"^:?-{1,}:?$")
 PIC = re.compile(r"^\s*!\[([^\]]*)\]\(([^)]+)\)\s*$")
 NUMBERED = re.compile(r"^(?:slide|diapositiva|dia)\s*\d+\s*[:.\-–]\s*", re.I)
 
@@ -1499,6 +1504,13 @@ def parse_slides(text):
             pics[len(slides) - 1] = p.group(2).strip()
         elif in_notes or quote:
             cur["notes"] = (cur["notes"] + "\n" + inline(quote.group(1) if quote else line)).strip()
+        elif TABLE_ROW.match(line):
+            cells = [c.strip() for c in TABLE_ROW.match(line).group(1).split("|")]
+            if all(TABLE_RULE.match(c) or not c for c in cells):
+                continue
+            text_ = " · ".join(inline(c) for c in cells if c)
+            if text_:
+                cur["points"].append((1, text_))
         else:
             m = ITEM.match(line)
             text_ = inline(m.group(2) if m else line)

@@ -120,6 +120,20 @@ class WordsTest(unittest.TestCase):
         with self.assertRaises(pe.EditError):
             pe.region("square", ratios=False)  # a blur is a part, not a shape
 
+    def test_a_thing_in_the_picture_is_not_a_place(self):
+        # Run of 8 Dec 2026: a crop said as the thing to keep was read from its place words alone (the edges
+        # trimmed, the whole photo, the centre) and the wrong part was cropped with no word said
+        for said in ("el diagrama de infraestructura, sin los bordes de la ventana",
+                     "la zona central donde está el diagrama, ajustado para que se vean todos los elementos",
+                     "the diagram in the middle, without the title bar", "the licence plate"):
+            with self.assertRaises(pe.EditError) as e:
+                pe.region(said)
+            self.assertEqual(e.exception.code, "NOT_POSSIBLE", said)
+            self.assertIn("by its place", str(e.exception))
+        for said in ("un poco más cerrado", "solo la mitad derecha de la foto", "keep the upper two thirds",
+                     "la parte de arriba", "the right side of the picture", "the right 60%", "vertical para stories"):
+            pe.region(said)  # places, shapes and sizes still read
+
     def test_more_or_less(self):
         self.assertEqual(pe.amount("more light"), 1.2)
         self.assertEqual(pe.amount("less dark"), 1.2)
@@ -341,6 +355,30 @@ class EditTest(unittest.TestCase):
         self.assertGreater(changed, ImageStat.Stat(upright.crop(top)).stddev[0] + 5)
         self.assertIn("text added", r.say)
         self.assertEqual(self.call("photos.edit", crop="around the face").code, "NOT_POSSIBLE")
+
+    def test_a_crop_of_the_whole_photo_is_refused(self):
+        # Run of 8 Dec 2026: "cropped to 100% x 100%" was answered as done, and nothing had been cropped
+        r = self.call("photos.edit", photo="lighthouse", crop="todo")
+        self.assertEqual(r.code, "BAD_ARGS")
+        self.assertIn("whole photo", r.hint)
+        self.assertFalse(os.path.exists(self.copy()))
+        r = self.call("photos.edit", photo="lighthouse", crop="the diagram in the centre")
+        self.assertEqual(r.code, "NOT_POSSIBLE")
+        self.assertFalse(os.path.exists(self.copy()))
+
+    def test_a_caption_in_colour_and_said_as_it_is(self):
+        # Run of 8 Dec 2026: the answer said the text "always comes out black" of a white one, and a red one
+        # was asked for on a black and white copy
+        r = self.good("photos.edit", photo="lighthouse", look="black_and_white", text="firewall", text_at="top")
+        self.assertIn("white with a dark outline, at the top", r.say)
+        r = self.good("photos.edit", start_over=True, look="black_and_white", text="firewall", text_color="red")
+        self.assertIn("red, at the bottom", r.say)
+        img = opened(self.copy()).convert("RGB")
+        red = sum(1 for p in img.getdata() if p[0] > 180 and p[1] < 90 and p[2] < 90)
+        self.assertGreater(red, 20)  # a red text on the black and white photo (gray otherwise)
+        self.assertEqual(self.call("photos.edit", text="x", text_color="purple").code, "BAD_ARGS")
+        self.assertEqual(pe.colour_of("rojo"), "red")
+        self.assertEqual(self.call("photos.edit", text_color="red").code, "BAD_ARGS")  # no text to colour
 
     def test_which_photo(self):
         r = self.call("photos.edit", photo="beach", crop="square")

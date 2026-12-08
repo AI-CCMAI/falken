@@ -442,6 +442,35 @@ class ViewTest(Sandbox):
         os.environ["XDG_CACHE_HOME"] = os.path.join(self.tmp.name, "cache2")
         self.assertEqual(host.call("documents.show", {"document": "carta", "pages": True}, views=False).code, "NO_PAGES")
 
+    def test_a_pdf_is_shown_as_its_pages(self):
+        # Run of 8 Dec 2026: a PDF asked to be seen was put on the screen as its text, twice ("I did not see it
+        # as a PDF but as terminal text")
+        self.good("documents.new", title="Carta", text=LETTER)
+        self.good("documents.export", document="carta", format="pdf")
+        r = host.call("documents.show", {"document": "Carta.pdf"}, views=False)
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertEqual([p["text"] for p in r.view["parts"]], ["Page 1", "Page 2"])
+        self.assertIn("pages", r.say)
+        # (its text through a stand-in for pdftotext, on the PATH)
+        tools = os.path.join(self.tmp.name, "pdftext")
+        os.makedirs(tools)
+        with open(os.path.join(tools, "pdftotext"), "w") as f:
+            f.write("#!/bin/sh\necho 'Dear Ana'\n")
+        os.chmod(os.path.join(tools, "pdftotext"), 0o755)
+        self.addCleanup(os.environ.__setitem__, "PATH", os.environ.get("PATH", ""))
+        os.environ["PATH"] = tools + os.pathsep + os.environ.get("PATH", "")
+        r = host.call("documents.show", {"document": "Carta.pdf", "pages": False}, views=False)
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertNotIn("image", r.view["parts"][0])  # its text, when asked for
+        r = host.call("documents.show", {"document": "carta"}, views=False)  # a document of its own: its text
+        self.assertNotIn("image", r.view["parts"][0])
+        os.environ["FALKEN_PDFTOPPM"] = "/nonexistent"
+        os.environ["XDG_CACHE_HOME"] = os.path.join(self.tmp.name, "cache3")
+        r = host.call("documents.show", {"document": "Carta.pdf"}, views=False)
+        self.assertTrue(r.ok)  # no pages drawn: the text, and the answer is told it is the text
+        self.assertIn("its text", r.say)
+        self.assertIn("could not be drawn", r.hint)
+
     def test_no_screen_says_so(self):
         self.good("documents.new", title="Carta", text="x")
         self.assertEqual(self.call("documents.show", document="carta").code, "NO_VIEW")

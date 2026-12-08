@@ -85,7 +85,7 @@ HALF = ("half", "mitad", "moitie", "halft", "halbe")
 THIRD = ("third", "tercio", "tiers", "drittel")
 QUARTER = ("quarter", "cuarto", "corner", "esquina", "quart", "coin", "viertel", "ecke")
 EDGES = ("edge", "border", "borde", "bord", "rand", "margin", "margen", "tight", "closer", "zoom", "acerc",
-         "ajust", "trim", "recort")
+         "ajust", "trim", "recort", "cerrad", "apretad")
 FACE = ("face", "cara", "rostro", "visage", "gesicht", "person", "persona", "head", "cabeza", "eye", "ojo")
 ALL = ("all", "whole", "entire", "everything", "toda", "todo", "entera", "entero", "tout", "ganz")
 SQUARE = ("square", "cuadrad", "carre", "quadrat", "instagram")
@@ -95,10 +95,47 @@ REMOVE = ("remov", "quit", "without", "sin", "elimin", "drop", "off", "rid", "fu
 TALL = ("tall", "portrait", "vertical", "retrato", "story", "stories", "historia")
 
 
+# Words that say how a part is asked for without naming a place or a thing in it ("keep only the left part
+# of the photo"): with the place words above, every other word of a part names something in the picture
+# (run of 8 Dec 2026: "the infrastructure diagram, without the window's borders" was read as "a bit
+# tighter", and "the centre, where the diagram is, so that all its elements show" as the whole photo)
+FILLER = {"the", "a", "an", "of", "to", "it", "in", "on", "at", "and", "or", "for", "from", "with", "by", "so", "its",
+          "this", "that", "one", "two", "three", "part", "parts", "side", "sides", "area", "zone", "region",
+          "keep", "only", "just", "leave", "crop", "cut", "make", "photo", "picture", "pic", "image", "shape",
+          "format", "version", "percent", "per", "cent", "more", "less", "please",
+          "de", "del", "la", "el", "los", "las", "lo", "le", "les", "un", "una", "uno", "y", "o", "en", "con", "para",
+          "por", "que", "al", "su", "sus", "esta", "este", "eso", "parte", "partes", "lado", "lados", "zona",
+          "solo", "sola", "deja", "dejala", "dejar", "dejando", "quede", "quedar", "mantener", "manten", "foto",
+          "imagen", "forma", "formato", "version", "ciento", "menos", "favor", "corta", "cortar", "haz", "hazla",
+          "pon", "ponla", "du", "des", "et", "und", "der", "die", "das", "profile", "perfil", "whatsapp", "post",
+          "dos", "tres", "out", "away", "but", "pero"}
+
+
+def unknown_words(ws):
+    """The words of a part that are neither a place, a shape, a size nor a filler word: they name a thing."""
+    return [w for w in ws if w.isalpha() and len(w) > 2 and w not in FILLER
+            and not any(w.startswith(s) for s in KNOWN_STEMS)]
+
+
 def region(text, ratios=True):
     """What part of a photo the words name: {"box": [left, top, right, bottom]} as fractions of its width and
     height, or (ratios) {"ratio": [w, h], "at": [x, y]}: the biggest part of that shape, at that side. EditError
-    when the words name nothing this can find (a face: there is no face finder here)."""
+    when the words name nothing this can find: a face (there is no face finder here) or any other thing in the
+    picture (a diagram, a window, a tree: what a photo shows is not seen here), which would otherwise be read
+    from its place words alone and crop the wrong part with no word said."""
+    if has(words(text), *FACE):
+        return place_of(text, ratios)  # (its own answer: there is no face finder)
+    things = unknown_words(words(text))
+    if things:
+        raise EditError("NOT_POSSIBLE", f"'{' '.join(things[:4])}' name{'s' if len(things) == 1 else ''} something "
+                                        "in the picture, and what a photo shows is not seen here: a part is found "
+                                        "only by its place. Nothing was changed. Ask the user where it is in the "
+                                        "photo (the right half, the top right corner, the top third, the right "
+                                        "60%), then give that place alone.")
+    return place_of(text, ratios)
+
+
+def place_of(text, ratios=True):
     t = fold(text)
     ws = words(t)
     if not ws:
@@ -173,6 +210,8 @@ LITTLE = ("bit", "little", "slight", "touch", "poco", "poquito", "algo", "ligera
           "tiny", "tad")
 LOT = ("much", "lot", "very", "really", "mucho", "mucha", "bastante", "muy", "beaucoup", "tres", "viel", "sehr",
        "way", "lots", "far", "super", "huge", "strong")
+KNOWN_STEMS = (LEFT + RIGHT + TOP + BOTTOM + CENTRE + HALF + THIRD + QUARTER + EDGES + FACE + ALL + SQUARE + WIDE
+               + REMOVE + TALL + LITTLE + LOT + UP + DOWN)
 
 
 def amount(text):
@@ -302,7 +341,11 @@ def described(step):
     if op == "look":
         return {"bw": "black and white", "sepia": "sepia"}[step["as"]]
     if op == "text":
-        return f"text added ({len(step['text'])} characters)"
+        # its colour and place said, so that the answer tells what the copy really shows (run of 8 Dec 2026:
+        # "the text always comes out black", of a white one)
+        colour = step.get("color", "white")
+        colour = "white with a dark outline" if colour == "white" else colour
+        return f"text added ({len(step['text'])} characters, {colour}, {place_said(step.get('at'))})"
     return op
 
 
@@ -401,8 +444,33 @@ def lines_of(draw, text, f, width):
     return out
 
 
-def caption(img, text, where):
-    """Text written on the picture: white with a dark outline, at the bottom (or where said), wrapped."""
+def place_said(where):
+    """Where a caption goes, in words (as caption() reads them)."""
+    ws = words(where or "")
+    v = "top" if has(ws, *TOP) else "centre" if (has(ws, *CENTRE) and not has(ws, *BOTTOM)) else "bottom"
+    h = " left" if has(ws, *LEFT) else " right" if has(ws, *RIGHT) else ""
+    return f"at the {v}{h}" if (h or v != "centre") else "in the centre"
+
+
+# The colours a caption can have: (fill, outline). A light colour gets a dark outline, a dark one a light one,
+# so that it reads on any photo.
+COLOURS = {"white": ((255, 255, 255), (0, 0, 0)), "black": ((0, 0, 0), (255, 255, 255)),
+           "red": ((220, 20, 20), (255, 255, 255)), "yellow": ((255, 220, 0), (0, 0, 0)),
+           "blue": ((20, 60, 220), (255, 255, 255)), "green": ((20, 160, 40), (255, 255, 255))}
+COLOUR_WORDS = {"white": ("white", "blanc", "weiss"), "black": ("black", "negr", "noir", "schwarz"),
+                "red": ("red", "roj", "roug", "rot"), "yellow": ("yellow", "amarill", "jaune", "gelb"),
+                "blue": ("blue", "azul", "bleu", "blau"), "green": ("green", "verde", "vert", "grun")}
+
+
+def colour_of(text):
+    """The caption colour these words name (red, rojo, rouge), or None."""
+    w = fold(text).strip()
+    return next((c for c, stems in COLOUR_WORDS.items() if any(w.startswith(s) for s in stems)), None)
+
+
+def caption(img, text, where, colour="white"):
+    """Text written on the picture: white with a dark outline (or the colour said), at the bottom (or where said),
+    wrapped. A coloured text on a black and white photo makes the copy a colour picture again."""
     w, h = img.size
     ws = words(where or "")
     draw = ImageDraw.Draw(img)
@@ -419,12 +487,17 @@ def caption(img, text, where):
     margin = int(size * 0.6)
     y = margin if has(ws, *TOP) else (h - block) // 2 if (has(ws, *CENTRE) and not has(ws, *BOTTOM)) \
         else h - block - margin
-    white, dark = (255, (0)) if img.mode == "L" else ((255, 255, 255), (0, 0, 0))
+    fill, edge = COLOURS.get(colour, COLOURS["white"])
+    if img.mode == "L" and colour not in ("white", "black"):
+        img = img.convert("RGB")
+        draw = ImageDraw.Draw(img)
+    if img.mode == "L":
+        fill, edge = fill[0], edge[0]
     stroke = max(1, size // 12)
     for ln, lh in zip(lines, heights):
         lw = draw.textlength(ln, font=f)
         x = margin if has(ws, *LEFT) else w - lw - margin if has(ws, *RIGHT) else (w - lw) / 2
-        draw.text((x, y), ln, font=f, fill=white, stroke_width=stroke, stroke_fill=dark)
+        draw.text((x, y), ln, font=f, fill=fill, stroke_width=stroke, stroke_fill=edge)
         y += lh + gap
     return img
 
@@ -469,7 +542,7 @@ def apply(img, step):
         img.paste(part, box[:2])
         return img
     if op == "text":
-        return caption(img.copy(), step["text"], step.get("at"))
+        return caption(img.copy(), step["text"], step.get("at"), step.get("color", "white"))
     raise EditError("BAD_STEP", f"unknown step {op}")
 
 

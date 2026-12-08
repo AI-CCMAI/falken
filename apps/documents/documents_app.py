@@ -690,22 +690,35 @@ def state(id):
 @app.capability(
     risk="read", idempotent=True, view=True,
     description="put a document on the user's screen, when they ask to see it, show it or open it; pages: true "
-                "to see how the pages look (as they will print). With no document: all of them, to choose",
-    params={"document": DOC, "pages": {"type": "boolean", "description": "the real pages as pictures"}})
-def show(document=None, pages=False):
+                "to see how the pages look (as they will print; a PDF is shown so unless pages is false). With no "
+                "document: all of them, to choose",
+    params={"document": DOC, "pages": {"type": "boolean", "description": "the real pages as pictures (a PDF's, "
+                                                                         "without it); false: the text only"}})
+def show(document=None, pages=None):
     if not (document or "").strip():
         return browse()
     d, err = find_doc(document)
     if err:
         return err
+    # A PDF is its pages: shown as text in the window, it is not what the person asked to see (run of 8 Dec
+    # 2026: "I did not see it as a PDF but as terminal text"). Its pages are drawn unless pages is false
+    # (its text need not be readable for that); if they cannot be, the text is shown and the answer says so.
+    drawn_note, drawn = "", None
+    if pages is None and d["ext"] == ".pdf":
+        drawn = page_pictures(d)
+        if not (isinstance(drawn, list) and drawn):
+            drawn = None
+            drawn_note = ("Its pages could not be drawn here, so the window shows its text only: tell the user it "
+                          "is the text, not the pages. ")
+    r = None
     try:
         r = load(d)
     except (Refused, OSError) as e:
-        return fail("CANNOT_READ", f"'{d['id']}' cannot be read: {e}.", {"id": d["id"]})
-    data, hint = read_parts(d, r)
-    title = title_of(d, r)
-    if pages:
-        got = page_pictures(d)
+        if not drawn:
+            return fail("CANNOT_READ", f"'{d['id']}' cannot be read: {e}.", {"id": d["id"]})
+    title = title_of(d, r) if r is not None else shown(d["name"])
+    if pages or drawn:
+        got = drawn or page_pictures(d)
         if not isinstance(got, list):
             return got
         return ok({"id": d["id"], "title": title, "pages": len(got)},
@@ -713,8 +726,9 @@ def show(document=None, pages=False):
                   hint="Its pages are on the user's screen now.",
                   view={"kind": "document", "title": title, "status": f"{len(got)} page{'s' if len(got) != 1 else ''}",
                         "parts": [{"ref": str(n), "text": f"Page {n}", "image": path} for n, path in enumerate(got, 1)]})
-    return ok(data, say=f"The document '{title}' is on the screen.",
-              hint="It is on the user's screen now: no need to read it out. " + (hint or ""),
+    data, hint = read_parts(d, r)
+    return ok(data, say=f"The document '{title}' is on the screen" + (" (its text)." if drawn_note else "."),
+              hint=drawn_note + "It is on the user's screen now: no need to read it out. " + (hint or ""),
               view={"kind": "document", "title": title, "status": f"changed {d['modified']}",
                     "parts": [{"ref": str(i), "text": p} for i, p in enumerate(parts_md(r), 1)]})
 
