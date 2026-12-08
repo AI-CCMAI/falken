@@ -2,7 +2,9 @@
 
 The photos are the files in ~/Pictures (or $PHOTOS_DIR), in whatever folders the user keeps them, and in a folder
 the user names (Downloads, a USB stick). They are never changed, moved or renamed: this application only reads
-them (principle 2).
+them (principle 2). An edit ("crop it square", "more light", "smaller for WhatsApp") is a copy beside the photo,
+"<name>-edited.<ext>", made again from the photo with every edit asked so far; undo takes back one edit at a time
+(photos_edit.py, with Pillow, does the pixels).
 
 The agent finds and shows, the user dictates: "show me the photos from the beach", "the ones from August", "make
 an album with these". When a photo was taken is read from its own data (the Exif block a camera or a phone
@@ -30,17 +32,23 @@ import stat
 import struct
 import sys
 import time
+import traceback
 import unicodedata
 from datetime import date, datetime, timedelta
 
-from falken.app import App
-from falken.result import fail, ok
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from falken.app import App  # noqa: E402
+from falken.result import fail, ok  # noqa: E402
+
+import photos_edit as pe  # noqa: E402
 
 app = App("photos", "0.1.0", title="Photos",
           instructions="Photos are found by words of their folders and names (beach, Ana's birthday) and by when they "
                        "were taken (August, last summer, 2025). Every answer numbers them: 'these' are all of the "
                        "last ones found or shown, 'the third one' is number 3. The photos themselves are never "
-                       "changed; an album is only a list of them.")
+                       "changed; an album is only a list of them. photos.edit edits a copy beside the photo (crop, "
+                       "turn, light, black and white, smaller for mail...); photos.compare shows before and after.")
 
 EXTS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".gif", ".tif", ".tiff", ".bmp"}
 MAX_FILES = 50000        # photos looked at in one search
@@ -667,6 +675,7 @@ SAME = [
     {"dog", "dogs", "perro", "perros", "chien", "hund"},
     {"cat", "cats", "gato", "gatos", "chat", "katze"},
     {"river", "rio", "riviere", "fluss"},
+    {"lighthouse", "lighthouses", "faro", "faros", "phare", "leuchtturm"},
     {"lake", "lago", "lac"},
     {"garden", "jardin", "garten"},
     {"park", "parque", "parc"},
@@ -824,6 +833,10 @@ def remember(photos, what):
     except (OSError, ValueError, UnicodeDecodeError):
         old = None
     if old == data:
+        try:  # the same ones again: they are still the last found, newer than the photo edited before
+            os.utime(last_path())
+        except OSError:
+            pass
         return
     try:
         real_dir(os.path.dirname(cache_dir()))
@@ -1317,6 +1330,611 @@ def revert(version):
     return ok({"version": version, "albums": sorted(kept)},
               say=f"Back as it was before: {', '.join(names) or 'nothing to change'}.",
               undo={"call": "revert", "args": {"version": stamp}})
+
+
+# --- Editing -----------------------------------------------------------------------------------
+# An edit is a copy: the photo itself is never written. The steps asked for a photo are kept in Falken's state
+# folder (photos/edits/<id>.json, id: a mark of the photo's path), and the copy, "<name>-edited.<ext>" beside the
+# photo (or in Pictures/Edited when its folder cannot be written, a USB stick), is made again from the photo with
+# all of them each time. Every edit keeps the steps as they were before it, and undo puts them back: one edit at a
+# time, back to no copy at all. Each call leaves a line in Falken's photos.log: what kind of edit, how it ended, the
+# seconds and the sizes; never a name, a caption or a place (docs/TRACES.md of OSYR).
+
+MAX_STEPS = 40           # edits of one photo
+MAX_STATES = 60          # earlier states of one photo kept for undo
+MAX_PHOTO = 64 << 20     # bytes of a photo to edit
+TRACE_MAX = 256 * 1024
+EDITED = "-edited"
+TRACE_EVENTS = {"edit", "revert", "compare"}
+TRACE_CODE = re.compile(r"[A-Z_]{2,30}")
+
+
+def falken_state():
+    return os.environ.get("FALKEN_STATE") or os.path.join(
+        os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state"), "falken")
+
+
+def edits_dir():
+    return os.path.join(falken_state(), "photos", "edits")
+
+
+def editing_path():
+    return os.path.join(falken_state(), "photos", "editing.json")
+
+
+def private_dir(path):
+    """Falken's state folders, made private (0700) if they are not there; a link or a file in their place is
+    refused."""
+    parts = []
+    while path and not os.path.lexists(path):
+        parts.append(path)
+        path = os.path.dirname(path)
+    for p in reversed(parts):
+        os.mkdir(p, 0o700)
+    real_dir(parts[0] if parts else path)
+    return parts[0] if parts else path
+
+
+def trace(event, code, seconds, **extra):
+    """One line in photos.log (Falken's state folder): fixed words and numbers only. A write that fails is
+    skipped: a trace never costs the edit its work."""
+    entry = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "event": event if event in TRACE_EVENTS else "?",
+             "code": code if isinstance(code, str) and TRACE_CODE.fullmatch(code) else "?",
+             "s": round(float(seconds), 2)}
+    for k, v in extra.items():
+        if k in ("w", "h", "kb", "steps") and isinstance(v, int) and not isinstance(v, bool):
+            entry[k] = v
+        elif k in ("format", "from_format") and v in ("jpeg", "png", "webp", "gif", "bmp", "tiff", "mpo", "?"):
+            entry[k] = v
+        elif k == "ops" and isinstance(v, list):
+            entry[k] = ",".join(o for o in v if o in OPS)[:200]
+        elif k == "gps" and v in ("kept", "removed", "none"):
+            entry[k] = v
+        elif k == "error" and isinstance(v, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,60}", v):
+            entry[k] = v
+        elif k == "where" and isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_.:> -]{1,160}", v):
+            entry[k] = v
+        elif k == "engine" and isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_. -]{1,30}", v):
+            entry[k] = v
+    path = os.path.join(falken_state(), "photos.log")
+    try:
+        private_dir(falken_state())
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                     0o600)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                return
+            if st.st_size > TRACE_MAX:
+                os.replace(path, path + ".old")
+            os.write(fd, (json.dumps(entry) + "\n").encode())
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+OPS = {"crop", "rotate", "straighten", "flip", "light", "contrast", "saturation", "auto", "look", "blur", "text",
+       "size", "format", "remove_location", "start_over", "undo"}
+
+
+def where_it_broke(e):
+    return " > ".join(f"{os.path.basename(f.filename)}:{f.lineno}" for f in traceback.extract_tb(e.__traceback__)[-4:])
+
+
+def traced(event):
+    """Every call of an editing capability leaves its line, a crash too (its kind and where, then it goes on up)."""
+    def wrap(fn):
+        def run(*args, **kw):
+            if from_window():  # the window's own calls, again and again: not the user's, not traced
+                return fn(*args, **kw)
+            t0 = time.monotonic()
+            got = {"ops": [k for k, v in kw.items() if v not in (None, False, "")]}
+            try:
+                r = fn(*args, **kw)
+            except Exception as e:
+                trace(event, "CRASH", time.monotonic() - t0, error=type(e).__name__, where=where_it_broke(e), **got)
+                raise
+            info = (r.data or {}).get("_trace", {}) if isinstance(r.data, dict) else {}
+            if isinstance(r.data, dict):
+                r.data.pop("_trace", None)
+            trace(event, r.code, time.monotonic() - t0, **{**got, **info})
+            return r
+        run.__name__ = fn.__name__
+        run.__doc__ = fn.__doc__
+        return run
+    return wrap
+
+
+def why(e):
+    """An error said without the paths it may carry (a folder of the user's): its system reason, or a fixed word."""
+    return e.strerror if isinstance(e, OSError) and e.strerror else "the folder could not be written"
+
+
+def edit_id(original):
+    return hashlib.sha1(os.path.abspath(original).encode("utf-8", "surrogateescape")).hexdigest()[:16]
+
+
+def history_path(hid):
+    return os.path.join(edits_dir(), os.path.basename(str(hid)) + ".json")
+
+
+def load_history(hid, original=None):
+    try:
+        h = json.loads(read_file(history_path(hid)))
+        if isinstance(h, dict) and h.get("v") == 1 and isinstance(h.get("steps"), list) and \
+                isinstance(h.get("original"), str):
+            h.setdefault("out", {})
+            h.setdefault("states", [])
+            return h
+    except (OSError, ValueError, UnicodeDecodeError):
+        pass
+    if original is None:
+        return None
+    return {"v": 1, "original": original, "steps": [], "out": {}, "output": None, "sha": None, "states": []}
+
+
+def save_history(hid, h):
+    private_dir(edits_dir())
+    h["states"] = h["states"][-MAX_STATES:]
+    write_file(history_path(hid), json.dumps(h, ensure_ascii=False))
+
+
+def all_histories():
+    try:
+        names = os.listdir(edits_dir())
+    except OSError:
+        return []
+    out = []
+    for n in sorted(names):
+        if n.endswith(".json"):
+            h = load_history(n[:-5])
+            if h:
+                out.append((n[:-5], h))
+    return out
+
+
+def sha_of(path):
+    try:
+        return hashlib.sha256(read_bytes(path)).hexdigest()
+    except OSError:
+        return None
+
+
+def ours(h):
+    """Whether the edited copy is still the one this application wrote (nobody changed or replaced it)."""
+    return bool(h.get("output")) and h.get("sha") is not None and sha_of(h["output"]) == h["sha"]
+
+
+def original_of(path):
+    """(the photo an edited copy was made from, its id) or (the path itself, its id)."""
+    for hid, h in all_histories():
+        if h.get("output") == path and ours(h):
+            return h["original"], hid
+    return path, edit_id(path)
+
+
+def editing_now():
+    """(the photo edited last, when) or (None, 0)."""
+    try:
+        got = json.loads(read_file(editing_path()))
+        if isinstance(got.get("photo"), str) and os.path.isabs(got["photo"]):
+            return got["photo"], float(got.get("t", 0))
+    except (OSError, ValueError, UnicodeDecodeError, AttributeError, TypeError):
+        pass
+    return None, 0
+
+
+def last_time():
+    try:
+        return os.lstat(last_path()).st_mtime
+    except OSError:
+        return 0
+
+
+def which_photo(photo):
+    """(the path of the photo meant, error). It is a number of the photos found or shown last, words that name
+    one photo, or nothing: the photo being edited, or the only one found or shown last."""
+    said = clean(photo or "")
+    if said and re.fullmatch(r"\d+", said.strip()):
+        last, _ = recall()
+        if not last:
+            return None, fail("NOTHING_FOUND_YET", "There are no photos found or shown to take a number from: "
+                                                   "photos.find first, or say which photo in words.")
+        try:
+            return pick(last, said)[0]["path"], None
+        except ValueError as e:
+            return None, fail("BAD_ARGS", str(e))
+    if said:
+        try:
+            found, ws, period, some = search(said, None, None)
+        except ValueError as e:
+            return None, fail("BAD_ARGS", str(e))
+        found = [p for p in found if not os.path.splitext(p["path"])[0].endswith(EDITED)] or found
+        if len(found) == 1:
+            return found[0]["path"], None
+        if not found:
+            return None, fail("NOT_FOUND", f"No photo has the words '{shown(said, 60)}' in its folder or name. "
+                                           "photos.find with other words, then the photo's number.")
+        remember(found, what_text(ws, period))
+        return None, fail("WHICH_PHOTO", f"{len(found)} photos have those words: ask the user which one (or show them "
+                                         "with photos.show), then give its number.",
+                          {"photos": [entry(p, n) for n, p in enumerate(found[:MAX_LIST], 1)]})
+    editing, at = editing_now()
+    last, _ = recall()
+    if editing and os.path.lexists(editing) and (at >= last_time() or not last):
+        return editing, None
+    if last and len(last) == 1:
+        return last[0]["path"], None
+    if last:
+        return None, fail("WHICH_PHOTO", f"Which of the {len(last)} photos found or shown last? Give its number.",
+                          {"photos": [entry(p, n) for n, p in enumerate(last[:MAX_LIST], 1)]})
+    return None, fail("WHICH_PHOTO", "Say which photo: its words (the beach, Ana's birthday) or, after photos.find, "
+                                     "its number.")
+
+
+def steps_asked(crop=None, rotate=None, straighten=None, flip=None, light=None, contrast=None, saturation=None,
+                auto=None, look=None, blur=None, text=None, text_at=None):
+    """The steps these arguments ask for, in the order they are made. EditError for one that cannot be read."""
+    steps = []
+    if rotate not in (None, ""):
+        kind, deg = pe.turn(str(rotate))
+        if deg:
+            steps.append({"op": kind, "deg": deg})
+    if straighten not in (None, ""):
+        try:
+            deg = float(straighten)
+        except (TypeError, ValueError):
+            raise pe.EditError("BAD_ARGS", "straighten is a number of degrees, from -20 to 20.") from None
+        if not -20 <= deg <= 20:
+            raise pe.EditError("BAD_ARGS", "straighten is for a small tilt: from -20 to 20 degrees. To turn a "
+                                           "photo on its side: rotate.")
+        if deg:
+            steps.append({"op": "straighten", "deg": round(deg, 2)})
+    if flip:
+        steps.append({"op": "flip", "dir": "v" if str(flip).startswith("v") else "h"})
+    if crop not in (None, ""):
+        steps.append({"op": "crop", **pe.region(str(crop))})
+    if auto:
+        steps.append({"op": "auto"})
+    for op, value in (("light", light), ("contrast", contrast), ("saturation", saturation)):
+        if value not in (None, ""):
+            steps.append({"op": op, "f": pe.amount(str(value))})
+    if look:
+        steps.append({"op": "look", "as": "sepia" if str(look).startswith("sepia") else "bw"})
+    if blur not in (None, ""):
+        got = pe.region(str(blur), ratios=False)
+        steps.append({"op": "blur", **got})
+    if text not in (None, ""):
+        words_ = clean(text)
+        if not words_:
+            raise pe.EditError("BAD_ARGS", "The text to write is empty.")
+        if len(words_) > pe.MAX_TEXT:
+            raise pe.EditError("BAD_ARGS", f"At most {pe.MAX_TEXT} characters of text fit on a photo.")
+        steps.append({"op": "text", "text": words_, "at": clean(text_at or "")[:40]})
+    return [s for s in steps if s]
+
+
+def place_for(original, fmt, h):
+    """Where the edited copy goes: the one written before if it is still ours and of this format, else
+    '<name>-edited.<ext>' beside the photo (Pictures/Edited if that folder cannot be written), a free name."""
+    ext = pe.EXT[fmt]
+    if h.get("output") and os.path.splitext(h["output"])[1].lower() == ext and \
+            (not os.path.lexists(h["output"]) or ours(h)):
+        return h["output"]
+    folder = os.path.dirname(original)
+    if not (os.path.isdir(folder) and not os.path.islink(folder) and os.access(folder, os.W_OK)):
+        folder = os.path.join(real_dir(photos_dir()), "Edited")
+        real_dir(folder)
+    stem = os.path.splitext(os.path.basename(original))[0]
+    for n in range(1, 1000):
+        path = os.path.join(folder, f"{stem}{EDITED}{'' if n == 1 else f'-{n}'}{ext}")
+        if not os.path.lexists(path):
+            return path
+    raise OSError("no free name for the edited copy")
+
+
+def write_new(path, data):
+    """Writes a file that must not be there: through a name nobody can guess, then linked to its own name, which
+    fails if anything is there by then (a file put there meanwhile is never replaced). OSError if it is."""
+    tmp = f"{path}.{secrets.token_hex(6)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.link(tmp, path)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def remove_ours(h):
+    """Takes away the edited copy, if it is still the one written here (a copy someone changed stays)."""
+    if h.get("output") and ours(h):
+        os.remove(h["output"])
+        return True
+    return False
+
+
+def make_copy(h):
+    """Writes the edited copy of a history's steps: (path, info). EditError, OSError."""
+    original = h["original"]
+    try:
+        st = os.lstat(original)
+    except OSError:
+        raise pe.EditError("NOT_FOUND", "The photo is not where it was (moved or deleted).") from None
+    if not stat.S_ISREG(st.st_mode):
+        raise pe.EditError("NOT_FOUND", "That is not a photo file of its own (a link?).")
+    if st.st_size > MAX_PHOTO:
+        raise pe.EditError("TOO_BIG", f"The photo is more than {MAX_PHOTO >> 20} MB: it is not edited here.")
+    data = read_bytes(original, MAX_PHOTO + 1)
+    if len(data) > MAX_PHOTO:  # (it grew after it was looked at)
+        raise pe.EditError("TOO_BIG", f"The photo is more than {MAX_PHOTO >> 20} MB: it is not edited here.")
+    body, info = pe.render(data, h["steps"], h["out"])
+    path = place_for(original, info["format"], h)
+    old = h.get("output") if h.get("output") != path else None
+    if path == h.get("output") and ours(h):
+        write_file(path, body)  # our own copy, checked: replaced in place
+    else:
+        write_new(path, body)
+    if old and ours(h):
+        os.remove(old)
+    h["output"], h["sha"] = path, hashlib.sha256(body).hexdigest()
+    return path, info
+
+
+def snapshot(h):
+    return {"steps": list(h["steps"]), "out": dict(h["out"]), "output": h.get("output"), "sha": h.get("sha")}
+
+
+def keep_state(h):
+    stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+    h["states"].append({"id": stamp, **snapshot(h)})
+    return stamp
+
+
+def edit_rel(path):
+    root = photos_dir()
+    return shown_path(os.path.relpath(path, root) if path.startswith(root.rstrip("/") + "/") else os.path.basename(path))
+
+
+def note_editing(original):
+    try:
+        private_dir(os.path.dirname(editing_path()))
+        write_file(editing_path(), json.dumps({"photo": original, "t": time.time()}))
+    except OSError:
+        pass
+
+
+def all_edits(h):
+    """Every edit a photo's copy has now, in words."""
+    edits = [pe.described(st) for st in h["steps"]]
+    out = h.get("out") or {}
+    if out.get("side") or out.get("kb") or out.get("factor"):
+        edits.append("made smaller")
+    if out.get("format"):
+        edits.append(out["format"].upper())
+    if out.get("no_gps"):
+        edits.append("no location")
+    return edits
+
+
+EDITED_STATE = {"call": "edited", "args": {"id": "$result.data.id"},
+                "expect": {"ok": True, "data": {"sha": "$result.data.sha"}}}
+SIDE_WORDS = "the left half, the top, the centre, the top right corner, a bit tighter, without the bottom"
+
+
+@app.capability(
+    risk="modify", name="edit",
+    description="edit a photo: crop, turn, straighten, mirror, light, contrast, colour, auto-improve, black and white "
+                "or sepia, blur a part, write a caption, make it smaller to send (mail, WhatsApp, KB), another format, "
+                "remove the location. Several at once. The photo stays as it is: the edit is a copy beside it, and "
+                "each later edit changes that copy",
+    params={
+        "photo": {"type": "string", "title": "photo",
+                  "description": "which photo: its number in the photos found or shown last, or words of its folder "
+                                 "or name (the lighthouse); without it, the one being edited or the only one shown"},
+        "crop": {"type": "string", "description": f"the part to keep, in words: {SIDE_WORDS}; or a shape: square, "
+                                                  "16:9, 4:3, 9:16 (with left, right, top or bottom to say where)"},
+        "rotate": {"type": "string", "description": "right, left, upside down, or degrees (90, 180; a small angle "
+                                                    "like 3 straightens)"},
+        "straighten": {"type": "number", "description": "degrees to straighten a tilted horizon, -20 to 20 "
+                                                        "(positive turns it clockwise); the edges are trimmed"},
+        "flip": {"type": "string", "enum": ["horizontal", "vertical"],
+                 "description": "mirror it (horizontal) or flip it upside down (vertical)"},
+        "light": {"type": "string", "description": "brightness: more, a bit more, much less, less dark, +20%, -10%"},
+        "contrast": {"type": "string", "description": "contrast, said the same way"},
+        "saturation": {"type": "string", "description": "how strong the colours are, said the same way"},
+        "auto": {"type": "boolean", "description": "auto-improve: levels and colour balance"},
+        "look": {"type": "string", "enum": ["black_and_white", "sepia"]},
+        "blur": {"type": "string", "description": f"a part to blur, in words: {SIDE_WORDS}, all"},
+        "text": {"type": "string", "description": "a caption to write on the photo"},
+        "text_at": {"type": "string", "description": "where the caption goes: bottom (without it), top, centre, "
+                                                    "bottom left..."},
+        "size": {"type": "string", "description": "smaller, to send or keep: for mail, for WhatsApp, the longest "
+                                                  "side in pixels (1600), at most so many KB (500 KB), half"},
+        "format": {"type": "string", "enum": ["jpeg", "png", "webp"],
+                   "description": "the copy's format (convert); without it, the photo's own"},
+        "remove_location": {"type": "boolean",
+                            "description": "take the GPS position out of the copy (only when the user asks)"},
+        "start_over": {"type": "boolean", "description": "drop the earlier edits of this photo first, start again "
+                                                         "from the photo as it is"},
+    },
+    postcondition=EDITED_STATE, undo=True)
+@traced("edit")
+def edit(photo=None, crop=None, rotate=None, straighten=None, flip=None, light=None, contrast=None, saturation=None,
+         auto=None, look=None, blur=None, text=None, text_at=None, size=None, format=None, remove_location=None,
+         start_over=None):
+    if not pe.available():
+        return fail("NO_ENGINE", "Photo editing needs Pillow (python-pillow), which is not on this system. Tell the "
+                                 "user it cannot be done here; finding and showing photos still work.")
+    try:
+        steps = steps_asked(crop, rotate, straighten, flip, light, contrast, saturation, auto, look, blur, text,
+                            text_at)
+        out = {}
+        if size not in (None, ""):
+            side, kb, factor = pe.size_wanted(str(size))
+            out.update(side=side, kb=kb, factor=factor)
+        if format:
+            if format not in pe.FORMATS:
+                raise pe.EditError("BAD_ARGS", "The formats are jpeg, png and webp.")
+            out["format"] = format
+        if remove_location:
+            out["no_gps"] = True
+    except pe.EditError as e:
+        return fail(e.code, str(e))
+    if not steps and not out and not start_over:
+        return fail("BAD_ARGS", "Say what to change: crop, rotate, light, look, size, format, remove_location...")
+    path, err = which_photo(photo)
+    if err:
+        return err
+    original, hid = original_of(path)
+    h = load_history(hid, original)
+    if len(h["steps"]) + len(steps) > MAX_STEPS and not start_over:
+        return fail("TOO_MANY", f"A photo keeps at most {MAX_STEPS} edits: start_over, then the edits wanted.")
+    stamp = keep_state(h)
+    before_out = dict(h["out"])
+    if start_over:
+        h["steps"], h["out"] = [], {}
+        if not steps and not out:
+            try:
+                remove_ours(h)
+                h["output"], h["sha"] = None, None
+                save_history(hid, h)
+            except OSError as e:
+                return fail("CANNOT_WRITE", f"The edited copy could not be taken away: {why(e)}.")
+            note_editing(original)
+            return ok({"id": hid, "photo": edit_rel(original), "edits": [], "sha": "", "exists": False},
+                      say=f"Back to {shown(os.path.basename(original), 60)} as it is: the edited copy is gone.",
+                      hint="Undo brings the edits back.",
+                      undo={"call": "edit_revert", "args": {"id": hid, "state": stamp}})
+    h["steps"] = h["steps"] + steps
+    if "side" in out or "kb" in out or "factor" in out:
+        for k in ("side", "kb", "factor"):
+            h["out"].pop(k, None)
+    h["out"].update({k: v for k, v in out.items() if v is not None})
+    try:
+        written, info = make_copy(h)
+        save_history(hid, h)
+    except pe.EditError as e:
+        return fail(e.code, str(e))
+    except OSError as e:
+        return fail("CANNOT_WRITE", f"The edited copy could not be written: {why(e)}.")
+    note_editing(original)
+    done = [pe.described(st) for st in steps]
+    if out.get("factor") or out.get("side") or out.get("kb"):
+        done.append(f"made smaller ({info['w']}x{info['h']}, {info['kb']} KB)")
+    if out.get("format") and out["format"] != before_out.get("format"):
+        done.append(f"saved as {out['format'].upper()}")
+    if out.get("no_gps"):
+        done.append("location removed" if info["gps"] == "removed" else "it had no location to remove")
+    if start_over:
+        done.insert(0, "earlier edits dropped")
+    name = shown(os.path.basename(original), 60)
+    say = (f"Edited a copy of {name}: {', '.join(done)}. Saved as {shown(os.path.basename(written), 60)}; the "
+           "original is unchanged.")
+    hints = ["photos.compare puts the before and after on the user's screen. Undo takes back this edit only."]
+    if out.get("kb") and not info["met"]:
+        hints.append(f"It could not be made as small as {out['kb']} KB without spoiling it: it is {info['kb']} KB.")
+    if info["gps"] == "kept" and (out.get("kb") or out.get("side") or out.get("factor") or out.get("format")):
+        hints.append("The copy still carries where it was taken (GPS): if it is going to be sent, offer to remove the "
+                     "location (remove_location).")
+    if info["gps"] == "removed":
+        hints.append("The original photo keeps its location; send the copy.")
+    data = {"id": hid, "photo": edit_rel(original), "edited": edit_rel(written),
+            "edits": all_edits(h), "size": f"{info['w']}x{info['h']}", "kb": info["kb"],
+            "format": info["format"], "location": info["gps"], "sha": h["sha"], "exists": True,
+            "_trace": {"w": info["w"], "h": info["h"], "kb": info["kb"], "format": info["format"],
+                       "from_format": info["from_format"], "gps": info["gps"], "steps": len(h["steps"]),
+                       "engine": "pillow " + (pe.version() or "?")}}
+    return ok(data, say=say, hint=" ".join(hints), undo={"call": "edit_revert", "args": {"id": hid, "state": stamp}})
+
+
+@app.capability(
+    risk="read", idempotent=True, listed=False, name="edited",
+    description="whether a photo's edited copy is there and the mark of its content (for checks)",
+    params={"id": {"type": "string"}}, required=["id"])
+def edited(id):
+    h = load_history(id)
+    if h is None:
+        return ok({"id": id, "exists": False, "sha": "", "edits": 0})
+    exists = bool(h.get("output")) and os.path.lexists(h["output"])
+    return ok({"id": id, "exists": exists, "sha": (sha_of(h["output"]) or "") if exists else "",
+               "edits": len(h["steps"])})
+
+
+@app.capability(
+    risk="modify", listed=False, name="edit_revert",
+    description="put a photo's edits back as they were before an edit (what undo calls)",
+    params={"id": {"type": "string"}, "state": {"type": "string"}}, required=["id", "state"],
+    postcondition=EDITED_STATE, undo=True)
+@traced("revert")
+def edit_revert(id, state):
+    h = load_history(id)
+    want = next((x for x in (h or {}).get("states", []) if isinstance(x, dict) and x.get("id") == state), None)
+    if h is None or want is None:
+        return fail("NO_SUCH_VERSION", "Those edits are no longer kept.", {"id": id})
+    stamp = keep_state(h)
+    h["steps"] = [s for s in want.get("steps", []) if isinstance(s, dict) and s.get("op") in OPS]
+    h["out"] = want.get("out") if isinstance(want.get("out"), dict) else {}
+    name = shown(os.path.basename(h["original"]), 60)
+    try:
+        if not h["steps"] and not h["out"]:
+            gone = remove_ours(h)
+            kept = h.get("output") if not gone and h.get("output") and os.path.lexists(h["output"]) else None
+            h["output"], h["sha"] = None, None
+            save_history(id, h)
+            say = f"Back as it was: no edited copy of {name}."
+            if kept:
+                say += " (The copy had been changed by something else, so it was left where it is.)"
+            note_editing(h["original"])
+            return ok({"id": id, "photo": edit_rel(h["original"]), "edits": [], "sha": "", "exists": False},
+                      say=say, undo={"call": "edit_revert", "args": {"id": id, "state": stamp}})
+        written, info = make_copy(h)
+        save_history(id, h)
+    except pe.EditError as e:
+        return fail(e.code, str(e))
+    except OSError as e:
+        return fail("CANNOT_WRITE", f"The edited copy could not be put back: {why(e)}.")
+    note_editing(h["original"])
+    edits = all_edits(h)
+    return ok({"id": id, "photo": edit_rel(h["original"]), "edited": edit_rel(written), "edits": edits,
+               "sha": h["sha"], "exists": True,
+               "_trace": {"w": info["w"], "h": info["h"], "kb": info["kb"], "format": info["format"],
+                          "steps": len(h["steps"])}},
+              say=f"Took back the last edit of {name}. Its copy now has: {', '.join(edits)}.",
+              undo={"call": "edit_revert", "args": {"id": id, "state": stamp}})
+
+
+@app.capability(
+    risk="read", idempotent=True, view=True, name="compare",
+    description="put a photo and its edited copy side by side on the user's screen (before and after)",
+    params={"photo": {"type": "string", "title": "photo",
+                      "description": "which photo, as for photos.edit; without it, the one being edited"}})
+@traced("compare")
+def compare(photo=None):
+    path, err = which_photo(photo)
+    if err:
+        return err
+    original, hid = original_of(path)
+    h = load_history(hid)
+    if not h or not h.get("output") or not os.path.lexists(h["output"]):
+        return fail("NOT_EDITED", "That photo has no edited copy yet: photos.edit makes one.")
+    if not os.path.lexists(original):
+        return fail("NOT_FOUND", "The photo is not where it was (moved or deleted); its edited copy is "
+                                 f"{edit_rel(h['output'])}.")
+    edits = all_edits(h)
+    parts = [{"ref": "before", "text": f"Before · {edit_rel(original)}", "image": original},
+             {"ref": "after", "text": f"After · {edit_rel(h['output'])} · {', '.join(edits) or 'as it is'}",
+              "image": h["output"]}]
+    name = shown(os.path.basename(original), 60)
+    return ok({"photo": edit_rel(original), "edited": edit_rel(h["output"]), "edits": edits},
+              say=f"{name}: before and after on the screen.",
+              hint="They are on the user's screen now. Undo (photos) takes back the last edit.",
+              view={"kind": "document", "title": f"Before and after: {name}", "status": ", ".join(edits)[:120],
+                    "parts": parts})
 
 
 if __name__ == "__main__":

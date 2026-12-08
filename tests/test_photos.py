@@ -156,9 +156,10 @@ class ProfileTest(Sandbox):
         finally:
             client.close()
         self.assertEqual(set(tools), {"find", "show", "albums", "album_add", "album_remove", "album_delete",
-                                      "state", "revert"})
+                                      "state", "revert", "edit", "compare", "edited", "edit_revert"})
         listed = {n for n, t in tools.items() if t["_meta"].get("falken/listed", True)}
-        self.assertEqual(listed, {"find", "show", "albums", "album_add", "album_remove", "album_delete"})
+        self.assertEqual(listed, {"find", "show", "albums", "album_add", "album_remove", "album_delete", "edit",
+                                  "compare"})
         self.assertEqual(tools["album_delete"]["_meta"]["falken/risk"], "delete")
         self.assertTrue(tools["album_delete"]["_meta"]["falken/preview"])
         self.assertTrue(tools["show"]["_meta"]["falken/view"])
