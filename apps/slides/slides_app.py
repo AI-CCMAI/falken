@@ -85,10 +85,14 @@ CONVERT_WAIT = 240           # seconds for the box to convert (it has its own li
 PIC_EXTS = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
 MIMES = dict(PIC_EXTS, **{".svg": "image/svg+xml", ".json": "application/json"})
 MAX_CHART_POINTS = 200
+DRAW_TITLE = 4 * TITLE_WIDTH * TITLE_LINES   # characters of a slide drawn at most: its title,
+DRAW_POINT = 10 * WIDTH                      # ... one point,
+DRAW_POINTS = 3 * LINES                      # ... how many points,
+DRAW_CHARS = 5 * LINES * WIDTH               # ... and all its points (five times what slides.new lets in)
 CHART_SIZE = {True: (600.0, 306.0), False: (440.0, 404.0)}  # points: the room a chart has alone, and beside points
 CHART_SCALE = 2                                             # pixels a point in the chart's PNG
 SHOW_DPI = 96                                               # pixels an inch in the pictures of the slides
-RENDER = "1"                                                # bumped when the drawing changes (the cache's key)
+RENDER = "2"                                                # bumped when the drawing changes (the cache's key)
 KEEP_DRAWN = 12                                             # presentations whose drawn slides stay in the cache
 STOP = {"the", "a", "an", "my", "of", "for", "about", "on", "in", "to", "presentation", "slides", "slideshow",
         "deck", "la", "el", "los", "las", "de", "del", "mi", "mis", "un", "una", "sobre", "en", "presentacion",
@@ -691,7 +695,8 @@ def sheets_module():
 
 def find_chart(words, number=None):
     """(the chart's numbers, None) or (None, failure): the last chart made in the sheet the words name (or its
-    number-th), in its first tab that has one ('Sheet/Tab' names the tab)."""
+    number-th), in its first tab that has one ('Sheet/Tab' names the tab). More than MAX_CHART_POINTS points are
+    averaged down to that many (`draw.thin`); then "_of" says how many the sheet has (it is not written)."""
     started = time.monotonic()
     try:
         S = sheets_module()
@@ -731,8 +736,10 @@ def find_chart(words, number=None):
     if not pts:
         return None, fail("NO_NUMBERS", f"The chart of '{S.stem(path)}' has no numbers to draw.")
     spec = {"kind": ch["kind"], "title": one_line(S.chart_title(sh, ch))[:120], "sheet": S.stem(path)[:120],
-            "points": [[one_line(k)[:60], round(float(v), 6)] for k, v in pts[:MAX_CHART_POINTS]]}
-    draw.trace("ok", "chart_ref", kind=ch["kind"], n=len(spec["points"]), s=time.monotonic() - started)
+            "points": [[one_line(k)[:60], round(float(v), 6)] for k, v in draw.thin(pts, MAX_CHART_POINTS)]}
+    draw.trace("ok", "chart_ref", kind=ch["kind"], n=len(spec["points"]), of=len(pts), s=time.monotonic() - started)
+    if len(pts) > MAX_CHART_POINTS:
+        spec["_of"] = len(pts)
     return spec, None
 
 
@@ -806,7 +813,11 @@ def find_any_picture(said, look, alone):
         words, number, explicit = ref
         spec, err = find_chart(words, number)
         if spec:
-            return chart_picture(spec, look, alone), None
+            of = spec.pop("_of", 0)
+            pic = chart_picture(spec, look, alone)
+            if of:
+                pic["averaged"] = (of, spec["sheet"])
+            return pic, None
         if explicit or err.code != "NOT_FOUND":
             return None, err
     return find_picture(said)
@@ -854,8 +865,31 @@ def text_box(c, where, paras, align="start", valign="top"):
         top += p.get("after", 0) * CM * scale
 
 
+def drawn(s):
+    """The slide's text as much of it as is drawn: a file read in (anyone's) can hold far more than slides.new
+    lets in, and drawing it all would take long for letters too small to read. Past DRAW_* it is cut with '…'."""
+    def cut(t, most):
+        t = str(t)
+        return t if len(t) <= most else t[:most - 1].rstrip() + "…"
+    points, left = [], DRAW_CHARS
+    for lv, t in s["points"][:DRAW_POINTS]:
+        if left <= 0:
+            break
+        t = cut(t, min(DRAW_POINT, max(left, 2)))
+        left -= len(t)
+        points.append((lv, t))
+    if len(points) < len(s["points"]) and points:
+        points[-1] = (points[-1][0], points[-1][1].rstrip("…") + "…")  # (more points follow, not drawn)
+    title = cut(s["title"], DRAW_TITLE)
+    if title != s["title"] or points != list(s["points"]):
+        draw.trace("trim", "slide_text", chars=len(s["title"]) + sum(len(t) for _, t in s["points"]),
+                   points=len(s["points"]))
+    return dict(s, title=title, points=points)
+
+
 def slide_canvas(s, look):
     """One slide as the .odp shows it: its frames, letters, colours and picture."""
+    s = drawn(s)
     bg, fg, head = LOOKS.get(look, LOOKS["plain"])
     c = draw.Canvas(PAGE_W * CM, PAGE_H * CM, bg=bg)
     title = {"text": s["title"], "size": 36, "bold": True, "colour": head}
@@ -879,11 +913,15 @@ def slide_canvas(s, look):
     return c
 
 
-def deck_pdf(deck):
-    """The PDF of a presentation made here, drawn here."""
+def deck_pdf(deck, failed=None):
+    """The PDF of a presentation made here, drawn here. `failed` (a list) gets the names of the pictures it could
+    not carry (each is a framed box with its name)."""
+    lost = [] if failed is None else failed
     with draw.timed("slides_pdf", engine="python", pages=len(deck["slides"])) as t:
-        data = pdfwriter.write([slide_canvas(s, deck["look"]) for s in deck["slides"]], deck["title"])
+        data = pdfwriter.write([slide_canvas(s, deck["look"]) for s in deck["slides"]], deck["title"], lost)
         t.extra["bytes"] = len(data)
+        if lost:
+            t.extra["pictures_lost"] = len(lost)
     return data
 
 
@@ -1487,6 +1525,18 @@ def too_long(slides, numbers):
                 "a slide of its own (slides.add).", {"slides": [int(b.split()[1][:-1]) for b in bad]})
 
 
+def averaged_note(slides):
+    """A hint for the charts whose points were averaged to fit (said once, when they are put on a slide)."""
+    notes = []
+    for s in slides:
+        pic = s.get("picture") or {}
+        if pic.get("averaged"):
+            of, sheet = pic.pop("averaged")
+            notes.append(f"The chart of '{sheet}' has {of} points: the slide shows them averaged into "
+                         f"{MAX_CHART_POINTS} (each about {round(of / MAX_CHART_POINTS)} neighbours together).")
+    return notes
+
+
 def with_pictures(slides, pics, look="plain"):
     for i, words in pics.items():
         pic, err = find_any_picture(words, look, not slides[i]["points"])
@@ -1836,6 +1886,7 @@ def new(title, slides="", subtitle="", look="plain", **kw):
     pid = unique_id(title)
     write_deck(pid, deck)
     n = len(made)
+    hint += averaged_note(made)
     if lost:
         hint.append("The copy lost: " + ", ".join(lost) + ".")
     if overfull:
@@ -1910,8 +1961,8 @@ def change(presentation, slide, title=None, points=None, notes=None, picture=Non
     err = too_long(deck["slides"], [slide])
     if err:
         return err
-    return saved(deck, say=f"Slide {slide} of '{deck['name']}' changed.", slide=slide, was=short(was, 200),
-                 now=short(slide_text(new_s), 200))
+    return saved(deck, say=f"Slide {slide} of '{deck['name']}' changed.", hint=" ".join(averaged_note([new_s])) or None,
+                 slide=slide, was=short(was, 200), now=short(slide_text(new_s), 200))
 
 
 @app.capability(
@@ -1942,7 +1993,8 @@ def add(presentation, slides, after=None):
     if err:
         return err
     what = f"slide {numbers[0]}" if len(numbers) == 1 else f"slides {numbers[0]}-{numbers[-1]}"
-    return saved(deck, say=f"Added {what} to '{deck['name']}': {short(parsed[0]['title'])}", added=numbers)
+    return saved(deck, say=f"Added {what} to '{deck['name']}': {short(parsed[0]['title'])}",
+                 hint=" ".join(averaged_note(parsed)) or None, added=numbers)
 
 
 def slide_numbers(spec, total):
@@ -2087,12 +2139,34 @@ def export(presentation, format="pdf"):
         target, n = os.path.join(docs, f"{stem}-{n}.{format}"), n + 1
     made_by = "falken" if format == "pdf" and deck["own"] else "libreoffice"
     started = time.monotonic()
+    hint = []
     if made_by == "falken":
+        failed = []
         try:
-            write_file(target, deck_pdf(deck))
+            data = deck_pdf(deck, failed)
         except (OSError, ValueError, ArithmeticError, IndexError, KeyError) as e:
             draw.trace("fail", "export", engine="python", format=format, app="slides", error=e)
             return fail("PDF_FAILED", f"The PDF could not be made ({type(e).__name__}); the presentation is as it was.")
+        names = ", ".join(f"'{short(n, 60)}'" for n in failed[:5])
+        if failed:  # a picture this PDF cannot carry: LibreOffice's PDF has it, when LibreOffice is there
+            with tempfile.TemporaryDirectory(dir=real_dir_tmp()) as tmp:
+                out, err = convert(deck["path"], format, tmp)
+                if not err and not looks_like(out, format):
+                    err = fail("CONVERT_FAILED", "The conversion did not give a PDF file.")
+                if err:
+                    draw.trace("fallback", "libreoffice", format=format, app="slides", error=str(err.code),
+                               pictures_lost=len(failed))
+                else:
+                    data, made_by = read_bytes(out), "libreoffice"
+                    draw.trace("fallback", "libreoffice", format=format, app="slides", why="picture",
+                               pictures_lost=len(failed))
+            hint.append(f"The picture{'s' if len(failed) != 1 else ''} {names} could not be put in the PDF drawn here "
+                        + ("(too big, or a kind of PNG it does not read), so LibreOffice made this PDF."
+                           if made_by == "libreoffice" else
+                           f"(too big, or a kind of PNG it does not read) and LibreOffice is not there to do it: "
+                           f"{'they show' if len(failed) != 1 else 'it shows'} as a framed box with its name. A "
+                           "smaller PNG or a JPEG of it on that slide (slides.change) goes in."))
+        write_file(target, data)
     else:
         with tempfile.TemporaryDirectory(dir=real_dir_tmp()) as tmp:
             out, err = convert(deck["path"], format, tmp)
@@ -2113,11 +2187,12 @@ def export(presentation, format="pdf"):
     exports[os.path.basename(target)] = sha(read_bytes(target))
     write_file(exports_file(), json.dumps(exports).encode("utf-8"))
     name = f"{os.path.basename(os.path.normpath(docs))}/{os.path.basename(target)}"
-    hint = "Macros were left out." if deck.get("macros") else None
+    if deck.get("macros"):
+        hint.append("Macros were left out.")
     draw.trace("ok", "export", engine="python" if made_by == "falken" else "libreoffice", format=format, app="slides",
                s=time.monotonic() - started, bytes=os.lstat(target).st_size)
     return ok({"id": deck["id"], "file": name, "path": target, "format": format, "made_by": made_by},
-              say=f"'{deck['name']}' saved as {format.upper()}: {name}.", hint=hint,
+              say=f"'{deck['name']}' saved as {format.upper()}: {name}.", hint=" ".join(hint) or None,
               undo={"call": "discard", "args": {"file": target}})
 
 

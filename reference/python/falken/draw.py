@@ -32,6 +32,8 @@ SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a
 SERIES_DARK = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"]
 MAX_PNG_PIXELS = 4_000_000     # a PNG picture bigger than this is drawn as a framed box (decoding it would be slow)
 TRACE_MAX = 256 * 1024
+MAX_CHART_POINTS = 200         # points a bar or line chart draws (more are averaged: `thin`)
+LABEL_SIZE = 11.5              # the letters of a chart's axes, in points of the chart
 
 
 # --- Colours ---------------------------------------------------------------------------------------------------
@@ -75,40 +77,68 @@ def measure(text, size, bold=False):
     return f.advance(text) * size
 
 
+def char_widths(text, size, bold=False):
+    """The width of each character of the text as it is drawn (`ttf.prepare`d), in points at that size."""
+    f = font(bold)
+    if f is None:
+        return [0.55 * size] * len(text)
+    k = size / f.upem
+    adv, gid = f.advances, f.gid
+    return [adv[gid(ch)] * k for ch in text]
+
+
+def fit(widths, start, room):
+    """How many characters from `start` fit in `room` (at least one, when there is one): a running width."""
+    used, k = 0.0, start
+    while k < len(widths) and used + widths[k] <= room:
+        used += widths[k]
+        k += 1
+    return max(k - start, 1 if start < len(widths) else 0)
+
+
 def wrap(text, size, width, bold=False):
-    """The text broken into lines no wider than `width` (a word longer than a line is cut)."""
+    """The text broken into lines no wider than `width` (a word longer than a line is cut). Linear in the text:
+    every character is measured once."""
     lines = []
+    space = measure(" ", size, bold)
     for para in str(text).split("\n"):
-        words = para.split()
+        words = ttf.prepare(para).split()
         if not words:
             lines.append("")
             continue
-        cur = ""
+        cur, cur_w = "", 0.0
         for w in words:
-            trial = (cur + " " + w) if cur else w
-            if measure(trial, size, bold) <= width:
-                cur = trial
+            ws = char_widths(w, size, bold)
+            ww = sum(ws)
+            if cur and cur_w + space + ww <= width:
+                cur, cur_w = cur + " " + w, cur_w + space + ww
+                continue
+            if not cur and ww <= width:
+                cur, cur_w = w, ww
                 continue
             if cur:
                 lines.append(cur)
-            while measure(w, size, bold) > width and len(w) > 1:
-                k = len(w)
-                while k > 1 and measure(w[:k], size, bold) > width:
-                    k -= 1
-                lines.append(w[:k])
-                w = w[k:]
-            cur = w
+            start = 0
+            while ww > width and len(w) - start > 1:
+                k = fit(ws, start, width)
+                lines.append(w[start:start + k])
+                ww -= sum(ws[start:start + k])
+                start += k
+            cur, cur_w = w[start:], max(ww, 0.0)
         lines.append(cur)
     return lines
 
 
 def ellipsis(text, size, width, bold=False):
-    """The text cut with '…' so that it fits in `width`."""
-    text = " ".join(str(text).split())
-    if measure(text, size, bold) <= width:
+    """The text cut with '…' so that it fits in `width` (the cut found with a running width, not by trying)."""
+    text = ttf.prepare(" ".join(str(text).split()))
+    ws = char_widths(text, size, bold)
+    if sum(ws) <= width:
         return text
-    while text and measure(text + "…", size, bold) > width:
-        text = text[:-1]
+    k = fit(ws, 0, width - measure("…", size, bold)) if width > measure("…", size, bold) else 0
+    if k == 1 and ws[0] + measure("…", size, bold) > width:
+        k = 0
+    text = text[:k]
     return (text.rstrip() + "…") if text else ""
 
 
@@ -213,8 +243,23 @@ def short_number(v):
     return f"{v:,.2f}".rstrip("0").rstrip(".")
 
 
+def thin(points, most=MAX_CHART_POINTS):
+    """At most `most` points: runs of neighbours averaged into one, labelled by the first of the run (a chart of
+    5,000 days becomes one of 200 stretches). The same points when there are not more."""
+    n = len(points)
+    if n <= most:
+        return list(points)
+    out = []
+    for i in range(most):
+        a, b = i * n // most, (i + 1) * n // most
+        run = points[a:b]
+        out.append((run[0][0], sum(v for _, v in run) / len(run)))
+    return out
+
+
 def chart_canvas(kind, title, points, w=480, h=300, bg="#ffffff", fg="#222222"):
-    """A chart as a canvas: kind bar, line or pie; points [(label, value)] in their order."""
+    """A chart as a canvas: kind bar, line or pie; points [(label, value)] in their order (more than
+    MAX_CHART_POINTS are averaged down to that many: `thin`)."""
     c = Canvas(w, h, bg=bg)
     dark = is_dark(bg)
     series = SERIES_DARK if dark else SERIES
@@ -233,7 +278,8 @@ def chart_canvas(kind, title, points, w=480, h=300, bg="#ffffff", fg="#222222"):
         return c
     if kind == "pie":
         return pie(c, points, top, pad, series, fg, muted, bg)
-    lsize = 10.0
+    points = thin(points)
+    lsize = LABEL_SIZE
     lo = min(0.0, min(v for _, v in points))
     hi = max(0.0, max(v for _, v in points))
     if hi == lo:
@@ -409,62 +455,169 @@ def png_info(data):
     return w, h, depth, ctype, interlace, plte, trns, b"".join(idat)
 
 
-def png_decode(data, max_pixels=MAX_PNG_PIXELS):
-    """(w, h, rgb bytes, alpha bytes or None) of an 8-bit PNG that is not interlaced; None for anything else."""
-    info = png_info(data)
+ADAM7 = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+_masks = {}
+
+
+def _masks_of(n):
+    """(low seven bits of each byte, top bit of each byte, all bits) for n bytes: adding bytes without carries."""
+    m = _masks.get(n)
+    if m is None:
+        if len(_masks) > 64:
+            _masks.clear()
+        m = _masks[n] = (int.from_bytes(b"\x7f" * n, "little"), int.from_bytes(b"\x80" * n, "little"), (1 << 8 * n) - 1)
+    return m
+
+
+def _add_bytes(a, b, low, high):
+    """Each byte of a plus the same byte of b, modulo 256 (the numbers hold the bytes, little end first)."""
+    return ((a & low) + (b & low)) ^ ((a ^ b) & high)
+
+
+def unfilter(raw, rows, stride, bpp):
+    """The rows of a PNG image (or of one Adam7 pass) with their filters undone, one by one. `raw` holds each row
+    after its filter byte. None (bad filter) ends it. Up and Sub are done on whole rows as big numbers; Average and
+    Paeth byte by byte."""
+    if not rows or not stride:
+        return
+    low, high, full = _masks_of(stride)
+    prev = bytes(stride)
+    for y in range(rows):
+        at = y * (stride + 1)
+        f = raw[at]
+        line = raw[at + 1:at + 1 + stride]
+        if f == 0:
+            row = bytes(line)
+        elif f == 2:
+            row = _add_bytes(int.from_bytes(line, "little"), int.from_bytes(prev, "little"), low, high) \
+                .to_bytes(stride, "little")
+        elif f == 1:
+            x, shift = int.from_bytes(line, "little"), 8 * bpp
+            while shift < 8 * stride:  # a running sum of each channel, doubling the reach each time
+                x = _add_bytes(x, (x << shift) & full, low, high)
+                shift *= 2
+            row = x.to_bytes(stride, "little")
+        elif f == 3:
+            row = bytearray(line)
+            for i in range(min(bpp, stride)):
+                row[i] = (row[i] + (prev[i] >> 1)) & 255
+            for i in range(bpp, stride):
+                row[i] = (row[i] + ((row[i - bpp] + prev[i]) >> 1)) & 255
+        elif f == 4:
+            row = bytearray(line)
+            for i in range(min(bpp, stride)):
+                row[i] = (row[i] + prev[i]) & 255
+            for i in range(bpp, stride):
+                a, b, c = row[i - bpp], prev[i], prev[i - bpp]
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - c - c)
+                row[i] = (row[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        else:
+            yield None
+            return
+        yield row
+        prev = row
+
+
+def png_rows(data, max_pixels=MAX_PNG_PIXELS):
+    """A PNG's pixels row by row as 8-bit (rgb bytes, alpha bytes or None): (w, h, row iterator), or None for what is
+    not read here (bit depths under 8 except a palette's 8, a bad or oversized file). 16-bit samples keep their top
+    byte; an interlaced picture is put together first. The pixels are unpacked to at most the size the header says
+    (a small file that would unpack to more is refused: a 'decompression bomb')."""
+    info = png_info(data) if isinstance(data, (bytes, bytearray)) else data
     if not info:
         return None
     w, h, depth, ctype, interlace, plte, trns, idat = info
     channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(ctype)
-    if not channels or depth != 8 or interlace or w * h > max_pixels or not w or not h:
+    if not channels or depth not in (8, 16) or (ctype == 3 and depth != 8) or not w or not h \
+            or w * h > max_pixels or interlace not in (0, 1):
         return None
+    bpp = channels * depth // 8
+    passes = ADAM7 if interlace else [(0, 0, 1, 1)]
+    sizes = [(-(-(w - x0) // dx) if w > x0 else 0, -(-(h - y0) // dy) if h > y0 else 0) for x0, y0, dx, dy in passes]
+    expected = sum(ph * (pw * bpp + 1) for pw, ph in sizes if pw and ph)
+    d = zlib.decompressobj()
     try:
-        raw = zlib.decompress(idat)
+        raw = d.decompress(idat, expected + 1)
     except zlib.error:
         return None
-    stride = w * channels
-    if len(raw) < h * (stride + 1):
+    if len(raw) != expected or d.unconsumed_tail:
         return None
-    prev = bytearray(stride)
-    out = bytearray()
-    bpp = channels
-    for y in range(h):
-        f = raw[y * (stride + 1)]
-        line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
-        if f == 1:
-            for i in range(bpp, stride):
-                line[i] = (line[i] + line[i - bpp]) & 255
-        elif f == 2:
-            line = bytearray((a + b) & 255 for a, b in zip(line, prev))
-        elif f == 3:
-            for i in range(stride):
-                left = line[i - bpp] if i >= bpp else 0
-                line[i] = (line[i] + ((left + prev[i]) >> 1)) & 255
-        elif f == 4:
-            for i in range(stride):
-                a = line[i - bpp] if i >= bpp else 0
-                b = prev[i]
-                c = prev[i - bpp] if i >= bpp else 0
-                p = a + b - c
-                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
-        out += line
-        prev = line
-    if ctype == 2:
-        return w, h, bytes(out), None
-    if ctype == 6:
-        return w, h, bytes(b for i, b in enumerate(out) if i % 4 != 3), bytes(out[3::4])
-    if ctype == 0:
-        return w, h, bytes(v for v in out for _ in range(3)), None
-    if ctype == 4:
-        return w, h, bytes(v for v in out[0::2] for _ in range(3)), bytes(out[1::2])
-    # palette
-    pal = [tuple(plte[3 * i:3 * i + 3]) for i in range(len(plte) // 3)]
-    pix = bytearray()
-    for v in out:
-        pix += bytes(pal[v]) if v < len(pal) else b"\0\0\0"
-    alpha = bytes(trns[v] if v < len(trns) else 255 for v in out) if trns else None
-    return w, h, bytes(pix), alpha
+    stride = w * bpp
+
+    def full_rows():
+        if not interlace:
+            yield from unfilter(raw, h, stride, bpp)
+            return
+        img = bytearray(stride * h)
+        at = 0
+        for (x0, y0, dx, dy), (pw, ph) in zip(passes, sizes):
+            if not pw or not ph:
+                continue
+            pstride = pw * bpp
+            sub = raw[at:at + ph * (pstride + 1)]
+            at += ph * (pstride + 1)
+            for k, row in enumerate(unfilter(sub, ph, pstride, bpp)):
+                if row is None:
+                    yield None
+                    return
+                base = (y0 + k * dy) * stride + x0 * bpp
+                for ch in range(bpp):
+                    img[base + ch:base + ch + (pw - 1) * dx * bpp + 1:dx * bpp] = row[ch::bpp]
+        for y in range(h):
+            yield bytes(img[y * stride:(y + 1) * stride])
+
+    if ctype == 3:
+        pal = [tuple(plte[3 * i:3 * i + 3]) if 3 * i + 3 <= len(plte) else (0, 0, 0) for i in range(256)]
+        tables = [bytes(p[k] for p in pal) for k in range(3)]
+        alpha_table = bytes(trns[i] if i < len(trns) else 255 for i in range(256)) if trns else None
+
+    def pixels():
+        for row in full_rows():
+            if row is None:
+                raise ValueError("bad PNG filter")
+            if depth == 16:
+                row = row[0::2]
+            if ctype == 2:
+                yield bytes(row), None
+                continue
+            rgb = bytearray(3 * w)
+            if ctype == 6:
+                for k in range(3):
+                    rgb[k::3] = row[k::4]
+                yield bytes(rgb), bytes(row[3::4])
+            elif ctype == 4:
+                for k in range(3):
+                    rgb[k::3] = row[0::2]
+                yield bytes(rgb), bytes(row[1::2])
+            elif ctype == 0:
+                for k in range(3):
+                    rgb[k::3] = row
+                yield bytes(rgb), None
+            else:
+                row = bytes(row)
+                for k in range(3):
+                    rgb[k::3] = row.translate(tables[k])
+                yield bytes(rgb), (row.translate(alpha_table) if alpha_table else None)
+    return w, h, pixels()
+
+
+def png_decode(data, max_pixels=MAX_PNG_PIXELS):
+    """(w, h, rgb bytes, alpha bytes or None) of a PNG (8 or 16 bits, interlaced or not); None for anything else."""
+    got = png_rows(data, max_pixels)
+    if not got:
+        return None
+    w, h, rows = got
+    rgb, alpha = bytearray(), bytearray()
+    has_alpha = False
+    try:
+        for c, a in rows:
+            rgb += c
+            if a is not None:
+                has_alpha = True
+                alpha += a
+    except ValueError:
+        return None
+    return w, h, bytes(rgb), (bytes(alpha) if has_alpha else None)
 
 
 # --- PNG: drawing ----------------------------------------------------------------------------------------------
@@ -730,11 +883,11 @@ def to_png(c, scale=1.0):
 # --- The trace (office.log) ------------------------------------------------------------------------------------
 
 STEPS = {"chart_svg", "chart_png", "slide_png", "slides_pdf", "sheet_pdf", "pdftoppm", "libreoffice", "show",
-         "export", "chart_ref"}
-EVENTS = {"ok", "fail", "fallback"}
+         "export", "chart_ref", "slide_text"}
+EVENTS = {"ok", "fail", "fallback", "trim", "refuse"}
 WORDS = re.compile(r"[a-z0-9_]{1,24}")
 EXTRA = {"engine", "kind", "format", "why", "app"}
-NUMBERS = {"s", "pages", "bytes", "n"}
+NUMBERS = {"s", "pages", "bytes", "n", "of", "chars", "points", "cells", "pictures_lost", "layout_s"}
 
 
 def state_root():

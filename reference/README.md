@@ -394,3 +394,21 @@ What uses them:
 - **Sheets.** `export pdf` draws each tab as a table (smaller letters, then cut cells, when it is wide) and its
   charts after it; `show` shows each chart as a picture.
 
+Limits, after the review of 8 Dec 2026 (each with its test in `tests/test_office_render.py`):
+
+- **Linear text.** Lines break and labels are cut with a running width (each character measured once): a point of
+  100,000 characters lays out in milliseconds. A slide read from a file is drawn with at most 360 characters of
+  title, 600 of a point, 24 points and 2,400 characters in all (five times what `new` lets in); past that, '…'
+  (`trace` "trim").
+- **PNG read with a ceiling.** The pixels are unpacked to at most the size the header says (a small file that would
+  unpack to more is refused: no decompression bomb). Read here: 8 and 16 bits (the top byte), interlaced, every
+  colour type but those under 8 bits with transparency. In a PDF a PNG without transparency goes as it is (any
+  bit depth); one with transparency is read row by row into its colour and its mask, up to 16 million pixels
+  (a 4K screenshot in about 2 s). A picture the PDF still cannot carry is a framed box with its name: Slides then
+  asks LibreOffice for that PDF, and without it says which picture it was.
+- **Charts** draw at most 200 bars or points: more are averaged in runs (`draw.thin`). A chart put on a slide keeps
+  those 200 and the answer says so.
+- **A sheet's PDF** lays out only the cells that have something (the grid is lines), measures each once, and refuses
+  more than 50,000 filled cells or 300 pages (`TOO_BIG`: a CSV or Excel copy carries it all). Chart pictures in
+  the cache: the newest 64.
+

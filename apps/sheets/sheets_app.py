@@ -1242,6 +1242,10 @@ def export(sheet, format):
     elif format == "pdf":
         try:
             data = R.sheet_pdf(book, stem(path), O.shown, numeric, chart_points, chart_title)
+        except R.TooBig as e:
+            return fail("TOO_BIG", f"No PDF was made: '{stem(path)}' is too big for a PDF made here ({e.what}). A CSV "
+                                   "or Excel copy carries it all; or a PDF of a smaller sheet (part of its rows). The "
+                                   "sheet itself is as it was.", {"sheet": stem(path)})
         except (ValueError, ArithmeticError, IndexError, KeyError) as e:
             draw.trace("fail", "export", engine="python", format="pdf", app="sheets", error=e)
             return fail("PDF_FAILED", f"The PDF could not be made ({type(e).__name__}). The sheet itself is as it was.",

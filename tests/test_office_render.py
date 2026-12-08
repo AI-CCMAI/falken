@@ -417,3 +417,339 @@ class PagedViewTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- The review of 8 Dec 2026: limits, speed and pictures --------------------------------------------------
+
+def chunk(tag, body):
+    return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF)
+
+
+def png_file(w, h, depth, ctype, rows, interlace=False, filters=(0, 1, 2, 3, 4), plte=b"", trns=b""):
+    """A PNG written the long way (each filter done by hand, Adam7 by hand): rows are lists of samples."""
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype]
+    nb = depth // 8
+    bpp = channels * nb
+
+    def raw_bytes(sub):
+        out, prev, k = bytearray(), None, 0
+        for samples in sub:
+            line = b"".join(v.to_bytes(nb, "big") for v in samples)
+            prev = prev if prev is not None else bytes(len(line))
+            f = filters[k % len(filters)]
+            k += 1
+            enc = bytearray()
+            for i, x in enumerate(line):
+                a = line[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                if f == 0:
+                    pred = 0
+                elif f == 1:
+                    pred = a
+                elif f == 2:
+                    pred = b
+                elif f == 3:
+                    pred = (a + b) // 2
+                else:
+                    p = a + b - c
+                    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                    pred = a if pa <= pb and pa <= pc else b if pb <= pc else c
+                enc.append((x - pred) & 255)
+            out += bytes([f]) + enc
+            prev = line
+        return bytes(out)
+    if interlace:
+        data = b""
+        for x0, y0, dx, dy in draw.ADAM7:
+            sub = [[rows[y][x * channels + ch] for x in range(x0, w, dx) for ch in range(channels)]
+                   for y in range(y0, h, dy)]
+            if sub and sub[0]:
+                data += raw_bytes(sub)
+    else:
+        data = raw_bytes(rows)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, depth, ctype, 0, 0, int(interlace)))
+            + (chunk(b"PLTE", plte) if plte else b"") + (chunk(b"tRNS", trns) if trns else b"")
+            + chunk(b"IDAT", zlib.compress(data)) + chunk(b"IEND", b""))
+
+
+def old_wrap(text, size, width):
+    """How lines were broken before (trying every cut): the new way must break at the same places."""
+    lines = []
+    for para in str(text).split("\n"):
+        words = para.split()
+        if not words:
+            lines.append("")
+            continue
+        cur = ""
+        for w in words:
+            trial = (cur + " " + w) if cur else w
+            if draw.measure(trial, size) <= width:
+                cur = trial
+                continue
+            if cur:
+                lines.append(cur)
+            while draw.measure(w, size) > width and len(w) > 1:
+                k = len(w)
+                while k > 1 and draw.measure(w[:k], size) > width:
+                    k -= 1
+                lines.append(w[:k])
+                w = w[k:]
+            cur = w
+        lines.append(cur)
+    return lines
+
+
+class ReviewLimitsTest(unittest.TestCase):
+    def test_wrap_and_ellipsis_are_linear_and_cut_where_they_did(self):
+        import random
+        import time
+        rnd = random.Random(8)
+        alphabet = "abcdefghijklmnopqrstuvwxyzñáéíóú€ WWWiii.."
+        for _ in range(150):
+            text = "".join(rnd.choice(alphabet) for _ in range(rnd.randint(0, 160)))
+            width = rnd.choice([30, 80, 200])
+            # float sums in another order can differ in the last bit: compare away from a tie
+            self.assertEqual(draw.wrap(text, 12, width + 1e-9), old_wrap(text, 12, width + 1e-9), text)
+            cut = draw.ellipsis(text, 10, width)
+            self.assertLessEqual(draw.measure(cut, 10), width + 1e-6)
+        for n in (2000, 50000):
+            t = time.monotonic()
+            lines = draw.wrap("x" * n, 24, 600)
+            self.assertLess(time.monotonic() - t, 1.0)
+            self.assertEqual("".join(lines), "x" * n)
+            self.assertTrue(all(draw.measure(t_, 24) <= 600 for t_ in lines))
+            t = time.monotonic()
+            self.assertTrue(draw.ellipsis("y" * n, 10, 100).endswith("…"))
+            self.assertLess(time.monotonic() - t, 1.0)
+
+    def test_png_kinds_read_here(self):
+        import random
+        rnd = random.Random(3)
+        for depth, ctype in ((8, 0), (8, 2), (8, 3), (8, 4), (8, 6), (16, 0), (16, 2), (16, 4), (16, 6)):
+            for interlace in (False, True):
+                w, h = 11, 9
+                ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype]
+                top = 7 if ctype == 3 else (1 << depth) - 1
+                rows = [[rnd.randint(0, top) for _ in range(w * ch)] for _ in range(h)]
+                plte = bytes(rnd.randint(0, 255) for _ in range(24)) if ctype == 3 else b""
+                trns = bytes([0, 128, 255, 7]) if ctype == 3 else b""
+                png = png_file(w, h, depth, ctype, rows, interlace, plte=plte, trns=trns)
+                got = draw.png_decode(png)
+                self.assertIsNotNone(got, (depth, ctype, interlace))
+                gw, gh, rgb, alpha = got
+                hi = (lambda v: v >> 8) if depth == 16 else (lambda v: v)
+                want_rgb, want_a = bytearray(), bytearray()
+                for r in rows:
+                    for x in range(w):
+                        px = [hi(v) for v in r[x * ch:(x + 1) * ch]] if ctype != 3 else r[x:x + 1]
+                        if ctype == 3:
+                            want_rgb += plte[3 * px[0]:3 * px[0] + 3]
+                            want_a.append(trns[px[0]] if px[0] < len(trns) else 255)
+                        elif ctype in (0, 4):
+                            want_rgb += bytes([px[0]] * 3)
+                            if ctype == 4:
+                                want_a.append(px[1])
+                        else:
+                            want_rgb += bytes(px[:3])
+                            if ctype == 6:
+                                want_a.append(px[3])
+                self.assertEqual((gw, gh, rgb), (w, h, bytes(want_rgb)), (depth, ctype, interlace))
+                self.assertEqual(alpha, bytes(want_a) if want_a else None, (depth, ctype, interlace))
+
+    def test_a_decompression_bomb_is_refused_without_unpacking_it(self):
+        import resource
+        import time
+        bomb = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(bytes(300 << 20), 9)) + chunk(b"IEND", b""))
+        before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        t = time.monotonic()
+        self.assertIsNone(draw.png_decode(bomb))
+        self.assertLess(time.monotonic() - t, 1.0)
+        self.assertLess(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before, 50 << 10)  # (KB) not 300 MB
+        short = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0))
+                 + chunk(b"IDAT", zlib.compress(bytes(20))) + chunk(b"IEND", b""))
+        self.assertIsNone(draw.png_decode(short))
+        # one with transparency must be read here to go in a PDF: refused, named, drawn as a box
+        rgba_bomb = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(bytes(300 << 20), 9)) + chunk(b"IEND", b""))
+        c = draw.Canvas(50, 50)
+        c.image(0, 0, 50, 50, rgba_bomb, "bomb.png")
+        failed = []
+        self.assertTrue(pdf_objects(pdf.write([c], failed=failed)))
+        self.assertEqual(failed, ["bomb.png"])
+
+    def test_pngs_the_pdf_carries(self):
+        import random
+        rnd = random.Random(5)
+        w, h = 6, 5
+        rgb16 = png_file(w, h, 16, 2, [[rnd.randint(0, 65535) for _ in range(3 * w)] for _ in range(h)])
+        rgba16 = png_file(w, h, 16, 6, [[rnd.randint(0, 65535) for _ in range(4 * w)] for _ in range(h)])
+        inter = png_file(w, h, 8, 2, [[rnd.randint(0, 255) for _ in range(3 * w)] for _ in range(h)], True)
+        opaque = png_file(w, h, 8, 6, [[rnd.randint(0, 255) if i % 4 != 3 else 255 for i in range(4 * w)]
+                                       for _ in range(h)])
+        grey1 = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 2, 1, 0, 0, 0, 0))
+                 + chunk(b"IDAT", zlib.compress(b"\0\xaa\0\x55")) + chunk(b"IEND", b""))
+        for name, png, want in (("rgb16", rgb16, b"/BitsPerComponent 16"), ("rgba16", rgba16, b"/SMask"),
+                                ("inter", inter, b"/ColorSpace /DeviceRGB"), ("grey1", grey1, b"/BitsPerComponent 1"),
+                                ("opaque", opaque, b"/ColorSpace /DeviceRGB")):
+            c = draw.Canvas(40, 40)
+            c.image(0, 0, 40, 40, png, name)
+            failed = []
+            objs = pdf_objects(pdf.write([c], failed=failed))
+            self.assertEqual(failed, [], name)
+            images = [b for b in objs.values() if b"/Subtype /Image" in b]
+            self.assertTrue(any(want in b for b in images), name)
+            if name == "opaque":  # all of it opaque: no mask
+                self.assertFalse(any(b"/SMask" in b for b in images))
+            if name == "inter":
+                body = next(b for b in images if b"/DeviceRGB" in b)
+                self.assertEqual(stream_of(body), draw.png_decode(inter)[2])
+        # a transparent picture of 1 bit is not read here: named, and drawn as a framed box
+        trns1 = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 2, 1, 0, 0, 0, 0))
+                 + chunk(b"tRNS", b"\0\0") + chunk(b"IDAT", zlib.compress(b"\0\xaa\0\x55")) + chunk(b"IEND", b""))
+        c = draw.Canvas(40, 40)
+        c.image(0, 0, 40, 40, trns1, "dots.png")
+        c.image(0, 0, 40, 40, trns1, "dots.png")
+        failed = []
+        pdf.write([c], failed=failed)
+        self.assertEqual(failed, ["dots.png"])
+
+    def test_big_transparent_png_goes_into_the_pdf(self):
+        w, h = 2600, 1700  # 4.4 million pixels: more than the drawing on the screen reads
+        line = b"\0" + b"\x20\x40\x60\x80" * w
+        png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+               + chunk(b"IDAT", zlib.compress(line * h)) + chunk(b"IEND", b""))
+        c = draw.Canvas(400, 300)
+        c.image(0, 0, 400, 300, png, "screenshot.png")
+        failed = []
+        objs = pdf_objects(pdf.write([c], failed=failed))
+        self.assertEqual(failed, [])
+        self.assertTrue(any(b"/SMask" in b for b in objs.values()))
+
+    def test_charts_thin_out_many_points(self):
+        import time
+        pts = [(f"d{i}", float(i % 7)) for i in range(5000)]
+        thin = draw.thin(pts, 200)
+        self.assertEqual(len(thin), 200)
+        self.assertEqual(thin[0], ("d0", sum(i % 7 for i in range(25)) / 25))
+        self.assertEqual(draw.thin(pts[:50], 200), pts[:50])
+        for kind in ("line", "bar"):
+            t = time.monotonic()
+            draw.to_png(draw.chart_canvas(kind, "t", pts, 480, 300), 2)
+            self.assertLess(time.monotonic() - t, 3.0, kind)
+
+    def test_a_huge_point_in_a_file_is_cut_before_it_is_drawn(self):
+        import time
+        for text in ("x" * 100000, ("word " * 20000).strip()):
+            deck = {"title": "t", "look": "plain",
+                    "slides": [{"kind": "points", "title": "T" * 5000, "notes": "",
+                                "points": [(1, text)] + [(2, "p")] * 500}]}
+            read = slides.read_odp(slides.odp_bytes(deck))
+            self.assertTrue(read["own"])
+            t = time.monotonic()
+            data = slides.deck_pdf(read)
+            self.assertLess(time.monotonic() - t, 3.0)
+            self.assertTrue(data.startswith(b"%PDF"))
+            s = slides.drawn(read["slides"][0])
+            self.assertLessEqual(sum(len(t_) for _, t_ in s["points"]), slides.DRAW_CHARS)
+            self.assertLessEqual(len(s["points"]), slides.DRAW_POINTS)
+            self.assertTrue(s["points"][-1][1].endswith("…") and s["title"].endswith("…"))
+        small = {"kind": "points", "title": "T", "notes": "", "points": [(1, "a"), (2, "b")]}
+        self.assertEqual(slides.drawn(small), small)
+
+
+class ReviewAppsTest(SlidesWithChartsTest):
+    def test_a_long_chart_is_averaged_and_said(self):
+        rows = "\n".join(f"day {i} | {i % 17}" for i in range(450))
+        self.good("sheets.new", title="Daily", columns="Day, Amount", rows=rows)
+        self.good("sheets.chart", sheet="Daily", kind="line", values="Amount", labels="Day")
+        r = self.good("slides.new", title="Year", slides="## All\n![](sheets://Daily/chart)")
+        self.assertIn("450 points", r.hint or "")
+        self.assertIn(f"averaged into {slides.MAX_CHART_POINTS}", r.hint)
+        deck = slides.load(self.path("Documents", "year.odp"))
+        pic = deck["slides"][1]["picture"]
+        self.assertEqual(len(pic["chart"]["points"]), slides.MAX_CHART_POINTS)
+        self.assertNotIn("averaged", pic)
+        r = self.good("slides.add", presentation="year", slides="## Again\n![](sheets://Daily/chart)")
+        self.assertIn("450 points", r.hint or "")
+
+    def test_a_picture_the_pdf_cannot_carry_is_named_or_given_to_libreoffice(self):
+        dots = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 2, 1, 0, 0, 0, 0))
+                + chunk(b"tRNS", b"\0\0") + chunk(b"IDAT", zlib.compress(b"\0\xaa\0\x55")) + chunk(b"IEND", b""))
+        with open(self.path("Pictures", "dots.png"), "wb") as fh:
+            fh.write(dots)
+        self.good("slides.new", title="Dots", slides="## Dots\n- a point\n![](dots)")
+        r = self.good("slides.export", presentation="dots", format="pdf")
+        self.assertEqual(r.data["made_by"], "falken")
+        self.assertIn("'dots.png' could not be put in the PDF", r.hint)
+        self.assertIn("LibreOffice is not there", r.hint)
+        fake = self.path("convert.py")
+        with open(fake, "w") as fh:
+            fh.write("import os, sys, json\nsrc, out = sys.argv[1], sys.argv[sys.argv.index('--out') + 1]\n"
+                     "p = os.path.join(out, os.path.splitext(os.path.basename(src))[0] + '.pdf')\n"
+                     "open(p, 'wb').write(b'%PDF-1.4 from the box\\n%%EOF\\n')\n"
+                     "print(json.dumps({'ok': True, 'data': {'output': p}}))\n")
+        os.environ["FALKEN_CONVERT"] = json.dumps([sys.executable, fake])
+        r = self.good("slides.export", presentation="dots", format="pdf")
+        self.assertEqual(r.data["made_by"], "libreoffice")
+        self.assertIn("so LibreOffice made this PDF", r.hint)
+        with open(r.data["path"], "rb") as fh:
+            self.assertIn(b"from the box", fh.read())
+        with open(os.path.join(self.env["FALKEN_STATE"], "office.log")) as fh:
+            events = [json.loads(x) for x in fh]
+        self.assertTrue(any(e["step"] == "libreoffice" and e["event"] == "fallback" and e.get("pictures_lost") == 1
+                            for e in events), events)
+
+    def test_a_sheet_too_big_for_a_pdf_is_refused_and_a_far_cell_costs_nothing(self):
+        import time
+        sys.path.insert(0, os.path.join(ROOT, "apps", "sheets"))
+        import sheets_odf as O
+        import sheets_render as R
+        book = O.Workbook()
+        sh = O.Sheet("S")
+        book.sheets.append(sh)
+        sh.put(1, 1, O.Cell("text", "a"))
+        sh.put(2000, 50, O.Cell("number", 5.0))
+        t = time.monotonic()
+        data = R.sheet_pdf(book, "x", O.shown, lambda c: c.kind == "number", lambda s, c: [], lambda s, c: "")
+        self.assertLess(time.monotonic() - t, 3.0)
+        self.assertTrue(data.startswith(b"%PDF"))
+        sh.put(20000, 3, O.Cell("number", 1.0))
+        with self.assertRaises(R.TooBig) as e:
+            R.sheet_pdf(book, "x", O.shown, lambda c: True, lambda s, c: [], lambda s, c: "")
+        self.assertIn(f"more than {R.MAX_PDF_PAGES} pages", e.exception.what)
+        many = O.Sheet("M")
+        for i in range(R.MAX_PDF_CELLS + 1):
+            many.cells[(1 + i // 10, 1 + i % 10)] = O.Cell("number", 1.0)
+        book.sheets = [many]
+        with self.assertRaises(R.TooBig) as e:
+            R.sheet_pdf(book, "x", O.shown, lambda c: True, lambda s, c: [], lambda s, c: "")
+        self.assertIn("filled cells", e.exception.what)
+        far = O.Workbook()
+        tab = O.Sheet("Long")
+        far.sheets.append(tab)
+        tab.put(1, 1, O.Cell("text", "Amount"))
+        tab.put(20000, 1, O.Cell("number", 1.0))
+        with open(self.path("Documents", "long.ods"), "wb") as fh:
+            fh.write(O.to_bytes(far, "Long"))
+        r = self.call("sheets.export", sheet="long", format="pdf")
+        self.assertEqual(r.code, "TOO_BIG", host.as_dict(r))
+        self.assertIn("A CSV or Excel copy carries it all", host.as_dict(r)["hint"])
+        self.assertFalse(os.path.exists(self.path("Documents", "long.pdf")))
+
+    def test_the_chart_cache_is_pruned_and_names_its_parts(self):
+        sys.path.insert(0, os.path.join(ROOT, "apps", "sheets"))
+        import sheets_render as R
+        old = R.KEEP_CHARTS
+        R.KEEP_CHARTS = 3
+        try:
+            for i in range(6):
+                R.chart_png("bar", f"t{i}", [("a", 1.0), ("b", float(i))])
+                os.utime(R.chart_png("bar", f"t{i}", [("a", 1.0), ("b", float(i))]), (1000 + i, 1000 + i))
+            R.prune(R.cache_dir(), 3)
+        finally:
+            R.KEEP_CHARTS = old
+        names = os.listdir(R.cache_dir())
+        self.assertEqual(len([n for n in names if n.startswith("chart-")]), 3)
+        self.assertFalse([n for n in names if n.endswith(".part")])

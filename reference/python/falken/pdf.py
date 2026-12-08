@@ -15,6 +15,7 @@ import zlib
 from . import draw, ttf
 
 PRODUCER = "Falken Office"
+MAX_PNG_PIXELS = 16_000_000   # a PNG that must be read here (transparency, interlaced) and is bigger is not carried
 
 
 def num(v):
@@ -79,6 +80,7 @@ class Writer:
         self.objects = []          # bytes of each object, numbered from 1
         self.fonts = {}            # bold -> FontUse
         self.images = {}           # sha -> (object number, name)
+        self.failed = []           # the names of the pictures drawn as a box (they could not be carried)
 
     def add(self, body=b""):
         self.objects.append(body)
@@ -121,31 +123,51 @@ class Writer:
         return self.images[key]
 
     def png(self, data):
+        """A PNG as an image: its compressed pixels as they are when the PDF can undo its filters (no transparency,
+        not interlaced, any bit depth), else read here row by row, the colour and the transparency (an SMask) each
+        compressed as they come."""
         info = draw.png_info(data)
         if not info:
             return None
         w, h, depth, ctype, interlace, plte, trns, idat = info
-        if depth == 8 and not interlace and not trns and ctype in (0, 2, 3):
+        depths = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8)}.get(ctype, ())
+        if depth in depths and not interlace and not trns and w and h and (plte or ctype != 3):
             colors = 3 if ctype == 2 else 1
-            parms = f"/DecodeParms << /Predictor 15 /Colors {colors} /BitsPerComponent 8 /Columns {w} >> "
+            parms = f"/DecodeParms << /Predictor 15 /Colors {colors} /BitsPerComponent {depth} /Columns {w} >> "
             if ctype == 3:
                 pal = self.stream(plte, compress=False)
                 space = f"[/Indexed /DeviceRGB {len(plte) // 3 - 1} {pal} 0 R]"
             else:
                 space = "/DeviceRGB" if ctype == 2 else "/DeviceGray"
             return self.stream(idat, f"/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace {space} "
-                                     f"/BitsPerComponent 8 /Filter /FlateDecode {parms}", compress=False)
-        pic = draw.png_decode(data)
-        if not pic:
+                                     f"/BitsPerComponent {depth} /Filter /FlateDecode {parms}", compress=False)
+        got = draw.png_rows(info, MAX_PNG_PIXELS)
+        if not got:
             return None
-        w, h, pix, alpha = pic
+        w, h, rows = got
+        colour_z, alpha_z = zlib.compressobj(6), zlib.compressobj(6)
+        colour_out, alpha_out = [], []
+        has_alpha, opaque = False, True
+        try:
+            for c, a in rows:
+                colour_out.append(colour_z.compress(c))
+                if a is not None:
+                    has_alpha = True
+                    opaque = opaque and a.count(255) == len(a)
+                    alpha_out.append(alpha_z.compress(a))
+        except ValueError:
+            return None
+        colour_out.append(colour_z.flush())
         smask = ""
-        if alpha is not None:
-            m = self.stream(alpha, f"/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray "
-                                   "/BitsPerComponent 8 ")
+        if has_alpha and not opaque:
+            alpha_out.append(alpha_z.flush())
+            m = self.stream(b"".join(alpha_out), f"/Type /XObject /Subtype /Image /Width {w} /Height {h} "
+                                                 "/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode ",
+                            compress=False)
             smask = f"/SMask {m} 0 R "
-        return self.stream(pix, f"/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB "
-                                f"/BitsPerComponent 8 {smask}")
+        return self.stream(b"".join(colour_out), f"/Type /XObject /Subtype /Image /Width {w} /Height {h} "
+                                                 f"/ColorSpace /DeviceRGB /BitsPerComponent 8 {smask}"
+                                                 "/Filter /FlateDecode ", compress=False)
 
     # --- a page ---
     def content(self, c, images_used):
@@ -189,6 +211,7 @@ class Writer:
                     images_used[img[1]] = img[0]
                     out.append(f"q {num(w)} 0 0 {num(h)} {num(x)} {num(H - y - h)} cm /{img[1]} Do Q")
                 else:
+                    self.failed.append(name or "picture")
                     box = draw.Canvas(c.w, c.h, bg=None)
                     size = max(8.0, min(h / 10, w / 14))
                     box.rect(x, y, w, h, fill="#e8e8e8", stroke="#9a9a9a", width=1)
@@ -234,8 +257,9 @@ class Writer:
         return refs
 
 
-def write(canvases, title=""):
-    """The PDF's bytes: one page per canvas."""
+def write(canvases, title="", failed=None):
+    """The PDF's bytes: one page per canvas. `failed`, a list, gets the names of the pictures that could not be
+    carried (each drawn as a framed box with its name)."""
     wr = Writer()
     catalog = wr.add()
     pages = wr.add()
@@ -273,6 +297,8 @@ def write(canvases, title=""):
     out += f"xref\n0 {len(wr.objects) + 1}\n0000000000 65535 f \n".encode()
     for off in offsets:
         out += f"{off:010d} 00000 n \n".encode()
+    if failed is not None:
+        failed.extend(dict.fromkeys(wr.failed))
     out += (f"trailer\n<< /Size {len(wr.objects) + 1} /Root {catalog} 0 R /Info {info} 0 R >>\n"
             f"startxref\n{xref}\n%%EOF\n").encode()
     return bytes(out)
