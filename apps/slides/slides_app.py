@@ -1466,8 +1466,20 @@ QUOTE = re.compile(r"^\s*>\s?(.*)$")
 # with '|', the separator row too)
 TABLE_ROW = re.compile(r"^\s*(?:[-*+•–]\s+)?\|(.*?)\|?\s*$")
 TABLE_RULE = re.compile(r"^:?-{1,}:?$")
-PIC = re.compile(r"^\s*!\[([^\]]*)\]\(([^)]+)\)\s*$")
+# A picture: '![](a photo)', also written as a point ('- ![](sheets://Sales/chart)': demo of 8 Dec 2026, the chart
+# came out as the words of a point) or inside one (the picture taken out, the words kept)
+PIC = re.compile(r"^\s*(?:(?:[-*+•–]|\d{1,3}[.)])\s+)?!\[([^\]]*)\]\(([^)]+)\)\s*$")
+INLINE_PIC = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
 NUMBERED = re.compile(r"^(?:slide|diapositiva|dia)\s*\d+\s*[:.\-–]\s*", re.I)
+
+
+def chart_in_point(line):
+    """The match of a sheet's chart written inside a point ('- Sales ![](sheets://Sales/chart)'), not in backticks;
+    else None. Any other picture inside a point stays its words ('an image is written ![alt](x.png)')."""
+    for m in INLINE_PIC.finditer(line):
+        if m.group(2).strip().lower().startswith("sheets://") and line.count("`", 0, m.start()) % 2 == 0:
+            return m
+    return None
 
 
 def inline(text):
@@ -1513,6 +1525,10 @@ def parse_slides(text):
             if text_:
                 cur["points"].append((1, text_))
         else:
+            ip = chart_in_point(line)
+            if ip:
+                pics[len(slides) - 1] = ip.group(2).strip()
+                line = line[:ip.start()] + line[ip.end():]
             m = ITEM.match(line)
             text_ = inline(m.group(2) if m else line)
             level = 2 if m and len(m.group(1).replace("\t", "    ")) >= 2 and cur["points"] else 1
@@ -1932,7 +1948,9 @@ def new(title, slides="", subtitle="", look="plain", **kw):
             "file": f"{os.path.basename(os.path.normpath(documents_dir()))}/{pid}.odp"}
     if lost:
         data["lost"] = lost
-    return ok(data, say=f"Presentation '{shown(title)}' made: {n} slide{'' if n == 1 else 's'}.",
+    data["on_screen"] = False
+    return ok(data, say=f"Presentation '{shown(title)}' made: {n} slide{'' if n == 1 else 's'}. It is not on the "
+                        "screen: slides.show puts it there.",
               hint=" ".join(hint) or None, undo={"call": "delete", "args": {"presentation": pid}})
 
 
@@ -2003,7 +2021,9 @@ def change(presentation, slide, title=None, points=None, notes=None, picture=Non
 
 
 @app.capability(
-    risk="modify", description="add one or more slides to a presentation",
+    risk="modify", description="add one or more slides to a presentation the user named, or the one this "
+                                "conversation is working on. When they did not say which presentation, make a new "
+                                "one (slides.new) or ask: never add to another presentation on a guess",
     params={"presentation": PRESENTATION, "slides": SLIDES_MD,
             "after": {**SLIDE, "description": "the number of the slide they go after; without it, at the end"}},
     required=["presentation", "slides"], postcondition=WRITTEN, undo=True)

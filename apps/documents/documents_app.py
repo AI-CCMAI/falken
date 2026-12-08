@@ -881,9 +881,10 @@ def new(title, text="", look="plain", **kw):
     rev = write_doc(path, title, blocks, layout)
     did = doc_id(path)
     say = f"Document '{shown(title)}' written." if not source else f"Document '{shown(title)}' made from '{shown(source)}'."
-    data = {"id": did, "title": shown(title), "rev": rev, "parts": len(blocks)}
+    data = {"id": did, "title": shown(title), "rev": rev, "parts": len(blocks), "on_screen": False}
     if extra:
         data["notice"] = extra
+    say += " It is not on the screen: documents.show puts it there."
     return ok(data, say=say + (" " + extra if extra else ""), hint=extra and "Tell the user: " + extra,
               undo={"call": "delete", "args": {"document": did}})
 
