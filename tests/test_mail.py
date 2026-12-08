@@ -304,6 +304,32 @@ class SendTest(Sandbox):
         self.assertEqual(r.code, "CONFIRM_REQUIRED")
         self.assertIn("jgomez@example.org", r.data["will"])
 
+    def test_a_person_with_two_addresses_is_asked_about_not_guessed(self):
+        """A card written by Contacts: accents folded, and one name with two emails is one person, two addresses."""
+        self.inbox()
+        self.good("mail.recent")
+        os.makedirs(os.path.join(self.home, "Contacts"))
+        with open(os.path.join(self.home, "Contacts", "contacts.vcf"), "w", encoding="utf-8", newline="") as fh:
+            fh.write("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana García López\r\nEMAIL;TYPE=INTERNET:ana@example.org\r\n"
+                     "EMAIL;TYPE=INTERNET:ana.g@work.example\r\nUID:x\r\nEND:VCARD\r\n")
+        r = self.call("mail.send", to="ana garcia", text="Hola")
+        self.assertEqual(r.code, "AMBIGUOUS", host.as_dict(r))
+        self.assertIn("more than one address", r.hint)
+        self.assertEqual(len(r.data["people"]), 2)
+        r = self.call("mail.send", to="ana.g@work.example", text="Hola")
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+
+    def test_two_people_of_the_same_name_are_several_people_not_one_with_two_addresses(self):
+        self.inbox()
+        self.good("mail.recent")
+        os.makedirs(os.path.join(self.home, "Contacts"))
+        with open(os.path.join(self.home, "Contacts", "contacts.vcf"), "w", encoding="utf-8", newline="") as fh:
+            fh.write("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana García\r\nEMAIL:ana1@example.org\r\nEND:VCARD\r\n"
+                     "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana García\r\nEMAIL:ana2@example.org\r\nEND:VCARD\r\n")
+        r = self.call("mail.send", to="Ana García", text="Hola")
+        self.assertEqual(r.code, "AMBIGUOUS")
+        self.assertIn("Several people", r.hint)
+
     def test_reply_goes_to_the_sender_and_shows_reply_to(self):
         self.inbox()
         self.good("mail.recent")
