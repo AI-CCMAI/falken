@@ -404,6 +404,69 @@ class EditTest(unittest.TestCase):
             self.assertNotIn(word, raw)
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
 
+    def test_remove_location_also_from_xmp_and_iptc(self):
+        """A place can be outside the GPS directory: XMP (tag 700, in a TIFF or in a JPEG's Exif) and IPTC. The copy
+        never takes them, and the answer says the location was removed."""
+        xmp = (b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+               b'<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="40,25.0N"/></rdf:RDF>'
+               b'</x:xmpmeta>')
+        ex = Image.Exif()
+        ex[700] = xmp
+        ex[33723] = b"\x1c\x02\x5a\x00\x06Madrid"
+        ex[34377] = b"8BIM-Madrid"
+        buf = io.BytesIO()
+        picture().save(buf, "JPEG", exif=ex.tobytes())
+        self.put("Viaje/IMG_0800.jpg", buf.getvalue())
+        buf = io.BytesIO()
+        picture().save(buf, "TIFF", tiffinfo={700: xmp})
+        self.put("Escaneos/scan_0900.tif", buf.getvalue())
+        for words, copy, asked in (("viaje", "Viaje/IMG_0800-edited.jpg", True),
+                                   ("escaneos", "Escaneos/scan_0900-edited.png", True),
+                                   ("viaje", "Viaje/IMG_0800-edited.jpg", False)):
+            args = {"remove_location": True} if asked else {"light": "more"}
+            r = self.good("photos.edit", photo=words, start_over=True, **args)
+            with open(os.path.join(self.pics, copy), "rb") as fh:
+                data = fh.read()
+            for leak in (b"GPSLatitude", b"Madrid", b"8BIM", b"xmpmeta"):
+                self.assertNotIn(leak, data, (copy, leak))
+            self.assertEqual(r.data["location"], "removed", copy)
+            if asked:
+                self.assertIn("location removed", r.say)
+        # the TIFF's own structure (strips) is not carried as if it were the photo's description
+        self.assertNotIn(0x0111, opened(os.path.join(self.pics, "Escaneos/scan_0900-edited.png")).getexif())
+
+    def test_only_photo_formats_are_decoded(self):
+        self.put("Raro/IMG_0950.jpg", b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\nshowpage\n")
+        self.assertEqual(self.call("photos.edit", photo="raro", light="more").code, "CANNOT_READ")
+
+    def test_writing_safely(self):
+        # A new name is linked, never replaced: something put there meanwhile stays as it was
+        planted = self.put("Otros/planted.jpg", b"not ours")
+        with self.assertRaises(FileExistsError):
+            photos.write_new(planted, b"ours")
+        with open(planted, "rb") as fh:
+            self.assertEqual(fh.read(), b"not ours")
+        self.assertEqual([f for f in os.listdir(os.path.dirname(planted)) if f.endswith(".tmp")], [])
+        # A failure is said without the user's folders
+        self.assertEqual(photos.why(PermissionError(13, "Permission denied", "/home/ana/Fotos/x.jpg")),
+                         "Permission denied")
+        self.assertNotIn("/", photos.why(OSError("/home/ana/Fotos/x.jpg is odd")))
+        # A copy someone changed is no longer taken for ours: editing it is editing it as a photo of its own
+        self.good("photos.edit", photo="lighthouse", crop="square")
+        with open(self.copy(), "ab") as fh:
+            fh.write(b"changed")
+        self.assertEqual(photos.original_of(self.copy())[0], self.copy())
+        # A photo that grew past the limit after it was looked at is refused, not read whole
+        old = photos.MAX_PHOTO
+        photos.MAX_PHOTO = 100
+        try:
+            h = photos.load_history(photos.edit_id(self.photo), self.photo)
+            with self.assertRaises(pe.EditError) as e:
+                photos.make_copy(h)
+            self.assertEqual(e.exception.code, "TOO_BIG")
+        finally:
+            photos.MAX_PHOTO = old
+
     def test_without_pillow(self):
         saved = pe.Image
         pe.Image = None

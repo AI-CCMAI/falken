@@ -22,6 +22,7 @@ import unicodedata
 try:
     from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
     Image.MAX_IMAGE_PIXELS = None  # (the size is checked here, with a sentence, before decoding)
+    Image.init()  # every reader registered, so that the formats a photo may be read as can be named (MPO, WebP...)
 except ImportError:  # pragma: no cover - the image without Pillow
     Image = None
 
@@ -308,12 +309,12 @@ def described(step):
 # --- Steps into a picture -------------------------------------------------------------------------
 
 def open_picture(data):
-    """(the picture upright, its Exif, its ICC profile, its format) from a photo's bytes. EditError if it
+    """(the picture upright, its Exif, its ICC profile, its format, a place outside its GPS?) from a photo's bytes. EditError if it
     cannot be read or is too big."""
     if Image is None:
         raise EditError("NO_ENGINE", "Editing needs Pillow, which this system does not have.")
     try:
-        img = Image.open(io.BytesIO(data))
+        img = Image.open(io.BytesIO(data), formats=["JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF"])  # (an MPO is read by the JPEG reader)
         w, h = img.size
         if w * h > MAX_PIXELS:
             raise EditError("TOO_BIG", f"The photo is {w}x{h}: more than {MAX_PIXELS // 1_000_000} million pixels "
@@ -321,6 +322,7 @@ def open_picture(data):
         fmt = (img.format or "").upper()
         exif = img.getexif()
         icc = img.info.get("icc_profile")
+        elsewhere = location_elsewhere(exif, img.info)
         img.load()
     except EditError:
         raise
@@ -335,7 +337,7 @@ def open_picture(data):
             img = flat
         else:
             img = img.convert("RGB")
-    return img, exif, icc, fmt
+    return img, exif, icc, fmt, elsewhere
 
 
 def straight_box(w, h, deg):
@@ -471,14 +473,47 @@ def apply(img, step):
     raise EditError("BAD_STEP", f"unknown step {op}")
 
 
+# The tags of the first directory a copy keeps: what describes the photo (camera, date, author, resolution, the
+# Windows title and comments). Nothing else: XMP (700), IPTC (33723) and Photoshop's block (34377) can hold the
+# place it was taken; sub-directories other than Exif's and GPS's (0x014A, 0x8773 ICC) and a TIFF's strips and
+# tiles are the file's own structure, not the photo's description.
+IFD0_KEPT = {0x010E, 0x010F, 0x0110, 0x0112, 0x011A, 0x011B, 0x0128, 0x0131, 0x0132, 0x013B, 0x8298,
+             0x9C9B, 0x9C9C, 0x9C9D, 0x9C9E, 0x9C9F}
+LOCATION_WORDS = (b"GPSLatitude", b"GPSLongitude", b"GPSPosition", b"photoshop:City", b"Iptc4xmpCore:Location",
+                  b"Iptc4xmpExt:LocationShown", b"Iptc4xmpExt:LocationCreated")
+
+
+def location_elsewhere(exif, info):
+    """Whether the photo carries a place outside the Exif GPS directory: in XMP (in the Exif block's tag 700 or
+    a JPEG's own XMP segment) or in IPTC (city, place, province, country: datasets 2:90 to 2:101). The copy never
+    takes them (IFD0_KEPT), so such a place is always removed."""
+    blobs = [exif.get(700), info.get("xmp"), info.get("XML:com.adobe.xmp")]
+    for b in blobs:
+        if isinstance(b, str):
+            b = b.encode("utf-8", "replace")
+        if isinstance(b, (bytes, bytearray)) and any(w in b for w in LOCATION_WORDS):
+            return True
+    iptc = exif.get(33723)
+    if isinstance(iptc, (bytes, bytearray)):
+        i = 0
+        while i + 5 <= len(iptc):
+            if iptc[i] != 0x1C:
+                break
+            rec, ds, n = iptc[i + 1], iptc[i + 2], int.from_bytes(iptc[i + 3:i + 5], "big")
+            if rec == 2 and 90 <= ds <= 101 and n:
+                return True
+            i += 5 + n
+    return False
+
+
 def kept_exif(exif, no_gps):
-    """The Exif to write in the copy: upright, without the thumbnail and the maker's notes, and without the GPS
-    position if the user asked. A fresh block is built, so that nothing Pillow keeps aside comes back."""
+    """The Exif to write in the copy: upright, only the tags of IFD0_KEPT, without the thumbnail and the maker's
+    notes, and without the GPS position if the user asked. A fresh block is built, so that nothing Pillow keeps
+    aside comes back."""
     out = Image.Exif()
     for tag, value in exif.items():
-        if tag in (TAG_EXIF, TAG_GPS):
-            continue
-        out[tag] = value
+        if tag in IFD0_KEPT:
+            out[tag] = value
     if TAG_ORIENTATION in out:
         out[TAG_ORIENTATION] = 1
     sub = {k: v for k, v in exif.get_ifd(TAG_EXIF).items() if k != TAG_MAKERNOTE and k != 0xA005}
@@ -548,7 +583,7 @@ def fit(img, fmt, exif, icc, kb):
 def render(data, steps, out):
     """The edited copy: (its bytes, {"w", "h", "format", "kb", "gps": kept|removed|none, "met": size reached?}).
     out: {"format": jpeg|png|webp|None (the original's), "side", "kb", "factor", "no_gps"}."""
-    img, exif, icc, fmt = open_picture(data)
+    img, exif, icc, fmt, elsewhere = open_picture(data)
     for step in steps:
         img = apply(img, step)
     w, h = img.size
@@ -568,6 +603,9 @@ def render(data, steps, out):
         body, img, met = fit(img, fmt_out, ex, icc, out["kb"])
     else:
         body, met = encode(img, fmt_out, ex, icc), True
-    gps = "none" if not exif.get_ifd(TAG_GPS) else "removed" if out.get("no_gps") else "kept"
+    if exif.get_ifd(TAG_GPS):
+        gps = "removed" if out.get("no_gps") else "kept"
+    else:
+        gps = "removed" if elsewhere else "none"
     return body, {"w": img.size[0], "h": img.size[1], "format": fmt_out, "kb": max(1, round(len(body) / 1024)),
                   "gps": gps, "met": met, "from_format": fmt.lower() or "?"}

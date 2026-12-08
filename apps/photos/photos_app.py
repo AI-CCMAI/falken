@@ -1446,6 +1446,11 @@ def traced(event):
     return wrap
 
 
+def why(e):
+    """An error said without the paths it may carry (a folder of the user's): its system reason, or a fixed word."""
+    return e.strerror if isinstance(e, OSError) and e.strerror else "the folder could not be written"
+
+
 def edit_id(original):
     return hashlib.sha1(os.path.abspath(original).encode("utf-8", "surrogateescape")).hexdigest()[:16]
 
@@ -1504,7 +1509,7 @@ def ours(h):
 def original_of(path):
     """(the photo an edited copy was made from, its id) or (the path itself, its id)."""
     for hid, h in all_histories():
-        if h.get("output") == path:
+        if h.get("output") == path and ours(h):
             return h["original"], hid
     return path, edit_id(path)
 
@@ -1629,6 +1634,22 @@ def place_for(original, fmt, h):
     raise OSError("no free name for the edited copy")
 
 
+def write_new(path, data):
+    """Writes a file that must not be there: through a name nobody can guess, then linked to its own name, which
+    fails if anything is there by then (a file put there meanwhile is never replaced). OSError if it is."""
+    tmp = f"{path}.{secrets.token_hex(6)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.link(tmp, path)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 def remove_ours(h):
     """Takes away the edited copy, if it is still the one written here (a copy someone changed stays)."""
     if h.get("output") and ours(h):
@@ -1648,10 +1669,16 @@ def make_copy(h):
         raise pe.EditError("NOT_FOUND", "That is not a photo file of its own (a link?).")
     if st.st_size > MAX_PHOTO:
         raise pe.EditError("TOO_BIG", f"The photo is more than {MAX_PHOTO >> 20} MB: it is not edited here.")
-    body, info = pe.render(read_bytes(original), h["steps"], h["out"])
+    data = read_bytes(original, MAX_PHOTO + 1)
+    if len(data) > MAX_PHOTO:  # (it grew after it was looked at)
+        raise pe.EditError("TOO_BIG", f"The photo is more than {MAX_PHOTO >> 20} MB: it is not edited here.")
+    body, info = pe.render(data, h["steps"], h["out"])
     path = place_for(original, info["format"], h)
     old = h.get("output") if h.get("output") != path else None
-    write_file(path, body)
+    if path == h.get("output") and ours(h):
+        write_file(path, body)  # our own copy, checked: replaced in place
+    else:
+        write_new(path, body)
     if old and ours(h):
         os.remove(old)
     h["output"], h["sha"] = path, hashlib.sha256(body).hexdigest()
@@ -1777,7 +1804,7 @@ def edit(photo=None, crop=None, rotate=None, straighten=None, flip=None, light=N
                 h["output"], h["sha"] = None, None
                 save_history(hid, h)
             except OSError as e:
-                return fail("CANNOT_WRITE", f"The edited copy could not be taken away: {e}")
+                return fail("CANNOT_WRITE", f"The edited copy could not be taken away: {why(e)}.")
             note_editing(original)
             return ok({"id": hid, "photo": edit_rel(original), "edits": [], "sha": "", "exists": False},
                       say=f"Back to {shown(os.path.basename(original), 60)} as it is: the edited copy is gone.",
@@ -1794,7 +1821,7 @@ def edit(photo=None, crop=None, rotate=None, straighten=None, flip=None, light=N
     except pe.EditError as e:
         return fail(e.code, str(e))
     except OSError as e:
-        return fail("CANNOT_WRITE", f"The edited copy could not be written: {e}")
+        return fail("CANNOT_WRITE", f"The edited copy could not be written: {why(e)}.")
     note_editing(original)
     done = [pe.described(st) for st in steps]
     if out.get("factor") or out.get("side") or out.get("kb"):
@@ -1870,7 +1897,7 @@ def edit_revert(id, state):
     except pe.EditError as e:
         return fail(e.code, str(e))
     except OSError as e:
-        return fail("CANNOT_WRITE", f"The edited copy could not be put back: {e}")
+        return fail("CANNOT_WRITE", f"The edited copy could not be put back: {why(e)}.")
     note_editing(h["original"])
     edits = all_edits(h)
     return ok({"id": id, "photo": edit_rel(h["original"]), "edited": edit_rel(written), "edits": edits,
