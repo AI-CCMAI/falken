@@ -112,6 +112,8 @@ class NewsSites:
                 key = self.path.lstrip("/")
                 sites.hits.append(key)
                 r = sites.routes.get(key)
+                if r is None and "?" in key:  # (a route without its query answers any query)
+                    r = sites.routes.get(key.split("?", 1)[0])
                 if r is None:
                     self.send_response(404)
                     self.send_header("Content-Length", "0")

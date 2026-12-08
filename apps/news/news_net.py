@@ -312,10 +312,10 @@ class _Watchdog:
         self.timer.cancel()
 
 
-def fetch(url, deadline=None, timeout=FEED_TIMEOUT):
+def fetch(url, deadline=None, timeout=FEED_TIMEOUT, user_agent=None, accept=None):
     """GET url: {"data", "url" (the last after redirects), "type", "redirects"}. NewsError on every failure:
     TIMEOUT, TOO_BIG, NOT_PUBLIC, NO_SUCH_SITE, BAD_ADDRESS, TOO_MANY_REDIRECTS, SITE_ERROR (an HTTP status),
-    CONNECTION (refused, reset, TLS)."""
+    CONNECTION (refused, reset, TLS). Weather and Maps use it too, with their own user_agent and accept."""
     end = time.monotonic() + timeout
     if deadline is not None:
         end = min(end, deadline)
@@ -338,8 +338,8 @@ def fetch(url, deadline=None, timeout=FEED_TIMEOUT):
             try:
                 conn.putrequest("GET", target, skip_host=True, skip_accept_encoding=True)
                 conn.putheader("Host", host if port in (80, 443) else f"{host}:{port}")
-                conn.putheader("User-Agent", USER_AGENT)
-                conn.putheader("Accept", ACCEPT)
+                conn.putheader("User-Agent", user_agent or USER_AGENT)
+                conn.putheader("Accept", accept or ACCEPT)
                 conn.putheader("Accept-Encoding", "gzip")
                 conn.putheader("Connection", "close")
                 conn.endheaders()

@@ -136,6 +136,17 @@ def state(name):
     return os.path.join(net.state_dir(), name)
 
 
+def weather_line():
+    """The morning weather line, when the person asked Weather for it and has a home place (None otherwise, and when
+    Weather is not there or does not answer: the briefing goes on without it)."""
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "weather"))
+        import weather_core
+        return weather_core.morning_line()
+    except Exception:
+        return None
+
+
 def plural(n, one, many=None):
     return f"{n} {one if n == 1 else (many or one + 's')}"
 
@@ -696,6 +707,9 @@ def brief(topic=None, aloud=False):
         data["also_read"] = [x["name"] for x in extra]
     if use_ready:
         data["prepared_at"] = datetime.fromtimestamp(ready["at"]).strftime("%H:%M")
+    line = None if topic else weather_line()
+    if line:
+        data["weather"] = line
     if aloud:
         data["read_aloud"] = True
     net.trace("ok", "brief", time.monotonic() - started, total, sources=len(sources + extra), failed=len(failed),
@@ -707,6 +721,8 @@ def brief(topic=None, aloud=False):
                if topic else "The sources have no stories from the last day and a half.")
         return ok(data, say="No news found." if not failed else "The news could not be read.", hint=why)
     hint = outside_hint()
+    if line:
+        hint += " Start with data.weather, the weather line the user asked for, in one short sentence."
     if failed:
         hint += " Some sources could not be read: say so in one short sentence."
     if extra:
@@ -1314,7 +1330,7 @@ def prepare(s, sources, t):
     keep = [dict(i) for _, part in arranged for i in part]
     failed = failed_sources(sources, results)
     return {"day": today(t), "at": t, "items": keep, "count": len(keep), "failed": len(failed),
-            "told": False, "notified": False}
+            "told": False, "notified": False, "weather": weather_line()}
 
 
 def tick(clock=None):
@@ -1429,6 +1445,8 @@ def ready_note(limit=12):
         write_json(state("told.json"), {"at": ready["at"]})
         at = datetime.fromtimestamp(ready["at"]).strftime("%H:%M")
         lines = [("Noticias de las {at}" if s["lang"] == "es" else "News of {at}").format(at=at)]
+        if ready.get("weather"):
+            lines.append("  " + ready["weather"])
         n = 0
         for sec in sections:
             if not sec["items"]:
