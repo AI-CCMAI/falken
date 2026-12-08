@@ -1,0 +1,8 @@
+{
+  "name": "videos",
+  "description": "the user's videos and films (Videos, Downloads, USB). To play one full screen by name or date, pause, skip, go to a minute, volume, next, subtitles, audio language, stop; it remembers where each was left",
+  "command": [
+    "python3",
+    "{dir}/videos/videos_app.py"
+  ]
+}
