@@ -1,5 +1,1 @@
-{
-  "name": "maps",
-  "description": "maps and routes (mapa, dónde está, cómo llego, ruta, distancia): finding a place or address on OpenStreetMap, opening it on the map in the browser, and the distance and time between two places on foot, by car or by bike with a link to see the route",
-  "command": ["python3", "{dir}/maps/maps_app.py"]
-}
+{"name": "maps", "description": "maps and routes (mapa, ruta): find a place, open it, distance and time on foot, by car or by bike", "command": ["python3", "{dir}/maps/maps_app.py"]}

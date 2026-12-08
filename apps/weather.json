@@ -1,5 +1,1 @@
-{
-  "name": "weather",
-  "description": "the weather (tiempo, lluvia, temperatura, pronóstico): right now, today, tomorrow or this week, at home or at any place, whether it will rain; setting the home place by name; a weather line at the top of the news briefing",
-  "command": ["python3", "{dir}/weather/weather_app.py"]
-}
+{"name": "weather", "description": "the weather (tiempo, lluvia): now, tomorrow, the week, at home or at a place; home place; a weather line in the news", "command": ["python3", "{dir}/weather/weather_app.py"]}

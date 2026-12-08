@@ -67,6 +67,52 @@ class NewsError(Exception):
         self.hint = hint
 
 
+def locale():
+    """(language, region) of the system: NEWS_LOCALE (tests), LC_ALL, LC_MESSAGES, LANG (es_ES.UTF-8), and the time
+    zone for the region when the language's own does not say it."""
+    raw = os.environ.get("NEWS_LOCALE") or os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or \
+        os.environ.get("LANG") or ""
+    m = re.match(r"([a-z]{2})(?:[_-]([A-Za-z]{2}))?", raw)
+    lang = m.group(1) if m and m.group(1) != "c" else None
+    region = m.group(2).upper() if m and m.group(2) else None
+    tz_region = TIMEZONES.get(timezone())
+    if lang is None and tz_region:
+        lang = REGION_LANG.get(tz_region)
+    if region is None or (tz_region and REGION_LANG.get(tz_region) == lang and not os.environ.get("NEWS_LOCALE")):
+        region = tz_region or region
+    return lang or "en", region
+
+
+def timezone():
+    tz = os.environ.get("TZ") or ""
+    if tz.startswith(":"):
+        tz = tz[1:]
+    if not tz:
+        try:
+            tz = os.readlink("/etc/localtime").split("zoneinfo/", 1)[-1]
+        except OSError:
+            try:
+                with open("/etc/timezone") as fh:
+                    tz = fh.read().strip()
+            except OSError:
+                tz = ""
+    if tz.startswith("America/Argentina/"):
+        return "America/Argentina/Buenos_Aires"
+    return tz
+
+
+TIMEZONES = {"Europe/Madrid": "ES", "Atlantic/Canary": "ES", "Africa/Ceuta": "ES", "America/Mexico_City": "MX",
+             "America/Monterrey": "MX", "America/Tijuana": "MX", "America/Cancun": "MX", "America/Merida": "MX",
+             "America/Argentina/Buenos_Aires": "AR", "America/Buenos_Aires": "AR", "America/Bogota": "CO",
+             "America/Santiago": "CL", "America/New_York": "US", "America/Chicago": "US", "America/Denver": "US",
+             "America/Los_Angeles": "US", "America/Phoenix": "US", "America/Anchorage": "US", "Pacific/Honolulu": "US",
+             "Europe/London": "GB", "Europe/Paris": "FR", "Europe/Berlin": "DE", "Europe/Rome": "IT",
+             "Europe/Lisbon": "PT", "Atlantic/Madeira": "PT", "Atlantic/Azores": "PT", "America/Sao_Paulo": "BR",
+             "America/Fortaleza": "BR", "America/Manaus": "BR", "America/Recife": "BR"}
+REGION_LANG = {"ES": "es", "MX": "es", "AR": "es", "CO": "es", "CL": "es", "US": "en", "GB": "en", "FR": "fr",
+               "DE": "de", "IT": "it", "PT": "pt", "BR": "pt"}
+
+
 # --- Where things are --------------------------------------------------------------------------------------
 
 def falken_state():

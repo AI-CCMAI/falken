@@ -11,6 +11,7 @@ name, no address. Nothing is looked up by IP address.
 import os
 import re
 import sys
+import threading
 import time
 import unicodedata
 import urllib.parse
@@ -26,7 +27,7 @@ FORECAST = "https://api.open-meteo.com/v1/forecast"
 FORECAST_CACHE = 30 * 60        # seconds a forecast is used again instead of fetched
 GEOCODE_CACHE = 24 * 3600
 MAX_CACHE = 40
-BUDGET = 12.0                   # seconds one call may take (the host waits 30)
+BUDGET = 12.0                   # seconds one call may take in all (the host waits 30)
 LINE_BUDGET = 5.0               # seconds the morning line may take inside a briefing
 
 # WMO weather codes (Open-Meteo): (English, Spanish)
@@ -52,7 +53,8 @@ def fold(text):
 
 
 def words(code, lang):
-    en, es = WMO.get(code, ("unknown weather", "tiempo desconocido"))
+    en, es = WMO.get(code, ("unknown weather", "tiempo desconocido")) if isinstance(code, int) else \
+        ("unknown weather", "tiempo desconocido")
     return es if lang == "es" else en
 
 
@@ -125,12 +127,16 @@ def geocode(name, lang, country=None, deadline=None):
         wn.trace(LOG, "fail", "geocode", time.monotonic() - started, error=e, status=getattr(e, "status", 0))
         raise
     out = []
-    for r in (data.get("results") or []) if isinstance(data, dict) else []:
+    results = data.get("results") if isinstance(data, dict) else None
+    for r in results if isinstance(results, list) else []:
         try:
-            if code and str(r.get("country_code", "")).upper() != code:
+            if not isinstance(r, dict) or not r.get("name"):
+                continue
+            cc = str(r.get("country_code") or "")
+            if code and cc.upper() != code:
                 continue
             out.append({"name": wn.nn.cut(r["name"], 60), "admin1": wn.nn.cut(r.get("admin1") or "", 60),
-                        "country": wn.nn.cut(r.get("country") or "", 60), "country_code": str(r.get("country_code", "")),
+                        "country": wn.nn.cut(r.get("country") or "", 60), "country_code": cc,
                         "lat": round(float(r["latitude"]), 4), "lon": round(float(r["longitude"]), 4),
                         "tz": str(r.get("timezone") or "")})
         except (KeyError, TypeError, ValueError):
@@ -149,13 +155,32 @@ def label(p):
     return ", ".join(parts)
 
 
+def check_forecast(data):
+    """ServiceError BAD_ANSWER unless this is a forecast: dicts for now and the days, the days' dates a list of dates."""
+    try:
+        if not isinstance(data, dict) or not isinstance(data.get("daily"), dict) or \
+                not isinstance(data.get("current"), dict):
+            raise ValueError
+        days = data["daily"].get("time")
+        if not isinstance(days, list) or not days:
+            raise ValueError
+        for d in days:
+            date.fromisoformat(d)
+    except (ValueError, TypeError):
+        raise wn.ServiceError("BAD_ANSWER", "The weather service sent something that is not a forecast.") from None
+
+
 def forecast_raw(p, u, deadline=None):
     """Open-Meteo's answer for a place in these units, from the cache when it is under 30 minutes old."""
     key = f"f:{p['lat']:.2f},{p['lon']:.2f},{u['temperature']},{u['wind']},{u['rain']}"
     got = cached(key, FORECAST_CACHE)
     if got is not None:
-        wn.trace(LOG, "ok", "forecast", n=len(got.get("daily", {}).get("time", [])), cached=True)
-        return got
+        try:
+            check_forecast(got)
+            wn.trace(LOG, "ok", "forecast", n=len(got["daily"]["time"]), cached=True)
+            return got
+        except wn.ServiceError:
+            pass
     started = time.monotonic()
     q = urllib.parse.urlencode({
         "latitude": f"{p['lat']:.2f}", "longitude": f"{p['lon']:.2f}",
@@ -165,13 +190,11 @@ def forecast_raw(p, u, deadline=None):
         "precipitation_unit": u["rain"]}, safe=",")
     try:
         data = wn.get_json(f"{FORECAST}?{q}", deadline)
-        if not isinstance(data, dict) or not isinstance(data.get("daily"), dict) or \
-                not isinstance(data.get("current"), dict):
-            raise wn.ServiceError("BAD_ANSWER", "The weather service sent something that is not a forecast.")
+        check_forecast(data)
     except wn.ServiceError as e:
         wn.trace(LOG, "fail", "forecast", time.monotonic() - started, error=e, status=getattr(e, "status", 0))
         raise
-    wn.trace(LOG, "ok", "forecast", time.monotonic() - started, n=len(data["daily"].get("time", [])), cached=False)
+    wn.trace(LOG, "ok", "forecast", time.monotonic() - started, n=len(data["daily"]["time"]), cached=False)
     remember(key, data)
     return data
 
@@ -192,7 +215,7 @@ def place_for(place, lang, deadline=None):
 
 def rain_verdict(chance, amount, u):
     """"yes", "possible" or "no" for a day, from the chance of rain and the amount (in the unit asked)."""
-    mm = (amount or 0) * (25.4 if u["rain"] == "inch" else 1)
+    mm = (amount if isinstance(amount, (int, float)) else 0) * (25.4 if u["rain"] == "inch" else 1)
     chance = chance if chance is not None else 0
     if chance >= 60 or mm >= 5:
         return "yes"
@@ -205,19 +228,29 @@ def day_row(d, i, u, lang):
     day = date.fromisoformat(d["time"][i])
 
     def at(k):
-        v = d.get(k) or []
-        return v[i] if i < len(v) else None
+        v = d.get(k)
+        v = v[i] if isinstance(v, list) and i < len(v) else None
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
     chance, amount = at("precipitation_probability_max"), at("precipitation_sum")
     return {"date": day.isoformat(), "weekday": WEEKDAYS[day.weekday()], "weather": words(at("weather_code"), lang),
             "max": at("temperature_2m_max"), "min": at("temperature_2m_min"), "rain": rain_verdict(chance, amount, u),
             "rain_chance": chance, "rain_amount": amount}
 
 
+def num(v, unit=""):
+    return None if v is None or isinstance(v, (dict, list, str, bool)) else f"{v}{unit}"
+
+
 def day_text(r, u):
     rain = {"yes": "rain likely", "possible": "rain possible", "no": "no rain"}[r["rain"]]
-    chance = f", {r['rain_chance']}% chance" if r["rain_chance"] is not None else ""
-    return (f"{r['weekday']} {r['date']}: {r['weather']}, {r['min']}{u['t']} to {r['max']}{u['t']}, {rain}{chance}"
-            f" ({r['rain_amount']} {u['r']})")
+    temps = " to ".join(x for x in (num(r["min"], u["t"]), num(r["max"], u["t"])) if x)
+    bits = [x for x in (r["weather"], temps, rain,
+                        num(r["rain_chance"], "% chance"), num(r["rain_amount"], " " + u["r"])) if x]
+    return f"{r['weekday']} {r['date']}: " + ", ".join(bits)
+
+
+DAYNAMES = {"monday": 0, "lunes": 0, "tuesday": 1, "martes": 1, "wednesday": 2, "miercoles": 2, "thursday": 3,
+            "jueves": 3, "friday": 4, "viernes": 4, "saturday": 5, "sabado": 5, "sunday": 6, "domingo": 6}
 
 
 def parse_when(when):
@@ -235,26 +268,39 @@ def parse_when(when):
         return "week", 0
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", w):
         return "date", w
-    raise wn.ServiceError("BAD_ARGS", "Say when: now, today, tomorrow, week, or a date as YYYY-MM-DD (within seven days).")
+    if w in ("weekend", "this weekend", "el fin de semana", "fin de semana", "este fin de semana", "finde",
+             "este finde"):
+        return "weekend", 0
+    w = re.sub(r"^(this |on |next |el |este |proximo |el proximo )+", "", w)
+    if w in DAYNAMES:
+        return "weekday", DAYNAMES[w]
+    raise wn.ServiceError("BAD_ARGS", "Say when: now, today, tomorrow, a weekday, the weekend, week, or a date as "
+                                      "YYYY-MM-DD (within seven days).")
+
+
+def deadline_for():
+    return time.monotonic() + BUDGET
 
 
 def now_data(place=None, deadline=None):
+    deadline = deadline or deadline_for()
     lang, region = wn.locale()
     u = units(region)
     p = place_for(place, lang, deadline)
     raw = forecast_raw(p, u, deadline)
     c = raw["current"]
-    code = c.get("weather_code")
     data = {"place": label(p), "units": {"temperature": u["t"], "wind": u["w"], "rain": u["r"]},
             "temperature": c.get("temperature_2m"), "feels_like": c.get("apparent_temperature"),
-            "weather": words(code, lang), "wind": c.get("wind_speed_10m"), "rain_now": c.get("precipitation"),
-            "time": c.get("time")}
-    say = (f"Now in {data['place']}: {data['temperature']}{u['t']} (feels like {data['feels_like']}{u['t']}), "
-           f"{data['weather']}, wind {data['wind']} {u['w']}.")
-    return data, say
+            "weather": words(c.get("weather_code"), lang), "wind": c.get("wind_speed_10m"),
+            "rain_now": c.get("precipitation"), "time": c.get("time")}
+    bits = [x for x in (num(data["temperature"], u["t"]),
+                        f"feels like {num(data['feels_like'], u['t'])}" if num(data["feels_like"]) else None,
+                        data["weather"], f"wind {num(data['wind'], ' ' + u['w'])}" if num(data["wind"]) else None) if x]
+    return data, f"Now in {data['place']}: " + ", ".join(bits) + "."
 
 
 def forecast_data(when=None, place=None, deadline=None):
+    deadline = deadline or deadline_for()
     lang, region = wn.locale()
     u = units(region)
     kind, which = parse_when(when)
@@ -263,7 +309,8 @@ def forecast_data(when=None, place=None, deadline=None):
     p = place_for(place, lang, deadline)
     raw = forecast_raw(p, u, deadline)
     d = raw["daily"]
-    n = len(d.get("time", []))
+    n = len(d["time"])
+    weekday = [date.fromisoformat(x).weekday() for x in d["time"]]
     if kind == "date":
         if which not in d["time"]:
             raise wn.ServiceError("OUT_OF_RANGE", "The forecast covers today and the next six days only.")
@@ -272,8 +319,16 @@ def forecast_data(when=None, place=None, deadline=None):
         if which >= n:
             raise wn.ServiceError("OUT_OF_RANGE", "The forecast has no such day.")
         idx = [which]
+    elif kind == "weekday":
+        idx = [i for i in range(n) if weekday[i] == which][:1]
+    elif kind == "weekend":
+        idx = [i for i in range(n) if weekday[i] >= 5]
+        if not idx:
+            raise wn.ServiceError("OUT_OF_RANGE", "The forecast has no weekend day.")
     else:
         idx = list(range(n))
+    if not idx:
+        raise wn.ServiceError("OUT_OF_RANGE", "The forecast has no such day.")
     rows = [day_row(d, i, u, lang) for i in idx]
     data = {"place": label(p), "units": {"temperature": u["t"], "wind": u["w"], "rain": u["r"]}, "days": rows}
     say = f"Weather in {data['place']}:\n" + "\n".join(day_text(r, u) for r in rows)
@@ -283,24 +338,40 @@ def forecast_data(when=None, place=None, deadline=None):
 
 # --- The morning line of the news briefing -------------------------------------------------------------------------
 
-def morning_line():
-    """One line for the top of the news briefing, in the system's language, or None (not asked for, no home place, or
-    the service did not answer: the briefing goes on without it). Never raises."""
+def morning_line(lang=None):
+    """One line for the top of the news briefing, in `lang` (the news settings' language; the system's when None), or
+    None (not asked for, no home place, or the service did not answer: the briefing goes on without it). Never
+    raises, and ends after LINE_BUDGET seconds, the name look-up included."""
     try:
         s = load()
         if not s["morning"] or not s["home"]:
             return None
-        lang, region = wn.locale()
-        u = units(region)
+        lang = lang or wn.locale()[0]
+        u = units(wn.locale()[1])
         raw = forecast_raw(s["home"], u, time.monotonic() + LINE_BUDGET)
         r = day_row(raw["daily"], 0, u, lang)
         rain = {"es": {"yes": "lluvia probable", "possible": "puede llover", "no": "sin lluvia"},
                 "en": {"yes": "rain likely", "possible": "rain possible", "no": "no rain"}}["es" if lang == "es" else "en"]
         head = "Tiempo en" if lang == "es" else "Weather in"
-        to = "a" if lang == "es" else "to"
-        line = f"{head} {s['home']['name']}: {r['weather']}, {r['min']}{u['t']} {to} {r['max']}{u['t']}, {rain[r['rain']]}."
+        temps = (f"{num(r['min'], u['t'])} {'a' if lang == 'es' else 'to'} {num(r['max'], u['t'])}"
+                 if num(r["min"]) and num(r["max"]) else "")
+        line = f"{head} {s['home']['name']}: " + ", ".join(x for x in (r["weather"], temps, rain[r["rain"]]) if x) + "."
         wn.trace(LOG, "ok", "line", code="ADDED")
         return line
     except Exception as e:  # (the news come anyway; the trace has the kind)
         wn.trace(LOG, "fail", "line", error=e)
         return None
+
+
+def morning_line_later(lang=None):
+    """Starts morning_line in a thread of its own, so that it runs while the news are fetched; returns get(): the line
+    when it is ready, or None once LINE_BUDGET seconds have passed since the start (the thread is left behind)."""
+    box = []
+    end = time.monotonic() + LINE_BUDGET
+    t = threading.Thread(target=lambda: box.append(morning_line(lang)), daemon=True)
+    t.start()
+
+    def get():
+        t.join(max(0.0, end - time.monotonic()))
+        return box[0] if box else None
+    return get

@@ -57,20 +57,19 @@ class Sandbox(unittest.TestCase):
                     "FALKEN_STATE": os.path.join(t, "state"), "FALKEN_RUNTIME": os.path.join(t, "run"),
                     "FALKEN_VIEW_CMD": "none", "XDG_CACHE_HOME": os.path.join(t, "cache"), "NEWS_LOCALE": "es_ES",
                     "TZ": "Europe/Madrid"}
-        keys = list(self.env) + ["NEWS_TEST_SERVER", "NEWS_NOW", "WEATHER_LOCALE", "LANG", "LC_ALL", "LC_MESSAGES"]
+        keys = list(self.env) + ["NEWS_TEST_SERVER", "NEWS_NOW", "NEWS_LOCALE", "MAPS_TEST_GAP", "LANG", "LC_ALL", "LC_MESSAGES"]
         self.old = {k: os.environ.get(k) for k in keys}
-        for k in ("NEWS_NOW", "WEATHER_LOCALE", "LANG", "LC_ALL", "LC_MESSAGES"):
+        for k in ("NEWS_NOW", "LANG", "LC_ALL", "LC_MESSAGES"):
             os.environ.pop(k, None)
         os.environ.update(self.env)
         os.environ["NEWS_NOW"] = str(MORNING)
         time.tzset()
         self.srv = news_fake.NewsSites().start()
         os.environ["NEWS_TEST_SERVER"] = self.srv.url
-        self.gap = maps_app.MIN_GAP
-        maps_app.MIN_GAP = 0.0
+        os.environ["MAPS_TEST_GAP"] = "0"     # (the apps run as processes of their own: the environment is what reaches them)
 
     def tearDown(self):
-        maps_app.MIN_GAP = self.gap
+        os.environ.pop("MAPS_TEST_GAP", None)
         self.srv.stop()
         for k, v in self.old.items():
             if v is None:
@@ -153,14 +152,14 @@ class Weather(Sandbox):
     def test_units_follow_the_locale(self):
         self.home()
         self.json(FCST, forecast(temp=45.3))
-        os.environ["WEATHER_LOCALE"] = "en_US"
+        os.environ["NEWS_LOCALE"] = "en_US"
         r = self.call("weather", "now")
         self.assertEqual(r.data["units"], {"temperature": "°F", "wind": "mph", "rain": "in"})
         self.assertTrue(any("temperature_unit=fahrenheit" in h and "precipitation_unit=inch" in h
                             for h in self.hits(FCST)))
-        os.environ["WEATHER_LOCALE"] = "en_GB"
+        os.environ["NEWS_LOCALE"] = "en_GB"
         self.assertEqual(self.call("weather", "now").data["units"]["wind"], "mph")
-        os.environ["WEATHER_LOCALE"] = "es_ES"
+        os.environ["NEWS_LOCALE"] = "es_ES"
         self.assertEqual(self.call("weather", "now").data["units"], {"temperature": "°C", "wind": "km/h", "rain": "mm"})
 
     def test_cache_30_minutes(self):
@@ -222,7 +221,7 @@ class MorningLine(Sandbox):
         self.assertEqual(self.call("weather", "morning").code, "OK")
         self.assertEqual(weather_core.morning_line(),
                          "Tiempo en Madrid: casi despejado, 2.0°C a 12.0°C, sin lluvia.")
-        os.environ["WEATHER_LOCALE"] = "en_GB"
+        os.environ["NEWS_LOCALE"] = "en_GB"
         self.assertEqual(weather_core.morning_line(), "Weather in Madrid: mostly clear, 2.0°C to 12.0°C, no rain.")
         self.call("weather", "morning", {"off": True})
         self.assertIsNone(weather_core.morning_line())
@@ -309,7 +308,7 @@ class Maps(Sandbox):
         self.assertEqual(wn.rate_wait(path, 1.0, lambda: t[0], sleep), 0.0)
 
     def test_two_searches_of_a_route_are_a_second_apart_for_real(self):
-        maps_app.MIN_GAP = 1.0
+        os.environ.pop("MAPS_TEST_GAP")
         self.json(NOMI, json.dumps(self.SOL).encode())
         t0 = time.time()
         self.call("maps", "lookup", {"query": "Sol"})
@@ -338,7 +337,7 @@ class Maps(Sandbox):
         self.json(base, json.dumps({"code": "NoRoute", "routes": []}).encode())
         self.assertEqual(self.call("maps", "route", {"origin": "A", "destination": "B"}).code, "NO_ROUTE")
         self.json(base, self.route_answer(16093.44, 7200))
-        os.environ["WEATHER_LOCALE"] = "en_US"
+        os.environ["NEWS_LOCALE"] = "en_US"
         r = self.call("maps", "route", {"origin": "A", "destination": "B"})
         self.assertEqual((r.data["distance"], r.data["time"]), ("10 mi", "2 h"))
 
@@ -387,6 +386,155 @@ class Maps(Sandbox):
         self.assertIn('"mode": "walk"', log)
         for word in ("Sol", "Atocha", "40.4", "3.70", "Madrid"):
             self.assertNotIn(word, log)
+
+
+class Limits(Sandbox):
+    """A service that is slow or says odd things never holds up or breaks the caller."""
+
+    def home(self):
+        self.json(GEO, geo(MADRID))
+        self.assertTrue(self.call("weather", "set_home", {"place": "Madrid"}).ok)
+
+    def test_a_slow_forecast_ends_at_the_call_budget(self):
+        self.home()
+        self.srv.slow("https://" + FCST, 4, forecast())
+        old = weather_core.BUDGET
+        weather_core.BUDGET = 0.8
+        try:
+            t = time.monotonic()
+            with self.assertRaises(wn.ServiceError) as c:
+                weather_core.now_data()
+            self.assertEqual(c.exception.code, "TIMEOUT")
+            self.assertLess(time.monotonic() - t, 2.5)
+        finally:
+            weather_core.BUDGET = old
+
+    def test_a_slow_weather_line_does_not_hold_up_the_news(self):
+        import news_app as na
+        self.home()
+        self.call("weather", "morning")
+        self.srv.slow("https://" + FCST, 5, forecast())
+        self.srv.feed("https://feeds.example/es", [{"title": "El Gobierno aprueba los presupuestos", "hours_ago": 1,
+                                                    "link": "https://example.es/p"}])
+        self.assertTrue(self.call("news", "add", {"sources": "https://feeds.example/es"}).ok)
+        old = weather_core.LINE_BUDGET
+        weather_core.LINE_BUDGET = 0.7
+        try:
+            t = time.monotonic()
+            r = na.brief()
+            took = time.monotonic() - t
+        finally:
+            weather_core.LINE_BUDGET = old
+        self.assertTrue(r.ok)
+        self.assertNotIn("weather", r.data)
+        self.assertLess(took, 3.0)
+
+    def test_the_prepared_briefing_is_not_asked_again(self):
+        import news_app as na
+        self.home()
+        self.call("weather", "morning")
+        self.json(FCST, forecast())
+        self.srv.feed("https://feeds.example/es", [{"title": "El Gobierno aprueba los presupuestos", "hours_ago": 1,
+                                                    "link": "https://example.es/p"}])
+        self.call("news", "add", {"sources": "https://feeds.example/es"})
+        s = na.load_settings()
+        na.write_json(na.state("ready.json"), dict(na.prepare(s, na.my_sources(s), MORNING), at=time.time(),
+                                                   day=na.today()))
+        before = len(self.hits(FCST))
+        r = na.brief()
+        self.assertIn("Tiempo en Madrid", r.data["weather"])
+        self.assertEqual(len(self.hits(FCST)), before)
+
+    def test_the_line_speaks_the_language_of_the_news_settings(self):
+        self.home()
+        self.call("weather", "morning")
+        self.json(FCST, forecast())
+        os.environ["NEWS_LOCALE"] = "es_ES"
+        self.assertTrue(weather_core.morning_line("en").startswith("Weather in Madrid"))
+        self.assertTrue(weather_core.morning_line("es").startswith("Tiempo en Madrid"))
+
+    def test_a_service_that_says_odd_things(self):
+        for body in (b'{"results": "x"}', b'{"results": [1, "a", null, {"name": null}]}',
+                     b'{"results": [{"name": "Rota", "latitude": 36.6, "longitude": -6.3, "country_code": null, '
+                     b'"admin1": null, "country": null, "timezone": null}]}'):
+            self.json(GEO, body)
+            r = self.call("weather", "set_home", {"place": "Rota"})
+            self.assertIn(r.code, ("OK", "NOT_FOUND"), host.as_dict(r))
+            self.assertNotIn("None", json.dumps(r.data))
+        self.assertEqual(self.call("weather", "home").data["home"], "Rota")
+        for body in (b'{"current": {}, "daily": {"time": "x"}}', b'{"current": {}, "daily": {"time": ["no"]}}',
+                     b"[1]"):
+            self.srv.hits.clear()
+            os.environ["NEWS_NOW"] = str(float(os.environ["NEWS_NOW"]) + 3600)
+            self.json(FCST, body)
+            self.assertEqual(self.call("weather", "now").code, "BAD_ANSWER")
+        self.json(FCST, json.dumps({"current": {"temperature_2m": None, "weather_code": [1]}, "daily": {
+            "time": ["2026-12-08"], "weather_code": [None], "temperature_2m_max": [None], "temperature_2m_min": [3],
+            "precipitation_sum": ["x"], "precipitation_probability_max": [None]}}).encode())
+        os.environ["NEWS_NOW"] = str(float(os.environ["NEWS_NOW"]) + 7200)
+        r = self.call("weather", "forecast", {"when": "today"})
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertNotIn("None", r.say)
+        self.assertNotIn("None", self.call("weather", "now").say)
+        self.json(NOMI, json.dumps([None, 4, {"lat": "1", "lon": "2", "display_name": None, "name": None}]).encode())
+        r = self.call("maps", "lookup", {"query": "Odd"})
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertNotIn("None", json.dumps(r.data))
+        self.json("routing.openstreetmap.de/routed-foot/route/v1/driving/2.0,1.0;2.0,1.0",
+                  json.dumps({"code": "Ok", "routes": [5]}).encode())
+        self.assertEqual(self.call("maps", "route", {"origin": "Odd", "destination": "Odd"}).code, "NO_ROUTE")
+
+    def test_the_rate_wait_and_its_lock_end_at_the_deadline(self):
+        path = os.path.join(self.tmp.name, "gap")
+        wn.rate_wait(path, 5.0)
+        t = time.monotonic()
+        with self.assertRaises(wn.ServiceError):
+            wn.rate_wait(path, 5.0, deadline=time.monotonic() + 0.5)
+        self.assertLess(time.monotonic() - t, 1.5)
+
+    def test_only_openstreetmap_is_opened(self):
+        for url in ("http://www.openstreetmap.org/?mlat=1", "https://evil.example/?mlat=1",
+                    "https://www.openstreetmap.org.evil.example/", "https://user@www.openstreetmap.org/",
+                    "https://www.openstreetmap.org:8443/"):
+            with self.assertRaises(wn.ServiceError):
+                maps_app.only_openstreetmap(url)
+        maps_app.only_openstreetmap("https://www.openstreetmap.org/directions?engine=fossgis_osrm_foot")
+        wn.write_json(maps_app.state("route.json"), {"url": "https://evil.example/x"})
+        self.assertEqual(maps_app.preview_open(route=True).code, "BAD_ADDRESS")
+
+
+class Forecast(Sandbox):
+    def test_weekday_and_weekend_names(self):
+        self.json(GEO, geo(MADRID))
+        self.call("weather", "set_home", {"place": "Madrid"})
+        days = ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"]
+        self.json(FCST, json.dumps({"current": {}, "daily": {
+            "time": days, "weather_code": [1] * 7, "temperature_2m_max": [10] * 7, "temperature_2m_min": [2] * 7,
+            "precipitation_sum": [0] * 7, "precipitation_probability_max": [0] * 7}}).encode())
+        for said, want in (("friday", ["2026-12-11"]), ("el viernes", ["2026-12-11"]), ("lunes", ["2026-12-14"]),
+                           ("Tuesday", ["2026-12-08"]), ("weekend", ["2026-12-12", "2026-12-13"]),
+                           ("este fin de semana", ["2026-12-12", "2026-12-13"]), ("finde", ["2026-12-12", "2026-12-13"])):
+            r = self.call("weather", "forecast", {"when": said})
+            self.assertTrue(r.ok, (said, host.as_dict(r)))
+            self.assertEqual([d["date"] for d in r.data["days"]], want, said)
+
+    def test_the_united_states_from_the_time_zone(self):
+        self.json(GEO, geo(MADRID))
+        self.call("weather", "set_home", {"place": "Madrid"})
+        self.json(FCST, forecast())
+        for k in ("NEWS_LOCALE", "LANG", "LC_ALL", "LC_MESSAGES"):
+            os.environ.pop(k, None)
+        os.environ["TZ"] = "America/New_York"
+        r = self.call("weather", "now")
+        self.assertEqual(r.data["units"]["temperature"], "°F")
+        self.assertTrue(any("temperature_unit=fahrenheit" in h for h in self.hits(FCST)))
+        os.environ["TZ"] = "Europe/Madrid"
+        os.environ["NEWS_NOW"] = str(MORNING + 3600)
+        self.assertEqual(self.call("weather", "now").data["units"]["temperature"], "°C")
+
+    def test_british_distances_are_in_miles(self):
+        self.assertEqual(maps_app.distance_text(1609.344, "GB"), "1.0 mi")
+        self.assertEqual(maps_app.distance_text(1609.344, "ES"), "1.6 km")
 
 
 if __name__ == "__main__":

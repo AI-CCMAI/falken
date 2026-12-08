@@ -80,27 +80,43 @@ def write_json(path, value):
 
 
 def locale():
-    """(language, region) from WEATHER_LOCALE (tests), LC_ALL, LC_MESSAGES, LANG (es_ES.UTF-8). Region None when the
-    system does not say; the time zone then tells the United States."""
-    raw = os.environ.get("WEATHER_LOCALE") or os.environ.get("NEWS_LOCALE") or os.environ.get("LC_ALL") or \
-        os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
-    m = re.match(r"([a-z]{2})(?:[_-]([A-Za-z]{2}))?", raw)
-    lang = m.group(1) if m and m.group(1) != "c" else "en"
-    region = m.group(2).upper() if m and m.group(2) else None
-    if region is None:
-        tz = os.environ.get("TZ") or ""
-        if tz.startswith(("America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles",
-                          "America/Phoenix", "America/Anchorage", "Pacific/Honolulu")):
-            region = "US"
-    return lang, region
+    """(language, region) as News reads them (NEWS_LOCALE for tests, LC_ALL, LC_MESSAGES, LANG, then the time zone,
+    /etc/localtime included)."""
+    return nn.locale()
+
+
+def left(deadline):
+    """Seconds until a monotonic deadline (None: no deadline), or ServiceError TIMEOUT when it has passed."""
+    if deadline is None:
+        return None
+    r = deadline - time.monotonic()
+    if r <= 0.05:
+        raise ServiceError("TIMEOUT", "The service took too long to answer.")
+    return r
 
 
 def get_json(url, deadline=None):
-    """The JSON object a service answers, or ServiceError: TIMEOUT, NO_NETWORK, SERVICE_ERROR (an HTTP status, in
-    .status), RATE_LIMITED (429), BAD_ANSWER, TOO_BIG."""
-    try:
-        got = nn.fetch(url, deadline, timeout=TIMEOUT, user_agent=USER_AGENT, accept=ACCEPT)
-    except nn.NewsError as e:
+    """The JSON a service answers, or ServiceError: TIMEOUT, NO_NETWORK, SERVICE_ERROR (an HTTP status, in
+    .status), RATE_LIMITED (429), BAD_ANSWER, TOO_BIG. The whole request, the name look-up included (which has no
+    limit of its own), is given up at the deadline: it runs in a daemon thread that is left behind."""
+    box = {}
+    wait = left(deadline)
+    wait = TIMEOUT + 1 if wait is None else min(wait, TIMEOUT + 1)
+
+    def work():
+        try:
+            box["got"] = nn.fetch(url, deadline, timeout=TIMEOUT, user_agent=USER_AGENT, accept=ACCEPT)
+        except BaseException as e:  # (said below, in the caller's thread)
+            box["err"] = e
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(wait)
+    if t.is_alive():
+        raise ServiceError("TIMEOUT", "The service took too long to answer.")
+    if "err" in box:
+        e = box["err"]
+        if not isinstance(e, nn.NewsError):
+            raise e
         status = getattr(e, "status", 0)
         if e.code == "SITE_ERROR" and status == 429:
             code, hint = "RATE_LIMITED", "The free service says there were too many requests; try again in a minute."
@@ -114,9 +130,9 @@ def get_json(url, deadline=None):
             code, hint = "NO_NETWORK", "The service could not be reached: is there a network?"
         err = ServiceError(code, hint)
         err.status = status
-        raise err from None
+        raise err
     try:
-        v = json.loads(got["data"].decode("utf-8"))
+        v = json.loads(box["got"]["data"].decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         raise ServiceError("BAD_ANSWER", "The service sent something that is not what it should be.") from None
     if not isinstance(v, (dict, list)):
@@ -124,19 +140,28 @@ def get_json(url, deadline=None):
     return v
 
 
-def rate_wait(path, gap, clock=time.time, sleep=time.sleep):
+def rate_wait(path, gap, clock=time.time, sleep=time.sleep, deadline=None):
     """Waits until `gap` seconds have passed since the last request any process made (the time kept in `path`, under a
-    lock), then records now. Returns the seconds waited. Nominatim's policy: at most one request a second."""
+    lock), then records now. Returns the seconds waited. Nominatim's policy: at most one request a second. The lock
+    and the wait both end at the deadline (ServiceError TIMEOUT)."""
     nn.real_dir(os.path.dirname(path))
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                left(deadline)
+                time.sleep(0.05)
         try:
             last = float(os.read(fd, 64).decode() or 0)
         except ValueError:
             last = 0.0
         wait = max(0.0, last + gap - clock())
         if wait > 0:
+            if deadline is not None and time.monotonic() + wait >= deadline:
+                raise ServiceError("TIMEOUT", "The service took too long to answer.")
             sleep(min(wait, gap))
         os.lseek(fd, 0, os.SEEK_SET)
         os.ftruncate(fd, 0)

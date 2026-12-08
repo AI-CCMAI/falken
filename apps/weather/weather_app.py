@@ -18,10 +18,7 @@ import weather_core as wc  # noqa: E402
 import weather_net as wn  # noqa: E402
 
 app = App("weather", "0.1.0", title="Weather",
-          instructions="weather.forecast and weather.now give the weather of the user's home place, or of the place "
-                       "they name, from Open-Meteo. Answer in the user's language in a sentence or two: the number and "
-                       "the sky, and for 'will it rain' say yes, maybe or no with the chance. If there is no home "
-                       "place, ask which town or city is home (weather.set_home): never guess one.")
+          instructions="With no home place set, ask which town is home (weather.set_home): never guess one.")
 
 PLACE = {"type": "string", "title": "place", "description": "a town or city, by name; leave out for the home place"}
 
@@ -41,8 +38,7 @@ def run(fn, step, *args):
 
 @app.capability(
     risk="read", idempotent=True, network=True, name="now",
-    description="the weather right now ('¿qué temperatura hace?', 'is it cold out?'): temperature, feels like, sky "
-                "and wind, at home or at a place",
+    description="the weather right now ('¿qué temperatura hace?'), at home or at a place",
     params={"place": PLACE})
 def now(place=None):
     return run(wc.now_data, "now", place)
@@ -50,11 +46,10 @@ def now(place=None):
 
 @app.capability(
     risk="read", idempotent=True, network=True, name="forecast",
-    description="the forecast ('¿lloverá mañana?', 'tiempo esta semana en Madrid', 'weather on Friday'): for today, "
-                "tomorrow, the whole week or a date within seven days, at home or at a place; each day has the sky, "
-                "highs and lows and whether it will rain",
+    description="the forecast ('¿lloverá mañana?', 'tiempo esta semana en Madrid'): today, tomorrow, a weekday, the "
+                "weekend, the week or a date, at home or at a place; says if it will rain",
     params={"when": {"type": "string", "title": "when",
-                     "description": "now, today, tomorrow, week, or a date as YYYY-MM-DD (the next seven days)"},
+                     "description": "now, today, tomorrow, friday, weekend, week, or YYYY-MM-DD (seven days)"},
             "place": PLACE})
 def forecast(when="today", place=None):
     return run(wc.forecast_data, "forecast", when, place)
@@ -62,12 +57,10 @@ def forecast(when="today", place=None):
 
 @app.capability(
     risk="modify", network=True, name="set_home",
-    description="set the home place of the weather, once, by name ('mi casa está en Valencia', 'set my weather place to "
-                "Leeds'); off=true forgets it. The name is looked up with Open-Meteo's geocoding; add country (two "
-                "letters, ES) when the town's name is in several countries",
+    description="set the home place of the weather by name ('mi casa está en Valencia'); off=true forgets it",
     params={"place": {"type": "string", "title": "place", "description": "town or city name"},
-            "country": {"type": "string", "title": "country", "description": "two-letter country code, to tell "
-                                                                               "places of the same name apart"},
+            "country": {"type": "string", "title": "country", "description": "two-letter code, if the name is in "
+                                                                               "several countries"},
             "off": {"type": "boolean", "title": "forget it"}})
 def set_home(place=None, country=None, off=False):
     s = wc.load()
@@ -81,7 +74,7 @@ def set_home(place=None, country=None, off=False):
         return ok({"home": None}, say="The home place is forgotten (and so is the morning line).")
     started = time.monotonic()
     try:
-        found = wc.geocode(place or "", wn.locale()[0], country)
+        found = wc.geocode(place or "", wn.locale()[0], country, wc.deadline_for())
     except wn.ServiceError as e:
         wn.trace(wc.LOG, "fail", "home", time.monotonic() - started, error=e)
         return fail(e.code, e.hint)
@@ -99,7 +92,7 @@ def set_home(place=None, country=None, off=False):
 
 
 @app.capability(risk="read", idempotent=True, name="home",
-                description="which place is the weather's home place, and whether the morning line is on",
+                description="the weather's home place and whether the morning line is on",
                 params={})
 def home():
     s = wc.load()
@@ -111,8 +104,7 @@ def home():
 
 @app.capability(
     risk="modify", name="morning",
-    description="add a line with today's weather at the top of the news briefing, daily or on demand ('ponme el tiempo "
-                "en el parte de la mañana'); off=true removes it. Needs the home place",
+    description="put today's weather at the top of the news briefing ('ponme el tiempo en el parte'); off=true removes it",
     params={"off": {"type": "boolean", "title": "remove it"}})
 def morning(off=False):
     s = wc.load()
