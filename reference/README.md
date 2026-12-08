@@ -178,6 +178,39 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
   (`jpeg_pipe`, `png_pipe`...): never the name on a command line, never a format that opens other files. Every other
   view is drawn as before.
 
+## What photo editing decided (8 Dec 2026)
+
+- **Asked, never drawn.** There is no editor to click in: the user says "crop it square", "more light", "black and
+  white", "smaller for WhatsApp", "take the location out", and the agent calls `edit` with those words. One
+  capability takes them all (`crop`, `rotate`, `straighten`, `flip`, `light`, `contrast`, `saturation`, `auto`,
+  `look`, `blur`, `text`, `size`, `format`, `remove_location`, `start_over`), so that the prompt grows by one tool,
+  not fourteen; several can be asked at once. `compare` puts the photo and its copy side by side in the window
+  Photos already has (a document of two parts with pictures). An edit is `modify`, not a view: the host lets only a
+  `read` capability open the window, so the answer's hint names `compare`.
+- **The photo is never written.** An edit is a copy beside it, `<name>-edited.<ext>` (in `Pictures/Edited` when the
+  photo's folder cannot be written: a USB stick). The steps are kept in the host's state folder
+  (`photos/edits/<id>.json`, the id a mark of the photo's path), and the copy is made again from the photo with all
+  of them each time: a JPEG is compressed once however many edits it had, and undo is the list as it was before the
+  edit (one edit at a time, back to no copy). A copy someone else changed is never overwritten or deleted: the next
+  edit takes a new name. Editing a copy edits its photo again.
+- **Words, read here.** Parts: halves, thirds, corners, the centre, "a bit tighter", "without the bottom", a
+  percent, a shape (square, 16:9, with a side); "around the face" is refused (no face finder: cropping or
+  red-eye by guessing would be wrong too often; red-eye is not offered). Amounts: more, less, a bit, much, a percent;
+  "less dark" is more light. Turns: right, left, upside down, degrees; a small angle straightens and trims. Sizes:
+  for mail (1600 px, 500 KB), for WhatsApp (1600 px, 300 KB), pixels, KB or MB, half. English and Spanish first, the
+  common French and German words.
+- **What the photo says about itself is kept.** The Exif block is copied (date, camera, GPS) and its orientation is
+  applied to the pixels (the tag set to 1), so the copy is upright everywhere. GPS goes only when asked
+  (`remove_location`); a copy made smaller or converted to be sent says it still carries the place and offers to
+  remove it. The Exif thumbnail and the maker's notes are never copied (they could show what was cropped or
+  blurred); XMP is not copied either.
+- **Pillow does the pixels** (`photos_edit.py`). A JPEG decoded in pure Python takes far too long for a phone's photo;
+  ffmpeg, which the window uses, would need a process per edit and Exif by hand. Without Pillow, `edit` answers
+  `NO_ENGINE` and the rest of Photos works. A KB target lowers the quality first (not under 45), then the pixels.
+- **A trace of every call**, `photos.log` in the host's state folder (moved to `.old` past 256 KB): the event (edit,
+  revert, compare), its code, seconds, which kinds of edit, sizes and formats, whether the location was kept; a
+  crash's kind and file:line. Never a name, a caption or a place. The window's own repeated calls are not traced.
+
 ## What Browser decided (7 Dec 2026)
 
 - **A plain browser, not a driven one.** cog (WPE WebKit) is started without `--automation`, so nothing tells a site
