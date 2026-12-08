@@ -154,7 +154,17 @@ class Edge:
         return {"src": self.src, "dst": self.dst, "label": self.label, "dashed": self.dashed, "heads": self.heads}
 
 
+def check_limits(dg):
+    """Before a diagram is laid out and written: what parse refuses, counted again (a change can add arrows: taking
+    a hub out joins every arrow in to every arrow out)."""
+    if len(dg.nodes) > MAX_NODES:
+        raise TooBig(f"more than {MAX_NODES} boxes")
+    if len(dg.edges) > MAX_EDGES:
+        raise TooBig(f"more than {MAX_EDGES} arrows")
+
+
 class Diagram:
+    limited = True   # diagram_of turns it off: a file from draw.io may have more boxes, and is still read
     """A diagram as its description says it: nodes in the order they were named, edges in order (a sequence
     diagram's messages are its edges, a timeline's moments its nodes), groups with their members."""
 
@@ -200,7 +210,7 @@ class Diagram:
         label = clean_label(label)
         if not label and not when:
             raise DescriptionError("a box with no words")
-        if len(self.nodes) >= MAX_NODES:
+        if self.limited and len(self.nodes) >= MAX_NODES:
             raise TooBig(f"more than {MAX_NODES} boxes")
         key = key or self.new_key(label or when)
         node = Node(key, label, shape, None, group, when)
@@ -254,7 +264,7 @@ class Diagram:
         return next((k for k, n in self.nodes.items() if fold(n.label) == f), None)
 
     def add_edge(self, a, b, label="", dashed=False, heads="end"):
-        if len(self.edges) >= MAX_EDGES:
+        if self.limited and len(self.edges) >= MAX_EDGES:
             raise TooBig(f"more than {MAX_EDGES} arrows")
         if heads == "start":
             a, b, heads = b, a, "end"
@@ -719,7 +729,7 @@ def spelled_shape(label, shape):
 
 def arrow_of(e, kind):
     if e.heads == "both":
-        return "<..>" if e.dashed else "<->"
+        return "<-.->" if e.dashed else "<->"
     if e.heads == "none":
         return "-.-" if e.dashed else "--"
     if kind == "sequence":

@@ -18,6 +18,7 @@ words, and hidden words (cells not visible, letters too small, the same colour a
 import base64
 import hashlib
 import html
+import html.parser
 import re
 import time
 import urllib.parse
@@ -259,16 +260,46 @@ def mark(root):
 
 # --- Reading -------------------------------------------------------------------------------------
 
+MAX_DEPTH = 50
+
+
 def parse_xml(data):
+    """A tree from XML bytes. Refused: anything not starting with '<' (after a UTF-8 BOM: so no UTF-16, whose
+    encoding could hide a DOCTYPE from a search), NUL bytes, a DOCTYPE or an entity (refused by expat itself, before
+    anything is expanded), and elements nested deeper than MAX_DEPTH."""
+    import pyexpat
     if len(data) > MAX_XML:
         raise DrawioError("too big")
-    head = data[:4096].lower()
-    if b"<!doctype" in data.lower() or b"<!entity" in head:
-        raise DrawioError("a DOCTYPE or an entity")
+    body = data[3:] if data.startswith(b"\xef\xbb\xbf") else data
+    if not body.lstrip(b" \t\r\n").startswith(b"<") or b"\0" in data:
+        raise DrawioError("not a draw.io file")
     try:
         data.decode("utf-8")
     except UnicodeDecodeError:
         raise DrawioError("not UTF-8")
+
+    def refuse(*_):
+        raise DrawioError("a DOCTYPE or an entity")
+    depth = [0]
+
+    def start(*_):
+        depth[0] += 1
+        if depth[0] > MAX_DEPTH:
+            raise DrawioError("nested too deep")
+
+    def end(*_):
+        depth[0] -= 1
+    check = pyexpat.ParserCreate()
+    check.StartDoctypeDeclHandler = refuse
+    check.EntityDeclHandler = refuse
+    check.UnparsedEntityDeclHandler = refuse
+    check.ExternalEntityRefHandler = refuse
+    check.StartElementHandler = start
+    check.EndElementHandler = end
+    try:
+        check.Parse(data, True)
+    except pyexpat.ExpatError as e:
+        raise DrawioError(f"not XML ({e})")
     try:
         return ET.fromstring(data)
     except ET.ParseError as e:
@@ -368,6 +399,25 @@ class File:
                 z.set("falken_" + k, v)
 
 
+def with_first_page(f, data):
+    """The file f with its first page replaced by the first page of data (a drawing laid out again): its other pages
+    are kept as they were."""
+    new = File(data)
+    if f.tree.tag != "mxfile" or new.tree.tag != "mxfile":
+        return data
+    pages = f.tree.findall("diagram")
+    i = list(f.tree).index(pages[0])
+    page = new.tree.find("diagram")
+    page.set("name", pages[0].get("name") or page.get("name") or "Page-1")
+    if pages[0].get("id"):
+        page.set("id", pages[0].get("id"))
+    f.tree.remove(pages[0])
+    f.tree.insert(i, page)
+    f.page, f.model, f.root = page, new.model, new.root
+    f.tree.set("agent", AGENT)
+    return f.bytes()
+
+
 def style_of(s):
     out = {}
     for part in (s or "").split(";"):
@@ -382,17 +432,71 @@ def style_text(d):
     return "".join(f"{k}={v};" if v != "" else f"{k};" for k, v in d.items())
 
 
-TAGS = re.compile(r"<[^>]*>")
+MAX_LABEL_READ = 4000
+BREAKS = {"br", "div", "p", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6"}
+VOID = {"br", "img", "hr", "wbr", "input", "meta", "link", "col", "area", "base", "source"}
 
 
-def words_of(value, style):
-    """The words of a label: HTML (html=1) reduced to text, line breaks kept."""
-    v = value or ""
+class _Words(html.parser.HTMLParser):
+    """The text of an HTML label in one pass: what is in <script>, <style> or an element hidden by its style
+    (display:none, visibility:hidden, a font under 4 px, the colour of the box) is left out and counted."""
+
+    def __init__(self, fill):
+        super().__init__(convert_charrefs=True)
+        self.fill, self.out, self.stack, self.dropped = fill, [], [], False
+
+    def hidden_here(self):
+        return any(h for _, h in self.stack)
+
+    def handle_starttag(self, tag, attrs):
+        if tag in BREAKS:
+            self.out.append("\n")
+        if tag in VOID:
+            return
+        css = (dict(attrs).get("style") or "").lower().replace(" ", "")
+        hide = tag in ("script", "style") or "display:none" in css or "visibility:hidden" in css
+        m = re.search(r"font-size:([\d.]+)(px|pt)?", css)
+        if m and float(m.group(1) or 0) < 4:
+            hide = True
+        m = re.search(r"(?<![-\w])color:(#[0-9a-f]{3,6})\b", css)
+        if m and self.fill and near(m.group(1), self.fill):
+            hide = True
+        if tag == "font" and dict(attrs).get("color") and self.fill and near(dict(attrs)["color"], self.fill):
+            hide = True
+        self.stack.append((tag, hide))
+
+    def handle_endtag(self, tag):
+        if tag in BREAKS:
+            self.out.append("\n")
+        for i in range(len(self.stack) - 1, -1, -1):
+            if self.stack[i][0] == tag:
+                del self.stack[i:]
+                break
+
+    def handle_data(self, data):
+        if self.hidden_here():
+            if data.strip():
+                self.dropped = True
+        else:
+            self.out.append(data)
+
+
+def words_of(value, style, info=None):
+    """The words of a label: HTML (html=1) reduced to text, line breaks kept, hidden parts left out (counted in
+    info["hidden"]). Only the first MAX_LABEL_READ characters are read: no label is longer on a screen."""
+    v = (value or "")[:MAX_LABEL_READ]
     if style.get("html") == "1" or "<" in v:
-        v = re.sub(r"(?i)<\s*br\s*/?\s*>|</\s*(div|p|li|tr|h\d)\s*>", "\n", v)
-        v = re.sub(r"(?is)<\s*(style|script)[^>]*>.*?<\s*/\s*\1\s*>", "", v)
-        v = TAGS.sub("", v)
-        v = html.unescape(v)
+        fill = style.get("fillColor", "#ffffff")
+        fill = "#ffffff" if fill in ("none", "default", "") else fill
+        w = _Words(fill)
+        try:
+            w.feed(v)
+            w.close()
+        except Exception:   # an HTMLParser oddity: the label as plain text, its tags left out
+            w.out = [re.sub(r"<[^<>]{0,200}>", "", v)]
+        v = "".join(w.out)
+        if w.dropped and info is not None:
+            info["hidden"] = info.get("hidden", 0) + 1
     lines = [" ".join(t.split()) for t in v.replace("\r", "").split("\n")]
     return "\n".join(t for t in lines if t)[:400]
 
@@ -457,8 +561,14 @@ def shape_of(style, w, h):
     return "box"
 
 
+HEX = re.compile(r"#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
+
+
 def colour(v, default):
-    return v if v and v.startswith("#") and len(v) in (4, 7) else default
+    """A colour of the file as #rrggbb, or the default: nothing else reaches a picture."""
+    if not v or not HEX.fullmatch(v):
+        return default
+    return v.lower() if len(v) == 7 else "#" + "".join(c * 2 for c in v[1:].lower())
 
 
 def fnum(v, default=0.0):
@@ -493,8 +603,31 @@ def drawing_of(f):
         return px + fnum(geo.get("x")), py + fnum(geo.get("y"))
     nodes, groups, edges, info = [], [], [], {"hidden": 0, "cells": 0}
     title = None
+    unseen = {}
+
+    def unseen_of(cid):
+        """Whether a cell or any cell it is in (a layer, a group) is not visible."""
+        chain = []
+        while cid is not None and cid not in unseen and len(chain) <= MAX_DEPTH + 10:
+            chain.append(cid)
+            cell = by_id.get(cid, (None, None))[1]
+            if cell is None:
+                break
+            if cell.get("visible") == "0":
+                unseen[cid] = True
+                break
+            cid = cell.get("parent")
+        got = unseen.get(cid, False) if cid is not None else False
+        for c in chain:
+            unseen.setdefault(c, got)
+        return unseen.get(chain[0], got) if chain else got
     for cid, (data, cell) in by_id.items():
         if cell.get("vertex") != "1" or cid in layers:
+            continue
+        if unseen_of(cid):
+            value = data.get("label") if data is not None else cell.get("value")
+            if words_of(value, {}):
+                info["hidden"] += 1
             continue
         info["cells"] += 1
         style = style_of(cell.get("style"))
@@ -507,8 +640,8 @@ def drawing_of(f):
         parent_cell = by_id.get(cell.get("parent"), (None, None))[1]
         if parent_cell is not None and parent_cell.get("edge") == "1":
             continue   # a label of a line: read with the line
-        value = data.get("label") if data is not None else cell.get("value")
-        words = words_of(value, style)
+        value = ((data.get("label") if data is not None else cell.get("value")) or "")[:MAX_LABEL_READ]
+        words = words_of(value, style, info)
         if words and hidden(style, cell):
             info["hidden"] += 1
             words = ""
@@ -558,11 +691,11 @@ def drawing_of(f):
         parent = by_id.get(cell.get("parent"), (None, None))[1]
         if cell.get("vertex") == "1" and parent is not None and parent.get("edge") == "1":
             st = style_of(cell.get("style"))
-            v = words_of(data.get("label") if data is not None else cell.get("value"), st)
-            if v and not hidden(st, cell):
+            v = words_of(data.get("label") if data is not None else cell.get("value"), st, info)
+            if v and not hidden(st, cell) and not unseen_of(cid):
                 label_kids.setdefault(cell.get("parent"), []).append(v)
     for cid, (data, cell) in by_id.items():
-        if cell.get("edge") != "1" or cell.get("visible") == "0":
+        if cell.get("edge") != "1" or unseen_of(cid):
             continue
         info["cells"] += 1
         style = style_of(cell.get("style"))
@@ -582,7 +715,7 @@ def drawing_of(f):
             continue
         pts = route(src, dst, sp, tp, way, style)
         value = data.get("label") if data is not None else cell.get("value")
-        label = words_of(value, style)
+        label = words_of(value, style, info)
         if label and hidden(style, cell):
             info["hidden"] += 1
             label = ""
@@ -692,8 +825,10 @@ def simplify_pts(pts):
 def diagram_of(d, kind=None):
     """A Diagram (what a description says) from a drawing read from a file: its boxes, lines and groups."""
     dg = Diagram(kind)
+    dg.limited = False
     key_of = {}
     lifelines = [n for n in d["nodes"] if n["shape"] == "lifeline"]
+    plain = colours("blue")[0]
     for n in d["nodes"]:
         if n.get("decoration") or n["id"] == "title" or (not n["label"] and not n.get("when")):
             continue
@@ -701,6 +836,9 @@ def diagram_of(d, kind=None):
         key = dg.add_node(label or n["id"], None if n["shape"] in ("box", "lifeline", "card") else n["shape"],
                           when=n.get("when"))
         dg.nodes[key].label = clean_label(n["label"]) if n["label"] else ""
+        fill = n.get("fill")
+        if fill and fill != "none" and fill != plain and HEX.fullmatch(fill) and fill != "#ffffff":
+            dg.nodes[key].color = fill   # a colour given in draw.io: kept when it is laid out again
         key_of[n["id"]] = key
     group_name = {g["id"]: g["name"] or g["id"] for g in d["groups"]}
     for n in d["nodes"]:

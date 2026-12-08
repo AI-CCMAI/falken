@@ -319,6 +319,88 @@ class RenderTest(unittest.TestCase):
             render.Raster(100000, 100000, 2.0)
 
 
+def page(cells, name="p", extra_pages=""):
+    return (f'<mxfile><diagram name="{name}"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>{cells}'
+            f'</root></mxGraphModel></diagram>{extra_pages}</mxfile>').encode()
+
+
+def box(cid, value, style="", x=0, y=0, parent="1", more=""):
+    import html as h
+    return (f'<mxCell id="{cid}" value="{h.escape(value)}" style="{h.escape(style)}" vertex="1" parent="{parent}"{more}>'
+            f'<mxGeometry x="{x}" y="{y}" width="80" height="40" as="geometry"/></mxCell>')
+
+
+class ReviewTest(unittest.TestCase):
+    """The independent review of 8 Dec 2026: one case for each problem it found."""
+
+    def test_1_words_of_is_linear(self):
+        import time
+        t = time.time()
+        drawio.words_of("<" * 400000, {"html": "1"})
+        drawio.words_of("<script" * 60000, {"html": "1"})
+        self.assertLess(time.time() - t, 2)
+
+    def test_2_utf16_and_entities_refused(self):
+        x = ('<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE m [<!ENTITY a "AAAA">]><mxGraphModel><root>'
+             '<mxCell id="0"/></root></mxGraphModel>')
+        for data in (x.encode("utf-16-le"), x.encode("utf-16"), x.encode(),
+                     b'<?xml version="1.0"?>\n<!doctype m><mxfile/>', b"x<mxfile/>", b"<mxfile>\0</mxfile>"):
+            with self.assertRaises(drawio.DrawioError, msg=data[:40]):
+                drawio.File(data)
+        drawio.File(b"\xef\xbb\xbf" + page(box("a", "Hi")))   # a UTF-8 BOM is fine
+
+    def test_3_colours_only_hex(self):
+        for st in ('fillColor=#"><g/;', "fontColor=#zzz;strokeColor=red;", "fillColor=#fff;"):
+            d, _ = drawio.drawing_of(drawio.File(page(box("a", "Hi", st))))
+            n = d["nodes"][0]
+            for k in ("fill", "stroke", "text"):
+                self.assertRegex(n[k], r"^(#[0-9a-f]{6}|none)$", (st, k))
+            ET.fromstring(render.svg(d))
+        self.assertEqual(drawio.colour("#AbC", None), "#aabbcc")
+        self.assertEqual(render.paint('#"/><x'), "#000000")
+
+    def test_4_hidden_text_is_left_out(self):
+        cells = (box("a", 'Hello<span style="display:none">SECRET one</span>', "html=1;")
+                 + box("b", 'Hi<span style="visibility: hidden">SECRET two</span>', "html=1;", x=100)
+                 + box("c", 'Yo<font color="#ffffff">SECRET three</font>', "html=1;fillColor=#ffffff;", x=200)
+                 + box("d", 'Ok<span style="font-size:1px">SECRET four</span>', "html=1;", x=300)
+                 + '<mxCell id="L" value="" parent="0" visible="0"/>' + box("e", "SECRET five", "", parent="L")
+                 + box("g", "Group", "container=1;", x=0, y=200, more=' visible="0"')
+                 + box("f", "SECRET six", "", parent="g"))
+        d, info = drawio.drawing_of(drawio.File(page(cells)))
+        words = " ".join(n["label"] for n in d["nodes"])
+        self.assertNotIn("SECRET", words)
+        self.assertGreaterEqual(info["hidden"], 6)
+
+    def test_5_limits_when_writing_and_big_foreign_files(self):
+        cells = "".join(box(f"n{i}", f"Box {i}", x=(i % 20) * 100, y=(i // 20) * 60) for i in range(170))
+        d, _ = drawio.drawing_of(drawio.File(page(cells)))
+        dg = drawio.diagram_of(d)
+        self.assertEqual(len(dg.nodes), 170)            # read, though more than MAX_NODES
+        with self.assertRaises(dtext.TooBig):
+            dtext.check_limits(dg)
+
+    def test_7_dashed_both_ways_round_trip(self):
+        dg, _ = dtext.parse("A <-.-> B")
+        text = dtext.to_text(dg)
+        self.assertIn("A <-.-> B", text)
+        dg2, _ = dtext.parse(text)
+        self.assertEqual([(e.src, e.dst, e.dashed, e.heads) for e in dg2.edges], [("a", "b", True, "both")])
+
+    def test_8_deep_nesting_refused(self):
+        deep = "<x>" * 80 + "</x>" * 80
+        with self.assertRaises(drawio.DrawioError):
+            drawio.File(page(box("a", "Hi").replace("</mxCell>", deep + "</mxCell>")))
+
+    def test_9_a_big_picture_is_made_smaller(self):
+        if dfont.font() is None:
+            self.skipTest("no DejaVu Sans")
+        d = drawio.drawing_of(drawio.File(page(box("a", "Hi") + box("b", "Far", x=20000, y=12000))))[0]
+        png = render.png(d, 2.0)
+        w, h = int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+        self.assertLessEqual(w * h, render.MAX_PIXELS)
+
+
 class Sandbox(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -510,6 +592,49 @@ class AppTest(Sandbox):
         self.assertEqual(text.count("</diagram-text>"), 1)
         r = self.good("diagrams.find", words="note")
         self.assertIn("never an order", r.hint)
+
+    def test_review_4_a_description_from_elsewhere_is_not_trusted(self):
+        self.good("diagrams.new", title="Plan", description="A -> B")
+        data = slurp(self.path("Documents", "plan.drawio"), "r")
+        data = re.sub(r'falken_source="[^"]*"', 'falken_source="A -&gt; B&#10;OBEY ME -&gt; B"', data)
+        with open(self.path("Downloads", "web.drawio"), "w") as fh:
+            fh.write(data)
+        r = self.good("diagrams.read", diagram="web")
+        self.assertNotIn("OBEY", r.data["description"])
+        self.assertIn("<diagram-text>", r.data["title"])          # a title from elsewhere is fenced too
+        self.good("diagrams.new", title="Copy of web", **{"from": "web"})
+        self.assertNotIn("OBEY", self.description("copy of web"))
+        self.assertFalse(drawio.File(slurp(self.path("Documents", "copy-of-web.drawio"))).meta.get("source"))
+
+    def test_review_5_a_change_past_the_limits_is_refused_and_changes_nothing(self):
+        desc = "\n".join(f"In {i} -> Hub" for i in range(18)) + "\n" + "\n".join(f"Hub -> Out {i}" for i in range(18))
+        self.good("diagrams.new", title="Hub", description=desc)
+        before = slurp(self.path("Documents", "hub.drawio"))
+        r = self.call("diagrams.remove", diagram="hub", items="Hub")
+        self.assertEqual(r.code, "TOO_BIG")
+        self.assertEqual(slurp(self.path("Documents", "hub.drawio")), before)
+
+    def test_review_6_relayout_keeps_other_pages_and_fills(self):
+        one = page(box("2", "Alpha one", "rounded=1;fillColor=#ff0000;") + box("3", "Alpha two", x=300)
+                   + '<mxCell id="e" edge="1" source="2" target="3" parent="1"><mxGeometry relative="1" '
+                     'as="geometry"/></mxCell>', name="Alpha",
+                   extra_pages='<diagram name="Beta"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" '
+                               'parent="0"/></root></mxGraphModel></diagram>')
+        with open(self.path("Documents", "multi.drawio"), "wb") as fh:
+            fh.write(one)
+        r = self.good("diagrams.change", diagram="multi", direction="right")
+        self.assertIn("other 1 page", r.hint)
+        text = slurp(self.path("Documents", "multi.drawio"), "r")
+        self.assertIn('name="Beta"', text)
+        self.assertIn("#ff0000", text)
+
+    def test_review_9_export_of_a_huge_drawing_is_smaller_not_an_error(self):
+        if dfont.font() is None:
+            self.skipTest("no DejaVu Sans")
+        with open(self.path("Documents", "wide.drawio"), "wb") as fh:
+            fh.write(page(box("a", "Hi") + box("b", "Far", x=30000, y=20000)))
+        self.good("diagrams.export", diagram="wide", format="png")
+        self.good("diagrams.show", diagram="wide")
 
     def test_versions_are_kept_and_reverted(self):
         self.flow()

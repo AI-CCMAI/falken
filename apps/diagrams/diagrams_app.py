@@ -26,6 +26,7 @@ import secrets
 import stat
 import sys
 import time
+import traceback
 import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -259,17 +260,19 @@ class Opened:
     """A diagram as read: its file, its drawing (what is in the file), and its description when the file is still
     as this application wrote it (own) or else one read from its cells."""
 
-    def __init__(self, c):
+    def __init__(self, c, data=None):
         self.id = c["id"]
         self.path = c["path"]
-        self.data = read_bytes(c["path"])
+        self.data = read_bytes(c["path"]) if data is None else data
         self.file = drawio.File(self.data)
         self.rev = sha(self.data)
         self.here = "/" not in self.id
-        self.own = self.file.own
+        # what a file says it was made from is trusted only in Documents: one from elsewhere could carry any
+        # description beside harmless cells, and is read from its cells
+        self.own = self.file.own and self.here
         meta = self.file.meta
         self.title = one_line(meta.get("title") or titled(c))
-        self.name = shown(self.title or self.id)
+        self.name = shown(self.title or self.id) if self.here else fenced(shown(self.title or self.id))
         self.kind = meta.get("kind")
         self._drawing = None
         self.info = {"hidden": 0}
@@ -334,6 +337,7 @@ def made(dg, title):
     """The .drawio bytes of a diagram from its description, laid out again."""
     if not dg.nodes:
         raise dtext.DescriptionError("no boxes")
+    dtext.check_limits(dg)
     kind = dg.kind or dg.guess_kind()
     dg.kind = kind
     source = dtext.to_text(dg)
@@ -366,9 +370,13 @@ def keep_version(pid):
 
 def saved(o, data, say, hint=None, **extra):
     """Keeps the version before, writes the diagram and answers with how to undo it."""
+    try:
+        o2 = Opened({"id": o.id, "path": path_of(o.id)}, data)
+    except (drawio.DrawioError, dtext.DescriptionError) as e:
+        return fail("TOO_BIG" if isinstance(e, dtext.TooBig) or "too" in str(e) else "CANNOT_WRITE",
+                    f"The change was not made: the diagram would be {e}. Nothing changed.", {"id": o.id})
     stamp = keep_version(o.id)
     write_file(path_of(o.id), data)
-    o2 = Opened({"id": o.id, "path": path_of(o.id)})
     boxes, arrows = o2.counts()
     return ok({"id": o.id, "title": o.name, "kind": o2.kind, "rev": o2.rev, "boxes": boxes, "arrows": arrows,
                **extra}, say=say, hint=hint, undo={"call": "revert", "args": {"id": o.id, "version": stamp}})
@@ -516,7 +524,10 @@ def picture_of(o):
         return p, None
     try:
         data = render.png(o.drawing(), SHOW_SCALE)
-    except render.RenderError as e:
+    except Exception as e:   # told on the screen as text instead, never raised
+        if not isinstance(e, render.RenderError):
+            traceback.print_exc(file=sys.stderr)
+            return None, type(e).__name__
         return None, str(e)
     for old in sorted(os.listdir(folder), key=lambda f: os.path.getmtime(os.path.join(folder, f)))[:-40]:
         try:
@@ -614,9 +625,12 @@ def new(title, description="", kind=None, direction=None, **kw):
         if err:
             return err
         f = o.file
-        z = f.zero()
-        z.set("falken_title", title)
-        data = made(o.dg, title)[0] if o.own else f.bytes()   # its own: drawn again under the new title
+        if o.own:
+            data = made(o.dg, title)[0]   # its own: drawn again under the new title
+        else:
+            # what it says it was made from is not carried over: the copy is read from its cells
+            f.edited_here(kind=o.kind, title=title)
+            data = f.bytes()
         hint = "A copy to work on; changes are made where things are." if not o.own else None
     else:
         if not str(description or "").strip():
@@ -833,7 +847,10 @@ def change(diagram, item=None, to=None, shape=None, color=None, direction=None, 
         return change_in_place(o, item, to, shape, col, title)
     dg = o.dg
     if not o.own:
-        hint.append("It is laid out again: where things were put in draw.io is not kept (undo brings it back).")
+        hint.append("It is laid out again: where things were put in draw.io, the lines' routes and its styles "
+                    "(but the boxes' fill colours) are not kept; undo brings them back."
+                    + (f" Only its first page is laid out again; its other {o.file.pages - 1} page(s) stay as they "
+                       "were." if o.file.pages > 1 else ""))
     if description:
         try:
             dg, _ = dtext.parse(description, kind=k or None, direction=dirn or None)
@@ -874,7 +891,10 @@ def change(diagram, item=None, to=None, shape=None, color=None, direction=None, 
     try:
         data, _ = made(dg, new_title)
     except dtext.DescriptionError as e:
-        return fail("BAD_DESCRIPTION", str(e))
+        return fail("TOO_BIG" if isinstance(e, dtext.TooBig) else "BAD_DESCRIPTION",
+                    f"The change was not made: {e}.")
+    if not o.own and o.file.pages > 1:
+        data = drawio.with_first_page(o.file, data)
     if description:
         h = ignored_hint(dg)
         if h:
@@ -1004,7 +1024,11 @@ def remove(diagram, items):
         dg.remove_node(key)
     if not dg.nodes:
         return fail("WOULD_BE_EMPTY", "That would leave the diagram with no boxes. To get rid of it: diagrams.delete.")
-    data, _ = made(dg, o.title)
+    try:
+        data, _ = made(dg, o.title)
+    except dtext.DescriptionError as e:
+        return fail("TOO_BIG", f"The change was not made: the diagram would have {e} (every arrow into what was "
+                               "taken out joined to every arrow out of it). Take out some arrows first.")
     return saved(o, data, f"Taken out of '{o.name}': {', '.join(repr(g) for g in gone)}.")
 
 
@@ -1040,7 +1064,9 @@ def export(diagram, format="png"):
     try:
         d = o.drawing()
         data = render.png(d, EXPORT_SCALE) if fmt == "png" else (render.svg(d) if fmt == "svg" else render.pdf(d))
-    except render.RenderError as e:
+    except Exception as e:   # (a failure of drawing is told, with its kind, never raised; stderr keeps its frames)
+        if not isinstance(e, render.RenderError):
+            traceback.print_exc(file=sys.stderr)
         why = {"NO_FONT": "there is no font to draw the letters with (DejaVu Sans); SVG and PDF still work",
                "TOO_BIG": "the picture would be too big; SVG or PDF have no such limit"}.get(str(e), str(e))
         return fail("CANNOT_DRAW", f"The {fmt.upper()} could not be made: {why}.", {"diagram": o.id})

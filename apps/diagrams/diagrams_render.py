@@ -10,6 +10,7 @@ TODO(office-render): once the shared renderer of the office applications (branch
 through its PDF writer (`pdf()` below is the only place to change): this one is a minimal page of its own.
 """
 import math
+import re
 import struct
 import zlib
 
@@ -123,25 +124,44 @@ def pts_attr(pts):
     return " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
 
 
+def paint(c):
+    """A colour as SVG and the rasteriser take it: #rrggbb or none (anything else would be a hole in an attribute)."""
+    if c == "none":
+        return c
+    c = str(c or "")
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", c):
+        return c.lower()
+    if re.fullmatch(r"#[0-9a-fA-F]{3}", c):
+        return "#" + "".join(x * 2 for x in c[1:].lower())
+    return "#000000"
+
+
+def num_attr(v):
+    try:
+        return f"{float(v):g}"
+    except (TypeError, ValueError):
+        return "1"
+
+
 def svg(d):
-    w, h = d["width"], d["height"]
+    w, h = int(d["width"]), int(d["height"])
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">']
     for m in marks(d):
         if m[0] == "fill":
             for c in m[1]:
-                out.append(f'<polygon points="{pts_attr(c)}" fill="{m[2]}"/>')
+                out.append(f'<polygon points="{pts_attr(c)}" fill="{paint(m[2])}"/>')
         elif m[0] == "shape":
-            fill = m[2] if m[2] != "none" else "none"
-            stroke = m[3] if m[3] != "none" else "none"
-            out.append(f'<polygon points="{pts_attr(m[1])}" fill="{fill}" stroke="{stroke}" stroke-width="{m[4]}"'
+            fill, stroke = paint(m[2]), paint(m[3])
+            out.append(f'<polygon points="{pts_attr(m[1])}" fill="{fill}" stroke="{stroke}" stroke-width="{num_attr(m[4])}"'
                        + (' stroke-dasharray="6 4"' if m[5] else "") + "/>")
         elif m[0] == "line":
-            out.append(f'<polyline points="{pts_attr(m[1])}" fill="none" stroke="{m[2]}" stroke-width="{m[3]}" '
+            out.append(f'<polyline points="{pts_attr(m[1])}" fill="none" stroke="{paint(m[2])}" stroke-width="{num_attr(m[3])}" '
                        'stroke-linejoin="round"' + (' stroke-dasharray="6 4"' if m[4] else "") + "/>")
         elif m[0] == "text":
             _, x, y, t, size, bold, colour, anchor = m
-            out.append(f'<text x="{x:.1f}" y="{y:.1f}" font-family="{SANS}" font-size="{size}"'
-                       + (' font-weight="bold"' if bold else "") + f' fill="{colour}" text-anchor="{anchor}">'
+            anchor = anchor if anchor in ("start", "middle", "end") else "middle"
+            out.append(f'<text x="{x:.1f}" y="{y:.1f}" font-family="{SANS}" font-size="{num_attr(size)}"'
+                       + (' font-weight="bold"' if bold else "") + f' fill="{paint(colour)}" text-anchor="{anchor}">'
                        f"{esc(t)}</text>")
     out.append("</svg>")
     return "\n".join(out).encode("utf-8")
@@ -150,7 +170,7 @@ def svg(d):
 # --- Shapes into pixels ----------------------------------------------------------------------------
 
 def rgb(colour):
-    c = colour.lstrip("#")
+    c = paint(colour).lstrip("#")
     return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
 
 
@@ -350,9 +370,23 @@ class Raster:
                 + chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b""))
 
 
+MIN_SCALE = 0.05
+
+
+def fitting(d, scale):
+    """The scale, made smaller until the picture fits MAX_PIXELS (a big diagram is a smaller picture, not an
+    error); the Raster still refuses one that does not fit even at MIN_SCALE."""
+    w, h = max(float(d["width"]), 1.0), max(float(d["height"]), 1.0)
+    scale = max(min(scale, math.sqrt(MAX_PIXELS / (w * h)) * 0.995), MIN_SCALE)
+    while math.ceil(w * scale) * math.ceil(h * scale) > MAX_PIXELS and scale * 0.98 >= MIN_SCALE:
+        scale *= 0.98
+    return scale
+
+
 def png(d, scale=2.0):
     if font(False) is None:
         raise RenderError("NO_FONT")
+    scale = fitting(d, scale)
     r = Raster(d["width"], d["height"], scale)
     for m in marks(d)[1:]:
         if m[0] == "fill":
