@@ -691,8 +691,8 @@ def listed(x, s=None):
     params={"look_for": {"type": "string", "title": "look for",
                          "description": "a country or region, a language, a topic, or a name"},
             "catalogue": {"type": "boolean", "title": "catalogue", "description": "the sources that can be added"}})
-def sources(look_for=None, catalogue_=None, **kw):
-    want_cat = bool(kw.get("catalogue", catalogue_))
+def sources(look_for=None, **kw):
+    want_cat = bool(kw.get("catalogue"))  # (named so in the tool; here a function of that name reads the data)
     s = load_settings()
     mine = my_sources(s)
     look = net.one_line(look_for or "")[:80]
