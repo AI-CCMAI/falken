@@ -13,8 +13,12 @@ speaker notes, and perhaps a photo from ~/Pictures; slide 1, made by `new`, is t
 Text that does not fit is refused with how much to cut: the office counts lines, not pixels (8 lines of about 60
 characters; half as wide beside a picture).
 
-PDF and PowerPoint copies are made by LibreOffice in a one-off box, never here: `osyr box convert` (no network,
-macros off). Nothing is fetched (links are shown as words with their site, linked pictures are not followed) and no
+A presentation made here is drawn here too (falken.draw, falken.pdf: the standard library only): its PDF, and the
+pictures of its slides that `show` puts on the screen (poppler's pdftoppm draws them from that PDF when it is there,
+else they are drawn pixel by pixel here). A chart of a sheet goes on a slide as a picture named
+'sheets://<sheet>/chart': drawn as SVG and PNG into the .odp (LibreOffice and PowerPoint show it), with its numbers
+kept beside them so that it is drawn again sharp. PowerPoint copies, and the PDF and pictures of a presentation from
+elsewhere, are made by LibreOffice in a one-off box: `osyr box convert` (no network, macros off). Nothing is fetched (links are shown as words with their site, linked pictures are not followed) and no
 macro ever runs: a file that carries one is read as text, the answer says so, and copies drop them.
 
 Nothing is lost: every change keeps the file before it in ~/Documents/.versions/<id>/; delete moves it to
@@ -43,6 +47,8 @@ try:
 except ImportError:  # pragma: no cover
     ET = None
 
+from falken import draw
+from falken import pdf as pdfwriter
 from falken.app import App
 from falken.result import fail, ok
 
@@ -76,6 +82,12 @@ MAX_PICTURE = 20 << 20
 MAX_PICTURES = 30
 CONVERT_WAIT = 240           # seconds for the box to convert (it has its own limit, 60 s, after starting)
 PIC_EXTS = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
+MIMES = dict(PIC_EXTS, **{".svg": "image/svg+xml", ".json": "application/json"})
+MAX_CHART_POINTS = 200
+CHART_SIZE = {True: (600.0, 306.0), False: (440.0, 404.0)}  # points: the room a chart has alone, and beside points
+CHART_SCALE = 2                                             # pixels a point in the chart's PNG
+SHOW_DPI = 96                                               # pixels an inch in the pictures of the slides
+RENDER = "1"                                                # bumped when the drawing changes (the cache's key)
 STOP = {"the", "a", "an", "my", "of", "for", "about", "on", "in", "to", "presentation", "slides", "slideshow",
         "deck", "la", "el", "los", "las", "de", "del", "mi", "mis", "un", "una", "sobre", "en", "presentacion",
         "presentaciones", "diapositivas"}
@@ -449,9 +461,11 @@ def page_xml(n, s):
             frames.append(text_frame("pr4", "outline", HALF_BODY if pic else BODY_BOX, list_xml(s["points"])))
         if pic:
             where = fitted(pic, PIC_HALF if s["points"] else PIC_WHOLE)
+            hrefs = ([pic["svg_href"]] if pic.get("chart") else []) + [pic["href"]]  # (SVG first, PNG for the rest)
+            images = "".join(f'<draw:image xlink:href="{esc(h)}" xlink:type="simple" xlink:show="embed" '
+                             'xlink:actuate="onLoad"/>' for h in hrefs)
             frames.append(f'<draw:frame draw:style-name="gr1" draw:name="{esc(pic["name"])}" draw:layer="layout" '
-                          f'{box(*where)}><draw:image xlink:href="{esc(pic["href"])}" xlink:type="simple" '
-                          'xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>')
+                          f'{box(*where)}>{images}</draw:frame>')
     notes = ""
     if s.get("notes"):
         notes = ('<presentation:notes>'
@@ -534,10 +548,16 @@ def odp_bytes(deck):
         put("content.xml", content_xml(deck).encode("utf-8"))
         put("styles.xml", styles_xml(deck["look"]).encode("utf-8"))
         put("meta.xml", meta_xml(deck).encode("utf-8"))
+        parts = {}
         for href, pic in sorted(pictures.items()):
-            put(href, pic["data"], zipfile.ZIP_STORED)
+            parts[href] = pic["data"]
+            if pic.get("chart"):
+                parts[pic["svg_href"]] = pic["svg"]
+                parts[pic["spec_href"]] = chart_json(pic["chart"])
+        for href, data in sorted(parts.items()):
+            put(href, data, zipfile.ZIP_STORED if href.endswith((".png", ".jpg")) else zipfile.ZIP_DEFLATED)
         put("META-INF/manifest.xml", manifest_xml(
-            [(h, PIC_EXTS[posixpath.splitext(h)[1]]) for h in sorted(pictures)]).encode("utf-8"))
+            [(h, MIMES[posixpath.splitext(h)[1]]) for h in sorted(parts)]).encode("utf-8"))
     return buf.getvalue()
 
 
@@ -621,6 +641,301 @@ def load_picture(path):
     if not pic:
         return None, fail("BAD_PICTURE", "That file is not a JPEG or PNG photo.")
     return pic, None
+
+
+# --- Charts of sheets ----------------------------------------------------------------------------
+# A chart on a slide is a picture: {"name": "Chart: <title>", "href": PNG, "svg_href": SVG, "spec_href": its numbers
+# (Charts/<key>.json), "data", "svg", "w", "h" (the PNG's pixels), "chart": {"kind", "title", "points", "sheet", "w",
+# "h", "bg", "fg"}}. The numbers are taken when it is put on the slide (a copy, as a pasted chart is): a later change
+# of the sheet does not change the slide until the chart is put there again.
+
+CHART_REF = re.compile(r"^\s*sheets?\s*:\s*/*(.+?)\s*$", re.I)
+CHART_PART = re.compile(r"^(.*?)/(?:charts?|graphs?|gr[aá]ficos?)(?:/(\d+))?$", re.I)
+CHART_WORDS = re.compile(r"^\s*(?:the\s+|el\s+|la\s+)?(?:chart|graph|gr[aá]fico|gr[aá]fica)\s+(?:of|from|in|de|del|en)"
+                         r"\s+(?:the\s+|la\s+|el\s+)?(?:(?:sheet|spreadsheet|hoja(?:\s+de\s+c[aá]lculo)?)\s+)?"
+                         r"['\"«]?(.+?)['\"»]?\s*$", re.I)
+COLOUR = re.compile(r"#[0-9a-fA-F]{6}")
+
+
+def chart_json(spec):
+    return json.dumps(spec, sort_keys=True, ensure_ascii=False).encode("utf-8")
+
+
+def chart_ref(said):
+    """(sheet words, chart number or None, explicit) of a picture that names a sheet's chart: 'sheets://Expenses/chart',
+    'sheets://Expenses/Tab/chart/2', 'chart of Expenses'; None when it names a photo. explicit: the sheets:// form."""
+    s = " ".join(str(said).split())
+    m = CHART_REF.match(s)
+    if m:
+        rest = m.group(1).strip("/ ")
+        mm = CHART_PART.match(rest)
+        if mm:
+            return mm.group(1).strip("/ "), int(mm.group(2)) if mm.group(2) else None, True
+        return rest, None, True
+    m = CHART_WORDS.match(s)
+    if m and not re.search(r"\.(png|jpe?g)$", s, re.I):
+        return m.group(1), None, False
+    return None
+
+
+def sheets_module():
+    """The Sheets application's code (its folder beside this one), to read a sheet's chart."""
+    folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sheets")
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import sheets_app  # noqa: E402 (only when a chart is asked for)
+    return sheets_app
+
+
+def find_chart(words, number=None):
+    """(the chart's numbers, None) or (None, failure): the last chart made in the sheet the words name (or its
+    number-th), in its first tab that has one ('Sheet/Tab' names the tab)."""
+    started = time.monotonic()
+    try:
+        S = sheets_module()
+    except ImportError as e:
+        draw.trace("fail", "chart_ref", error=e)
+        return None, fail("NO_SHEETS", "Charts come from the Sheets application, which is not here.")
+    found, err = S.locate(words)
+    tab = None
+    if err and "/" in words:
+        words, tab = words.rsplit("/", 1)
+        found, err = S.locate(words)
+    if err:
+        draw.trace("fail", "chart_ref", why="no_sheet", s=time.monotonic() - started)
+        return None, err
+    path, _ = found
+    book, err = S.open_book(path)
+    if err:
+        return None, err
+    tabs = [book.sheet(tab)] if tab else book.sheets
+    if tabs == [None]:
+        return None, fail("NO_SUCH_TAB", f"The sheet '{S.stem(path)}' has no tab '{tab}'.",
+                          {"tabs": [t.name for t in book.sheets]})
+    with_charts = [t for t in tabs if t.charts]
+    if not with_charts:
+        elsewhere = any(t.foreign_charts for t in tabs)
+        draw.trace("fail", "chart_ref", why="no_chart", s=time.monotonic() - started)
+        return None, fail("NO_CHART", f"The sheet '{S.stem(path)}' has no chart"
+                          + (" made here (its charts were drawn by another program)" if elsewhere else "")
+                          + ". sheets.chart draws one (bar, line or pie); then put it on the slide.",
+                          {"sheet": S.stem(path)})
+    sh = with_charts[0]
+    if number is not None and not 1 <= number <= len(sh.charts):
+        return None, fail("NO_SUCH_CHART", f"The sheet '{S.stem(path)}' has {len(sh.charts)} chart"
+                          f"{'' if len(sh.charts) == 1 else 's'}.", {"charts": len(sh.charts)})
+    ch = sh.charts[(number or len(sh.charts)) - 1]
+    pts = S.chart_points(sh, ch)
+    if not pts:
+        return None, fail("NO_NUMBERS", f"The chart of '{S.stem(path)}' has no numbers to draw.")
+    spec = {"kind": ch["kind"], "title": one_line(S.chart_title(sh, ch))[:120], "sheet": S.stem(path)[:120],
+            "points": [[one_line(k)[:60], round(float(v), 6)] for k, v in pts[:MAX_CHART_POINTS]]}
+    draw.trace("ok", "chart_ref", kind=ch["kind"], n=len(spec["points"]), s=time.monotonic() - started)
+    return spec, None
+
+
+def chart_canvas(spec):
+    return draw.chart_canvas(spec["kind"], spec["title"], spec["points"], spec["w"], spec["h"], spec["bg"], spec["fg"])
+
+
+def chart_picture(spec, look, alone):
+    """The picture of a chart for a slide of that look: alone on the slide, or beside its points."""
+    bg, fg, _ = LOOKS.get(look, LOOKS["plain"])
+    w, h = CHART_SIZE[bool(alone)]
+    spec = dict(spec, w=w, h=h, bg=bg, fg=fg)
+    canvas = chart_canvas(spec)
+    with draw.timed("chart_svg", kind=spec["kind"], app="slides") as t:
+        svg = draw.to_svg(canvas).encode("utf-8")
+        t.extra["bytes"] = len(svg)
+    with draw.timed("chart_png", kind=spec["kind"], app="slides") as t:
+        png = draw.to_png(canvas, CHART_SCALE)
+        t.extra["bytes"] = len(png)
+    key = hashlib.sha256(chart_json(spec)).hexdigest()[:16]
+    return {"name": "Chart: " + spec["title"], "href": f"Pictures/{key}.png", "svg_href": f"Pictures/{key}.svg",
+            "spec_href": f"Charts/{key}.json", "data": png, "svg": svg, "chart": spec,
+            "w": int(round(w * CHART_SCALE)), "h": int(round(h * CHART_SCALE))}
+
+
+def valid_spec(spec):
+    """A chart's numbers as read from a file (anyone's): only what this application writes passes."""
+    try:
+        ok_ = (isinstance(spec, dict) and spec.get("kind") in ("bar", "line", "pie")
+               and isinstance(spec.get("title"), str) and len(spec["title"]) <= 200
+               and isinstance(spec.get("sheet"), str) and len(spec["sheet"]) <= 200
+               and isinstance(spec.get("points"), list) and len(spec["points"]) <= MAX_CHART_POINTS
+               and all(isinstance(p, list) and len(p) == 2 and isinstance(p[0], str) and len(p[0]) <= 200
+                       and isinstance(p[1], (int, float)) and not isinstance(p[1], bool) and abs(p[1]) < 1e300
+                       for p in spec["points"])
+               and all(isinstance(spec.get(k), (int, float)) and 50 <= spec[k] <= 2000 for k in ("w", "h"))
+               and all(isinstance(spec.get(k), str) and COLOUR.fullmatch(spec[k]) for k in ("bg", "fg"))
+               and set(spec) == {"kind", "title", "sheet", "points", "w", "h", "bg", "fg"})
+    except TypeError:
+        return False
+    return ok_
+
+
+def chart_of_frame(z, names, hrefs, name):
+    """The chart picture of a frame this application wrote (an SVG, a PNG and Charts/<key>.json), or None."""
+    if len(hrefs) != 2 or not hrefs[0].endswith(".svg") or not hrefs[1].endswith(".png"):
+        return None
+    key = posixpath.splitext(posixpath.basename(hrefs[1]))[0]
+    spec_href = f"Charts/{key}.json"
+    if hrefs[0] != f"Pictures/{key}.svg" or not all(h in names for h in hrefs + [spec_href]):
+        return None
+    try:
+        spec = json.loads((member(z, spec_href, 1 << 20) or b"").decode("utf-8"))
+    except ValueError:
+        return None
+    if not valid_spec(spec):
+        return None
+    png, svg = member(z, hrefs[1], MAX_PICTURE), member(z, hrefs[0], MAX_PICTURE)
+    size = image_size(png or b"")
+    if not size or not all(size):
+        return None
+    return {"name": name or "Chart: " + spec["title"], "href": hrefs[1], "svg_href": hrefs[0], "spec_href": spec_href,
+            "data": png, "svg": svg, "chart": spec, "w": size[0], "h": size[1]}
+
+
+def find_any_picture(said, look, alone):
+    """A slide's picture: a sheet's chart ('sheets://<sheet>/chart', 'chart of <sheet>') or a photo from Pictures.
+    (picture, None) or (None, failure)."""
+    ref = chart_ref(said)
+    if ref:
+        words, number, explicit = ref
+        spec, err = find_chart(words, number)
+        if spec:
+            return chart_picture(spec, look, alone), None
+        if explicit or err.code != "NOT_FOUND":
+            return None, err
+    return find_picture(said)
+
+
+# --- Drawing the slides (the PDF, and the pictures on the screen) -------------------------------------------
+
+CM = 72 / 2.54
+PAD_X, PAD_Y = 0.25, 0.125  # cm inside a text frame, as LibreOffice draws it
+LINE = 1.17                 # line height, in sizes of the letters
+
+
+def text_box(c, where, paras, align="start", valign="top"):
+    """Paragraphs drawn in a frame (cm); smaller letters when they do not fit, as LibreOffice's shrink on overflow.
+    paras: [{"text", "size", "bold", "colour", "indent" (cm), "bullet", "before", "after" (cm)}]."""
+    x, y, w, h = (v * CM for v in where)
+    px, py = PAD_X * CM, PAD_Y * CM
+    room_w, room_h = w - 2 * px, h - 2 * py
+    scale, laid = 1.0, []
+    while True:
+        laid, total = [], 0.0
+        for p in paras:
+            size = p["size"] * scale
+            label = 0.8 * CM * scale if p.get("bullet") else 0
+            indent = p.get("indent", 0) * CM * scale
+            lines = draw.wrap(p["text"], size, max(10.0, room_w - indent - label), p.get("bold", False))
+            before, after = p.get("before", 0) * CM * scale, p.get("after", 0) * CM * scale
+            laid.append((p, size, indent, label, lines, before))
+            total += before + after + len(lines) * size * LINE
+        if total <= room_h or scale < 0.35:
+            break
+        scale *= 0.92
+    top = y + py + (max(0.0, room_h - total) / 2 if valign == "middle" else 0)
+    for p, size, indent, label, lines, before in laid:
+        top += before
+        for k, line in enumerate(lines):
+            base = top + draw.ascent(size, p.get("bold", False)) + (size * LINE - size * 1.164) / 2
+            if p.get("bullet") and k == 0:
+                c.text(x + px + indent, base, p["bullet"], size, p["colour"])
+            if align == "middle":
+                c.text(x + w / 2, base, line, size, p["colour"], p.get("bold", False), anchor="middle")
+            else:
+                c.text(x + px + indent + label, base, line, size, p["colour"], p.get("bold", False))
+            top += size * LINE
+        top += p.get("after", 0) * CM * scale
+
+
+def slide_canvas(s, look):
+    """One slide as the .odp shows it: its frames, letters, colours and picture."""
+    bg, fg, head = LOOKS.get(look, LOOKS["plain"])
+    c = draw.Canvas(PAGE_W * CM, PAGE_H * CM, bg=bg)
+    title = {"text": s["title"], "size": 36, "bold": True, "colour": head}
+    if s["kind"] == "title":
+        text_box(c, (2.0, 4.0, 24.0, 3.6), [title], "middle", "middle")
+        text_box(c, (2.0, 8.0, 24.0, 3.6), [{"text": t, "size": 24, "colour": fg} for _, t in s["points"]], "middle")
+        return c
+    text_box(c, TITLE_BOX, [title], "start", "middle")
+    pic = s.get("picture")
+    if s["points"]:
+        paras = [{"text": t, "size": 24, "colour": fg, "bullet": "•", "before": 0.2, "after": 0.2} if lv == 1 else
+                 {"text": t, "size": 20, "colour": fg, "bullet": "–", "indent": 0.8, "before": 0.1, "after": 0.1}
+                 for lv, t in s["points"]]
+        text_box(c, HALF_BODY if pic else BODY_BOX, paras)
+    if pic:
+        x, y, w, h = (v * CM for v in fitted(pic, PIC_HALF if s["points"] else PIC_WHOLE))
+        if pic.get("chart"):
+            c.place(chart_canvas(pic["chart"]), x, y, w, h)
+        else:
+            c.image(x, y, w, h, pic["data"], pic["name"])
+    return c
+
+
+def deck_pdf(deck):
+    """The PDF of a presentation made here, drawn here."""
+    with draw.timed("slides_pdf", engine="python", pages=len(deck["slides"])) as t:
+        data = pdfwriter.write([slide_canvas(s, deck["look"]) for s in deck["slides"]], deck["title"])
+        t.extra["bytes"] = len(data)
+    return data
+
+
+def pdftoppm():
+    """poppler's pdftoppm ($SLIDES_PDFTOPPM names one; 'none' says there is none), or None."""
+    tool = os.environ.get("SLIDES_PDFTOPPM")
+    if tool:
+        return None if tool == "none" or not os.access(tool, os.X_OK) else tool
+    return shutil.which("pdftoppm")
+
+
+def own_pictures(deck):
+    """The slides of a presentation made here as PNG pictures, drawn here: (paths, engine). Its PDF through pdftoppm
+    when it is there (photos as they are), else every slide drawn pixel by pixel (a JPEG photo as a framed box)."""
+    key = hashlib.sha256((deck["path"] + deck["rev"] + RENDER).encode()).hexdigest()[:16]
+    folder = os.path.join(real_dir_tmp(), "own-" + key)
+    done = os.path.join(folder, "done")
+    if not os.path.exists(done):
+        started = time.monotonic()
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder)
+        engine, tool = None, pdftoppm()
+        if tool:
+            pdf_path = os.path.join(folder, "slides.pdf")
+            write_file(pdf_path, deck_pdf(deck))
+            try:
+                p = subprocess.run([tool, "-png", "-r", str(SHOW_DPI), "-l", str(MAX_SLIDES), pdf_path,
+                                    os.path.join(folder, "slide")], capture_output=True, timeout=120)
+                pngs = [f for f in os.listdir(folder) if re.fullmatch(r"slide-\d+\.png", f)]
+                engine = "pdftoppm" if p.returncode == 0 and len(pngs) >= min(len(deck["slides"]), MAX_SLIDES) \
+                    else None
+                why = None if engine else f"exit_{p.returncode}" if p.returncode >= 0 else "signal"
+            except (OSError, subprocess.TimeoutExpired) as e:
+                why = type(e).__name__.lower()
+            if not engine:
+                draw.trace("fallback", "pdftoppm", why=why or "?")
+        if not engine:
+            for f in os.listdir(folder):
+                os.remove(os.path.join(folder, f))
+            width = len(str(len(deck["slides"])))
+            for n, s in enumerate(deck["slides"][:MAX_SLIDES], 1):
+                with draw.timed("slide_png", engine="python") as t:
+                    png = draw.to_png(slide_canvas(s, deck["look"]), SHOW_DPI / 72)
+                    t.extra["bytes"] = len(png)
+                write_file(os.path.join(folder, f"slide-{n:0{width}d}.png"), png)
+            engine = "python"
+        with open(done, "w") as fh:
+            fh.write(engine)
+        draw.trace("ok", "show", engine=engine, pages=len(deck["slides"]), s=time.monotonic() - started)
+    with open(done) as fh:
+        engine = fh.read().strip() or "?"
+    pngs = [f for f in os.listdir(folder) if re.fullmatch(r"slide-\d+\.png", f)]
+    pngs.sort(key=lambda f: int(re.search(r"\d+", f).group()))
+    return [os.path.join(folder, f) for f in pngs], engine
 
 
 # --- Reading a presentation ---------------------------------------------------------------------
@@ -747,11 +1062,14 @@ def read_odp(data, z=None):
                 deck["lost"].add("grouped shapes")
             cls = attr(el, "presentation:class") or ""
             classes.append(cls)
-            image = el.find(q("draw:image")) if el.tag == q("draw:frame") else None
-            if image is not None:
-                href = image.get(q("xlink:href")) or ""
-                data_pic = member(z, href, MAX_PICTURE) if href in names else None
-                pic = picture_of(data_pic, attr(el, "draw:name") or posixpath.basename(href)) if data_pic else None
+            images = el.findall(q("draw:image")) if el.tag == q("draw:frame") else []
+            if images:
+                hrefs = [i.get(q("xlink:href")) or "" for i in images]
+                pic = chart_of_frame(z, names, hrefs, attr(el, "draw:name") or "")
+                href = next((h for h in hrefs if posixpath.splitext(h)[1].lower() in PIC_EXTS), hrefs[0])
+                if pic is None:
+                    data_pic = member(z, href, MAX_PICTURE) if href in names else None
+                    pic = picture_of(data_pic, attr(el, "draw:name") or posixpath.basename(href)) if data_pic else None
                 if pic and not s.get("picture"):
                     s["picture"] = pic
                 else:
@@ -1162,9 +1480,9 @@ def too_long(slides, numbers):
                 "a slide of its own (slides.add).", {"slides": [int(b.split()[1][:-1]) for b in bad]})
 
 
-def with_pictures(slides, pics):
+def with_pictures(slides, pics, look="plain"):
     for i, words in pics.items():
-        pic, err = find_picture(words)
+        pic, err = find_any_picture(words, look, not slides[i]["points"])
         if err:
             return err
         slides[i]["picture"] = pic
@@ -1221,9 +1539,11 @@ SLIDE = {"type": "integer", "title": "n", "description": "the number of the slid
 SLIDES_MD = {"type": "string", "contentMediaType": "text/markdown",
              "description": "the slides in Markdown: for each one a line '## its title', then its points as "
                             "'- point' lines ('  - ' for a point under another), optionally 'Notes: what to say' "
-                            "and '![](a photo in Pictures)'. Short points: about 8 lines of 60 characters fit."}
-PICTURE = {"type": "string", "description": "a photo from the user's Pictures folder: its path, or words of its "
-                                            "folder and name ('none' takes the picture out)"}
+                            "and '![](a photo in Pictures)' or a sheet's chart '![](sheets://<sheet>/chart)'. Short "
+                            "points: about 8 lines of 60 characters fit."}
+PICTURE = {"type": "string", "description": "a photo from the user's Pictures folder (its path, or words of its "
+                                            "folder and name), or a sheet's chart: 'sheets://<sheet>/chart' ('none' "
+                                            "takes the picture out)"}
 
 
 def no_slide(deck):
@@ -1349,7 +1669,8 @@ def state(id):
 
 
 def pictures_of(deck):
-    """The slides as PNG pictures: a PDF from the box, then pdftoppm. (paths, None) or (None, failure)."""
+    """The slides of a presentation from elsewhere as PNG pictures: a PDF from the box (LibreOffice), then pdftoppm.
+    (paths, None) or (None, failure)."""
     folder = os.path.join(real_dir_tmp(), hashlib.sha256((deck["path"] + deck["rev"]).encode()).hexdigest()[:16])
     done = os.path.join(folder, "done")
     if not os.path.exists(done):
@@ -1358,7 +1679,7 @@ def pictures_of(deck):
         pdf, err = convert(deck["path"], "pdf", folder)
         if err:
             return None, err
-        tool = os.environ.get("SLIDES_PDFTOPPM") or shutil.which("pdftoppm") or "pdftoppm"
+        tool = pdftoppm() or "pdftoppm"
         try:
             p = subprocess.run([tool, "-png", "-r", "48", "-l", str(MAX_SLIDES), pdf, os.path.join(folder, "slide")],
                                capture_output=True, timeout=120)
@@ -1375,11 +1696,13 @@ def pictures_of(deck):
 @app.capability(
     risk="read", idempotent=True, view=True,
     description="put a presentation on the user's screen, when they ask to see it, show it or open it: its slides "
-                "as text, numbered; pictures true shows how the slides look (it takes a few seconds). With no "
+                "as they look, one after another (as text with pictures false). A presentation from elsewhere is "
+                "shown as text unless pictures is true (then LibreOffice draws it, a few seconds). With no "
                 "presentation: all of them, to choose",
     params={"presentation": PRESENTATION,
-            "pictures": {"type": "boolean", "description": "true when the user wants to see how the slides look"}})
-def show(presentation=None, pictures=False):
+            "pictures": {"type": "boolean", "description": "false for the slides as text only; true to see how a "
+                                                          "presentation from elsewhere looks"}})
+def show(presentation=None, pictures=None):
     if not (presentation or "").strip():
         return browse()
     deck, err = opened(presentation)
@@ -1389,17 +1712,31 @@ def show(presentation=None, pictures=False):
     parts = [{"ref": str(i), "text": slide_text(s, view=True)} for i, s in enumerate(deck["slides"], 1)]
     hints = ["It is on the user's screen now: no need to read it out."] + outside_note(deck) + [DATA_HINT]
     status = f"{len(parts)} slide{'' if len(parts) == 1 else 's'}, changed {deck['modified']}"
+    view = {"kind": "document", "title": deck["name"], "status": status, "parts": parts}
+    if pictures is None:
+        pictures = deck["own"]
     if pictures:
-        pngs, perr = pictures_of(deck)
+        if deck["own"]:
+            try:
+                pngs, perr = own_pictures(deck)[0], None
+            except (OSError, ValueError, ArithmeticError, IndexError, KeyError) as e:
+                draw.trace("fail", "show", engine="python", error=e)
+                pngs, perr = None, fail("NO_PICTURES", f"The slides could not be drawn ({type(e).__name__}).")
+        else:
+            pngs, perr = pictures_of(deck)
+            if perr:
+                draw.trace("fail", "libreoffice", why="show", error=str(perr.code))
+                perr = fail(perr.code, "'" + deck["name"] + "' was not made here, so LibreOffice draws its slides, in "
+                            "the box, and that did not work: " + (perr.hint or perr.code))
         if perr:
             hints.insert(0, "The pictures of the slides could not be made, so the slides are shown as text: "
                          + (perr.hint or perr.code))
         else:
             for part, png in zip(parts, pngs):
                 part["image"] = png
-            status += ", as they look"
-    return ok(data, say=f"'{deck['name']}' is on the screen.", hint=" ".join(hints),
-              view={"kind": "document", "title": deck["name"], "status": status, "parts": parts})
+            view["status"] = status + " · PgDn/PgUp: next/previous slide"
+            view["paged"] = True
+    return ok(data, say=f"'{deck['name']}' is on the screen.", hint=" ".join(hints), view=view)
 
 
 @app.capability(
@@ -1484,7 +1821,8 @@ def new(title, slides="", subtitle="", look="plain", **kw):
         made = [first] + parsed
         if len(made) > MAX_SLIDES:
             return fail("TOO_MANY", f"At most {MAX_SLIDES} slides.")
-        err = with_pictures(made, {i + 1: w for i, w in pics.items()}) or too_long(made, range(1, len(made) + 1))
+        err = (with_pictures(made, {i + 1: w for i, w in pics.items()}, look if look in LOOKS else "plain")
+               or too_long(made, range(1, len(made) + 1)))
         if err:
             return err
     deck = {"title": title, "look": look if look in LOOKS else "plain", "slides": made}
@@ -1555,7 +1893,7 @@ def change(presentation, slide, title=None, points=None, notes=None, picture=Non
         else:
             if new_s["kind"] == "title":
                 return fail("BAD_ARGS", "The title slide takes no picture; put it on another slide.")
-            pic, perr = find_picture(picture)
+            pic, perr = find_any_picture(picture, deck["look"], not new_s["points"])
             if perr:
                 return perr
             new_s["picture"] = pic
@@ -1588,7 +1926,7 @@ def add(presentation, slides, after=None):
         return no_slide(deck)
     if total + len(parsed) > MAX_SLIDES:
         return fail("TOO_MANY", f"At most {MAX_SLIDES} slides.")
-    err = with_pictures(parsed, pics)
+    err = with_pictures(parsed, pics, deck["look"])
     if err:
         return err
     deck["slides"][at:at] = parsed
@@ -1724,7 +2062,8 @@ def looks_like(path, fmt):
 @app.capability(
     risk="create",
     description="save a copy of a presentation as PDF (to send or print) or as PowerPoint (pptx), beside it in "
-                "Documents",
+                "Documents (a PDF of a presentation made here needs nothing else; PowerPoint needs LibreOffice in "
+                "the box)",
     params={"presentation": PRESENTATION,
             "format": {"type": "string", "enum": ["pdf", "pptx"], "description": "pdf (the default) or pptx"}},
     required=["presentation"],
@@ -1739,21 +2078,38 @@ def export(presentation, format="pdf"):
     target, n = os.path.join(docs, f"{stem}.{format}"), 2
     while os.path.lexists(target):
         target, n = os.path.join(docs, f"{stem}-{n}.{format}"), n + 1
-    with tempfile.TemporaryDirectory(dir=real_dir_tmp()) as tmp:
-        out, err = convert(deck["path"], format, tmp)
-        if err:
-            return err
-        if not looks_like(out, format):
-            return fail("CONVERT_FAILED", f"The conversion did not give a {format.upper()} file.")
-        shutil.copyfile(out, target + ".part", follow_symlinks=False)
-        os.replace(target + ".part", target)
+    made_by = "falken" if format == "pdf" and deck["own"] else "libreoffice"
+    started = time.monotonic()
+    if made_by == "falken":
+        try:
+            write_file(target, deck_pdf(deck))
+        except (OSError, ValueError, ArithmeticError, IndexError, KeyError) as e:
+            draw.trace("fail", "export", engine="python", format=format, app="slides", error=e)
+            return fail("PDF_FAILED", f"The PDF could not be made ({type(e).__name__}); the presentation is as it was.")
+    else:
+        with tempfile.TemporaryDirectory(dir=real_dir_tmp()) as tmp:
+            out, err = convert(deck["path"], format, tmp)
+            if not err and not looks_like(out, format):
+                err = fail("CONVERT_FAILED", f"The conversion did not give a {format.upper()} file.")
+            if err:
+                draw.trace("fail", "libreoffice", format=format, app="slides", error=str(err.code),
+                           s=time.monotonic() - started)
+                why = (f"A PowerPoint copy is made by LibreOffice, in the box, and that did not work: "
+                       if format == "pptx" else f"'{deck['name']}' was not made here, so its PDF is made by "
+                       "LibreOffice, in the box, and that did not work: ")
+                more = " A PDF needs nothing else (format pdf)." if format == "pptx" and deck["own"] else ""
+                return fail(err.code, why + (err.hint or err.code) + more, err.data or None)
+            shutil.copyfile(out, target + ".part", follow_symlinks=False)
+            os.replace(target + ".part", target)
     real_dir(versions_dir())
     exports = load_exports()
     exports[os.path.basename(target)] = sha(read_bytes(target))
     write_file(exports_file(), json.dumps(exports).encode("utf-8"))
     name = f"{os.path.basename(os.path.normpath(docs))}/{os.path.basename(target)}"
     hint = "Macros were left out." if deck.get("macros") else None
-    return ok({"id": deck["id"], "file": name, "path": target, "format": format},
+    draw.trace("ok", "export", engine="python" if made_by == "falken" else "libreoffice", format=format, app="slides",
+               s=time.monotonic() - started, bytes=os.lstat(target).st_size)
+    return ok({"id": deck["id"], "file": name, "path": target, "format": format, "made_by": made_by},
               say=f"'{deck['name']}' saved as {format.upper()}: {name}.", hint=hint,
               undo={"call": "discard", "args": {"file": target}})
 

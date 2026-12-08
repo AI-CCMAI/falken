@@ -12,6 +12,9 @@ pictures (sixel: foot does) and ffmpeg is there, the picture is drawn above the 
 (falken.picture); otherwise the part shows the file's name. FALKEN_SIXEL=0 or 1 says it
 instead of asking the terminal.
 
+A document with `"paged": true` (the slides of a presentation) shows each part's picture as big as the window, and
+PgDn, Space, Right or l go to the next part, PgUp, h or Left (when there is no back) to the previous one.
+
 Rendering is pure (`layout`, `frame`) and knows nothing about the terminal; `Viewer` holds
 the state (scroll, selection, back stack); `Screen` is the only part that touches termios.
 Python standard library only, no curses.
@@ -762,7 +765,7 @@ class Viewer:
         if not n:
             return 0
         bh = body_height(h)
-        return max(3, bh - 2) if n == 1 else max(3, (bh - 3) // 2)
+        return max(3, bh - 2) if n == 1 or self.view.get("paged") else max(3, (bh - 3) // 2)
 
     def placements(self):
         """The pictures on the screen now: [(screen row from 0, path, first row of the picture, rows
@@ -832,6 +835,14 @@ class Viewer:
         is_list = bool(self.view) and self.view.get("kind") == "list"
         if name in ("esc", "q"):
             return "quit"
+        if self.view and self.view.get("paged") and not is_list:
+            # a paged document (slides): a key turns to the next or previous part; left goes back when there is a
+            # back to go to, else it turns too
+            turn = {"pgdn": 1, " ": 1, "right": 1, "l": 1, "pgup": -1, "h": -1,
+                    "left": None if self.back else -1}.get(name)
+            if turn is not None:
+                self._turn(turn)
+                return None
         if name in ("backspace", "left", "b"):
             if self.back:
                 self._go(self.back.pop())
@@ -852,6 +863,21 @@ class Viewer:
         elif name in ("end", "G"):
             self._move(10 ** 9)
         return None
+
+    def _turn(self, step):
+        """A paged document (the slides of a presentation): to the start of the next or the previous part."""
+        starts = []
+        for k, ln in enumerate(self.lines()):
+            if ln.part >= 0 and (not starts or starts[-1][1] != ln.part):
+                starts.append((k, ln.part))
+        if not starts:
+            return
+        now = max((i for i, (row, _) in enumerate(starts) if row <= self.scroll), default=0)
+        target = starts[max(0, min(len(starts) - 1, now + step))][0]
+        if target != self.scroll:
+            self.scroll = target
+            self._clamp()
+            self.dirty = True
 
     def _move(self, step):
         if not self.view:
