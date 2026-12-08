@@ -68,7 +68,7 @@ class Client:
         while b"\n" not in self._buf:
             left = deadline - time.monotonic()
             if left <= 0:
-                raise RPCError(INTERNAL_ERROR, "the application did not answer in time")
+                raise RPCError(INTERNAL_ERROR, f"the application did not answer within {self.timeout:g} s")
             ready, _, _ = select.select([fd], [], [], left)
             if not ready:
                 continue

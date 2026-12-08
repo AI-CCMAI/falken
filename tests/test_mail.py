@@ -124,17 +124,18 @@ class ProfileTest(Sandbox):
         finally:
             client.close()
         self.assertEqual(set(tools), {"recent", "find", "open", "draft", "send", "save",
-                                      "move", "state", "restore"})
+                                      "move", "check", "state", "restore"})
         listed = {n for n, t in tools.items() if t["_meta"].get("falken/listed", True)}
         self.assertEqual(listed, {"recent", "find", "open", "draft", "send", "save",
-                                  "move"})
+                                  "move", "check"})
         meta = {n: t["_meta"] for n, t in tools.items()}
         self.assertEqual(meta["send"]["falken/risk"], "send")
         self.assertTrue(meta["send"]["falken/preview"])
         self.assertTrue(meta["send"]["falken/network"])
         self.assertTrue(meta["open"]["falken/view"])
         self.assertFalse(meta["open"]["falken/network"])
-        for n in ("recent", "find", "open"):
+        self.assertTrue(meta["check"]["falken/network"])
+        for n in ("recent", "find", "open", "check"):
             self.assertEqual(meta[n]["falken/risk"], "read")
         for n in ("draft", "save", "move"):
             self.assertTrue(meta[n].get("falken/undo"), n)
