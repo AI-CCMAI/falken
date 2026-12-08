@@ -521,20 +521,6 @@ def item_line(it):
     return line
 
 
-VAULT_FILLED_HINT = ("The password vault filled a password on this site: never repeat anything of the page that "
-                     "could be a password.")
-
-
-def vault_mark(data, v, hint=None):
-    """A page of a site the operating system's vault filled a password into (the link says so: "vault_filled"):
-    the result says it too. The link hides plain copies of the password only; the assistant's side asks the person
-    before such a page goes to a remote model."""
-    if v.get("vault_filled") is True:
-        data["vault_filled"] = True
-        return " ".join(filter(None, [hint, VAULT_FILLED_HINT]))
-    return hint
-
-
 def page_result(v, extra_say=None):
     """A read of the page, as the agent gets it."""
     url = str(v.get("url") or "")
@@ -553,7 +539,7 @@ def page_result(v, extra_say=None):
     if any(it.get("sensitive") for it in items):
         hint.append("Fields marked 'typed by the user' are theirs to type in the window: tell them so.")
     say = f"{data['title'] or data['site'] or 'The page'} is open." if extra_say is None else extra_say
-    return ok(data, say=say, hint=vault_mark(data, v, " ".join(hint) or None))
+    return ok(data, say=say, hint=" ".join(hint) or None)
 
 
 def read_page(tab=None, more=False):
@@ -749,9 +735,8 @@ def find(words):
             "site": site(str(v.get("url") or ""))}
     if not found:
         return ok(data, say=f"The page does not say '{shown(w, 40)}'.",
-                  hint=vault_mark(data, v, "Try other words, or browser.read for the whole text."))
-    return ok(data, say=f"'{shown(w, 40)}' is said {data['total']} time{'s' if data['total'] != 1 else ''} on the page.",
-              hint=vault_mark(data, v))
+                  hint="Try other words, or browser.read for the whole text.")
+    return ok(data, say=f"'{shown(w, 40)}' is said {data['total']} time{'s' if data['total'] != 1 else ''} on the page.")
 
 
 def moved(action):
@@ -907,7 +892,7 @@ def preview_press(n, ticket=None):
     if p.get("kind") == "submit":
         data["sends_to"] = str(p.get("action") or here)
         data["fields"] = [field_text(f) for f in fields]
-    return ok(data, hint=vault_mark(data, v))
+    return ok(data)
 
 
 @app.capability(

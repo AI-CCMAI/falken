@@ -349,19 +349,45 @@ class BrowserTest(Sandbox):
         self.assertEqual(self.sent(), [])
         r = browser_fake.control({"op": "ask", "page": page, "req": {"op": "revealed"}})
         self.assertIs(r["answer"]["revealed"], True)
-        # every answer of the filled site says so, for the agent's side (a remote model is asked about first)
-        for d in said[:3]:
-            self.assertIs(d["data"].get("vault_filled"), True, d)
-        for d in said[:2]:
-            self.assertIn("password vault filled", d.get("hint") or "")
-        # and the vault is told a page of that site is on show, until the tab leaves it
+        # the vault is told a page of that site is on show, until the tab leaves it
         self.assertEqual(browser_fake.control({"op": "exposed", "origins": []})["exposed"], True)
         self.good("browser.open", target="https://duckduckgo.com/")
         self.assertEqual(browser_fake.control({"op": "exposed", "origins": []})["exposed"], False)
-        d = host.as_dict(self.good("browser.read"))
-        self.assertNotIn("vault_filled", d["data"])
         self.good("browser.open", target="https://shop.example/")   # (back on the site: any page of it)
         self.assertEqual(browser_fake.control({"op": "exposed", "origins": []})["exposed"], True)
+
+    def test_a_link_started_again_still_knows_the_filled_sites(self):
+        sys.path.insert(0, os.path.dirname(FAKE))
+        import browser_fake
+        listed = os.path.join(tempfile.mkdtemp(), "filled")
+        with open(listed, "w") as fh:
+            fh.write(json.dumps("https://shop.example") + "\n")
+        os.environ["FALKEN_VAULT_FILLED"] = listed
+        try:
+            self.good("browser.open", target="https://shop.example/")
+            pid = int(open(os.path.join(browser.runtime_dir(), "link.pid")).read())
+            os.kill(pid, signal.SIGKILL)
+            for _ in range(50):
+                try:
+                    os.kill(pid, 0)
+                    time.sleep(0.1)
+                except ProcessLookupError:
+                    break
+            for _ in range(50):   # (the application starts the link again; the page links to it by itself)
+                if self.call("browser.read").ok:
+                    break
+                time.sleep(0.1)
+            self.assertNotEqual(int(open(os.path.join(browser.runtime_dir(), "link.pid")).read()), pid)
+            for _ in range(30):   # (the page links to the new link by itself)
+                if browser.page_keys(browser.live_tabs()["current"]):
+                    break
+                time.sleep(0.1)
+            r = browser_fake.control({"op": "exposed", "origins": []})
+            self.assertEqual((r["exposed"], r.get("why")), (True, "site"))
+            self.assertEqual(browser_fake.control({"op": "forget"}), {"ok": True})
+            self.assertEqual(browser_fake.control({"op": "exposed", "origins": []})["exposed"], False)
+        finally:
+            os.environ.pop("FALKEN_VAULT_FILLED", None)
 
     def test_the_vault_hears_of_a_site_on_show_and_fails_closed(self):
         sys.path.insert(0, os.path.dirname(FAKE))

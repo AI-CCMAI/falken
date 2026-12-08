@@ -15,14 +15,17 @@ It listens on two sockets:
       {"op": "pages", "tab": "t1"}                          the pages of that tab ("<pid>.<page>")
       {"op": "ask", "page": "...", "req": {...}, "timeout": 5}  one request to a page, and its answer
       {"op": "exposed", "origins": [...]}  whether a tab shows a page of a site the vault filled (Link.exposed)
+      {"op": "forget"}                      forgets the filled sites (after the vault's list was emptied)
 
 A password the operating system's vault filled (an "autofill" request it sent here) is kept by the link while it
 lives, and every copy of it, whole or in pieces of 4 characters or more, is replaced by "[hidden]" in every answer
 of every page (hide_all): a page's own script may copy it into a text field, a hidden field or its text. That
 catches plain copies only: a page of the filled site can still write the password encoded (reversed, spaced,
-base64) for the agent to read. So every answer of a page on a site the vault filled carries "vault_filled": true
-(the agent's side asks the person before sending such a page to a remote model), and "exposed" tells the vault
-whether such a page may be on the screen (nothing then takes a picture of the screen for the agent).
+base64) for the agent to read. So the operating system marks every result of the browser after any fill (OSYR:
+the agent's core, from the vault's list of fills), and "exposed" tells the vault whether a page of a filled site
+may be on the screen (nothing then takes a picture of the screen for the agent). The filled sites are read again
+from the vault's list (vault_filled_path) when the link starts, so a restart does not forget them; "forget"
+empties the link's own list (the person's `osyr passwords forget-fills`).
 
 Run as a program: python3 browser_link.py
 """
@@ -80,6 +83,32 @@ def hide_in(text, secrets):
             last, start, end = end, a, b
     out += [text[last:start], HIDDEN_MARK, text[end:]]
     return "".join(out)
+
+
+def vault_filled_path():
+    """The vault's list of the sites it filled in this session (OSYR: osyr passwords; one JSON string a line), or
+    FALKEN_VAULT_FILLED."""
+    return os.environ.get("FALKEN_VAULT_FILLED") or os.path.join(runtime_base(), "osyr", "passwords", "filled")
+
+
+def vault_filled():
+    """The origins in the vault's list (only a file of this user's)."""
+    out = set()
+    try:
+        fd = os.open(vault_filled_path(), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return out
+    with os.fdopen(fd, encoding="utf-8") as fh:
+        if os.fstat(fh.fileno()).st_uid != os.getuid():
+            return out
+        for line in fh:
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(o, str) and o:
+                out.add(o)
+    return out
 
 
 def page_origin(answer):
@@ -257,7 +286,7 @@ class Link:
         self.lock = threading.Lock()
         self.last_busy = time.monotonic()
         self.secrets = []  # the passwords the vault filled (only the vault's autofill gives them)
-        self.filled = set()  # the origins the vault filled into, while the link lives
+        self.filled = vault_filled()  # the origins the vault filled into: its list at start, and every fill since
 
     # --- The pages' side ---
     def page_came(self, conn):
@@ -308,6 +337,10 @@ class Link:
                 elif p.tab(cogs) == req.get("tab"):
                     out.append(p.key)
             return {"ok": True, "pages": sorted(out)}
+        if op == "forget":
+            with self.lock:
+                self.filled = set()
+            return {"ok": True}
         if op == "exposed":
             got = req.get("origins")
             return self.exposed(got if isinstance(got, list) else [])
@@ -325,12 +358,8 @@ class Link:
             try:
                 answer = p.ask(inner, req.get("timeout"))
                 with self.lock:
-                    secrets, filled = list(self.secrets), set(self.filled)
-                origin = page_origin(answer)   # (before the hiding, which could cut a piece of it)
-                answer = hide_all(answer, secrets)
-                if isinstance(answer, dict) and inner.get("op") not in ("autofill", "login") and origin in filled:
-                    answer["vault_filled"] = True   # (the page of a site the vault filled: its text may show it)
-                return {"ok": True, "answer": answer}
+                    secrets = list(self.secrets)
+                return {"ok": True, "answer": hide_all(answer, secrets)}
             except (OSError, ValueError, UnicodeDecodeError) as e:
                 note("ask_failed", "timeout" if isinstance(e, socket.timeout) else "closed" if isinstance(e, OSError)
                      else "bad_answer")
