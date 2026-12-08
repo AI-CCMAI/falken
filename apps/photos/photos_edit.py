@@ -513,6 +513,13 @@ def fit(img, fmt, exif, icc, kb):
     """The smallest change that brings the file under kb: a lower quality first (JPEG and WebP, not under 45),
     then fewer pixels. (bytes, picture, met?)"""
     most = kb * 1024
+    # A photo far too big for the target is brought near it first, so that a phone's 48 million pixels are not
+    # compressed again and again: a JPEG or WebP photo takes a twelfth of a byte per pixel at the least, a PNG about one
+    room = most * (12 if fmt in ("jpeg", "webp") else 1)
+    w, h = img.size
+    if w * h > room:
+        k = math.sqrt(room / (w * h))
+        img = img.resize((max(MIN_SIDE, int(w * k)), max(MIN_SIDE, int(h * k))), Image.Resampling.LANCZOS)
     data = encode(img, fmt, exif, icc)
     if len(data) <= most:
         return data, img, True
