@@ -9,7 +9,7 @@ Its folder ($VIDEOS_STATE) holds:
   queue.json   {"paths": [...], "start": seconds for the first one}     (written by the application)
   final.json   {"path", "t", "d"}: the exact place, left by a stop (written by the application)
   status.json  {"pid", "queue", "sock", "at"}                           (written here)
-  mpv.sock     mpv's IPC socket
+  mpv-<hex>.sock   mpv's IPC socket (each player has its own name, and removes only that)
 
 mpv is the program in the image (BR2_PACKAGE_MPV): VIDEOS_MPV (a JSON list, the command and its first arguments)
 replaces it. Hardware decoding is asked for as "auto-safe" (VA-API where the machine has it, else software). No
@@ -17,6 +17,7 @@ streaming and no downloads: only the files in the queue, and mpv reads nothing f
 """
 import json
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -105,11 +106,7 @@ def main():
     if not queue:
         return 1
     state = common.state_dir()
-    sock = os.path.join(state, "mpv.sock")
-    try:
-        os.remove(sock)
-    except OSError:
-        pass
+    sock = os.path.join(state, f"mpv-{secrets.token_hex(4)}.sock")   # its own: another player may overlap
     stopping = []
     signal.signal(signal.SIGTERM, lambda s, f: stopping.append(1))
     signal.signal(signal.SIGHUP, signal.SIG_IGN)

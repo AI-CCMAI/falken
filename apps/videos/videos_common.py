@@ -95,8 +95,9 @@ def remember(path, t, d):
         pass
 
 
-def left_at(path):
-    e = positions().get(path)
+def left_at(path, known=None):
+    """Where it was left; `known` is positions() read once by a caller that asks about many."""
+    e = (positions() if known is None else known).get(path)
     if isinstance(e, dict) and isinstance(e.get("t"), int) and e["t"] >= MIN_LEFT and not finished(e["t"], e.get("d", 0)):
         return e["t"]
     return None

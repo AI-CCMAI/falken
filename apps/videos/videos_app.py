@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -29,15 +30,15 @@ from falken.app import App  # noqa: E402
 from falken.result import fail, ok  # noqa: E402
 
 app = App("videos", "0.1.0", title="Videos",
-          instructions="To play a video, give videos.play the user's own words (a name, 'the film from "
-                       "yesterday'): it finds and plays in one step; if it says where the video was left, ask the "
-                       "user whether to continue and call it again with resume. Orders to the video already playing "
-                       "(pause, forward, back, go to a minute, volume, next, subtitles, language, stop) go to "
-                       "videos.control.")
+          instructions="videos.play takes the user's words (a name or date) and plays full screen; if it says where "
+                       "the video was left, ask whether to continue and call again with resume. Orders to the "
+                       "video playing go to videos.control.")
 
 EXTENSIONS = {".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".mpg", ".mpeg", ".ts", ".m2ts", ".wmv", ".flv",
               ".ogv", ".3gp"}
 MAX_FILES = 20000
+WALK_ENTRIES = 200000    # files and folders looked at, videos or not
+WALK_SECONDS = 5.0       # the longest a walk may take
 MAX_LIST = 30
 MAX_VIEW = 300
 MAX_QUEUE = 500
@@ -81,7 +82,7 @@ def clean(text, limit=TITLE_SHOWN):
 
 
 def short_id(path):
-    return hashlib.sha256(path.encode("utf-8", "surrogateescape")).hexdigest()[:6]
+    return hashlib.sha256(path.encode("utf-8", "surrogateescape")).hexdigest()[:8]
 
 
 # --- Where videos are ------------------------------------------------------------------
@@ -106,11 +107,14 @@ def roots():
 
 def library():
     """Every video: {id, path, title, where, mtime, words, series}; links are not followed."""
-    out = []
+    out, seen, end = [], 0, time.monotonic() + WALK_SECONDS
     for root, label in roots():
         if not os.path.isdir(root) or os.path.islink(root):
             continue
         for folder, dirs, files in os.walk(root):
+            seen += len(files) + len(dirs)
+            if seen > WALK_ENTRIES or time.monotonic() > end:
+                return out
             dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not os.path.islink(os.path.join(folder, d)))
             for f in sorted(files):
                 if f.startswith(".") or os.path.splitext(f)[1].lower() not in EXTENSIONS:
@@ -137,11 +141,11 @@ def series_key(name):
     return " ".join(w for w in plain(name).split() if not EPISODE.fullmatch(w))
 
 
-def entry(v, n=None):
+def entry(v, n=None, pos=None):
     out = {"id": v["id"], "title": v["title"], "where": v["where"]}
     if n is not None:
         out = {"n": n, **out}
-    left = common.left_at(v["path"])
+    left = common.left_at(v["path"], pos)
     if left:
         out["left_at"] = fmt(left)
     return out
@@ -209,8 +213,8 @@ def matching(videos, text):
     """The videos every word fits (title or folder) and that date; failing that, those most words fit."""
     words, rng = parse(text)
     ids = {v["id"]: v for v in videos}
-    if len(words) == 1 and words[0] in ids:
-        return [ids[words[0]]]
+    if text.strip().lower() in ids:   # an id as it was given, before the words are normalised (digits)
+        return [ids[text.strip().lower()]]
     pool = [v for v in videos if not rng or rng[0] <= v["mtime"] < rng[1]]
     if not words:
         return sorted(pool, key=lambda v: -v["mtime"]) if rng else []
@@ -276,23 +280,39 @@ def wayland_env():
 
 
 def stop_player(wait=4.0):
+    """Closes the player: mpv is asked to quit; if the player is still there after a wait it is sent SIGTERM, and
+    after another wait SIGKILL (it and the mpv of its own session)."""
     st = status()
     if not st:
         return
     try:
-        c = ipc()
+        c = common.Ipc(st["sock"])
         try:
             c.command("quit")
         finally:
             c.close()
-    except common.IpcError:
-        try:
-            os.kill(int(st["pid"]), 15)
-        except OSError:
-            pass
-    end = time.time() + wait
-    while status() and time.time() < end:
-        time.sleep(0.05)
+    except (common.IpcError, KeyError, TypeError):
+        pass
+    for sig, seconds in ((None, wait), (signal.SIGTERM, 3.0), (signal.SIGKILL, 2.0)):
+        if sig is not None and status():
+            try:
+                if sig == signal.SIGKILL:
+                    os.killpg(int(st["pid"]), sig)   # the player started its own session: mpv is in it
+                else:
+                    os.kill(int(st["pid"]), sig)
+            except OSError:
+                pass
+        end = time.time() + seconds
+        while status() and time.time() < end:
+            time.sleep(0.05)
+        if not status():
+            break
+    if status():   # a player that will not die is not this one's any more
+        for path in (os.path.join(common.state_dir(), "status.json"), st.get("sock") or ""):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
 
 def start_player(queue, start=0):
@@ -452,15 +472,16 @@ NEXT = ("To play: videos.play with their words or an id. While it plays: videos.
 @traced("find")
 def find(words=None):
     videos = library()
+    pos = common.positions()
     if not videos:
         folders = ", ".join(label for _, label in roots()[:2])
         return ok({"videos": [], "total": 0}, say=f"There are no videos yet: they go in {folders} (or on a USB stick).",
                   hint="Tell the user where to put their videos.", )
     if not (words and str(words).strip()):
         newest = sorted(videos, key=lambda v: -v["mtime"])
-        left = [v for v in newest if common.left_at(v["path"])]
-        data = {"total": len(videos), "videos": [entry(v, i) for i, v in enumerate(newest[:10], 1)],
-                "half_watched": [entry(v) for v in left[:5]]}
+        left = [v for v in newest if common.left_at(v["path"], pos)]
+        data = {"total": len(videos), "videos": [entry(v, i, pos) for i, v in enumerate(newest[:10], 1)],
+                "half_watched": [entry(v, None, pos) for v in left[:5]]}
         return ok(data, say=f"{len(videos)} videos" + (f", {len(left)} left half watched" if left else "") + ".",
                   hint=NEXT)
     found = matching(videos, words)
@@ -468,7 +489,7 @@ def find(words=None):
         return ok({"videos": [], "total": 0}, say=f"Nothing found for '{clean(words, 60)}'.",
                   hint="Try other words, or videos.find with no words to see what there is.")
     found = in_order(found) if len(found) > 1 and not parse(words)[1] else found
-    data = {"videos": [entry(v, i) for i, v in enumerate(found[:MAX_LIST], 1)], "total": len(found)}
+    data = {"videos": [entry(v, i, pos) for i, v in enumerate(found[:MAX_LIST], 1)], "total": len(found)}
     hint = NEXT + (f" There are {len(found)}: the first {MAX_LIST} are here." if len(found) > MAX_LIST else "")
     return ok(data, say=f"{len(found)} videos fit.", hint=hint)
 
@@ -484,18 +505,19 @@ def find(words=None):
 @traced("play")
 def play(what=None, resume=None):
     videos = library()
+    pos = common.positions()
     text = str(what or "").strip()
     if not videos:
         return fail("NO_VIDEOS", "There are no videos yet: they go in the Videos or Downloads folder (or on a USB "
                                  "stick).")
     if not common_words(text):
         # nothing said: what was left half watched, newest first
-        left = sorted((v for v in videos if common.left_at(v["path"])),
-                      key=lambda v: -common.positions().get(v["path"], {}).get("at", 0))
+        left = sorted((v for v in videos if common.left_at(v["path"], pos)),
+                      key=lambda v: -pos.get(v["path"], {}).get("at", 0))
         if not left:
             newest = sorted(videos, key=lambda v: -v["mtime"])[:SEVERAL]
             return fail("NEED_NAME", "Ask the user which video: these are the newest.",
-                        {"videos": [entry(v, i) for i, v in enumerate(newest, 1)]})
+                        {"videos": [entry(v, i, pos) for i, v in enumerate(newest, 1)]})
         found = left[:1]
     else:
         found = matching(videos, text)
@@ -506,7 +528,7 @@ def play(what=None, resume=None):
     if len(found) > 1 and len(keys) > 1:
         shown = sorted(found, key=lambda v: -v["mtime"])[:SEVERAL]
         return fail("SEVERAL", f"{len(found)} videos fit: ask the user which one, then videos.play with its id.",
-                    {"videos": [entry(v, i) for i, v in enumerate(shown, 1)], "total": len(found)})
+                    {"videos": [entry(v, i, pos) for i, v in enumerate(shown, 1)], "total": len(found)})
     queue = in_order(found) if len(found) > 1 else found
     if len(found) == 1:   # the other episodes of its folder come after it, so that "next" has an answer
         v = found[0]
@@ -514,7 +536,7 @@ def play(what=None, resume=None):
         queue = [v] + [x for x in in_order(same) if plain(x["title"]) > plain(v["title"])]
     queue = queue[:MAX_QUEUE]
     first = queue[0]
-    left = common.left_at(first["path"])
+    left = common.left_at(first["path"], pos)
     if left and resume is None:
         return ok({"asks": "resume", "id": first["id"], "left_at": fmt(left), "_trace": {"secs": left}},
                   say=f"{first['title']}: you left it at {fmt(left)}. Continue from there or start from the "
@@ -531,7 +553,7 @@ def play(what=None, resume=None):
                                  "connected?).")
     say = f"Playing {first['title']}" + (f" from {fmt(start)}" if start else "") + (
         f" (1 of {len(queue)})" if len(queue) > 1 else "") + "."
-    return ok({"playing": entry(first), "videos": len(queue), "_trace": {"n": len(queue), "secs": start}}, say=say,
+    return ok({"playing": entry(first, None, pos), "videos": len(queue), "_trace": {"n": len(queue), "secs": start}}, say=say,
               hint="It is playing now, full screen: say only what is playing, in a few words. To pause, skip or "
                    "change anything: videos.control.")
 
@@ -577,12 +599,14 @@ def control(action, seconds=None, minutes=None, level=None, language=None):
                                         else "Volume set") + (f": volume {got}%." if got is not None else "."))
     now = now_playing()
     if not now:
-        return fail("NOT_PLAYING", "No video is playing. To play one: videos.play.")
+        return fail("NOT_PLAYING", "No video is playing. If they meant music: music.control. To play a video: "
+                                   "videos.play.")
     t, d = now["t"], now["d"]
     try:
         c = common.Ipc(status()["sock"])
     except (common.IpcError, TypeError):
-        return fail("NOT_PLAYING", "No video is playing. To play one: videos.play.")
+        return fail("NOT_PLAYING", "No video is playing. If they meant music: music.control. To play a video: "
+                                   "videos.play.")
     try:
         if action == "stop":
             left = int(t)
@@ -702,6 +726,7 @@ def playing():
 @traced("show")
 def show(what=None):
     text = str(what or "").strip()
+    pos = common.positions()
     if not text:
         now = now_playing()
         if now:
@@ -714,10 +739,10 @@ def show(what=None):
     found = found[:MAX_VIEW]
     items = []
     for i, v in enumerate(found, 1):
-        left = common.left_at(v["path"])
+        left = common.left_at(v["path"], pos)
         items.append({"ref": str(i), "text": v["title"], "detail": v["where"] + (f" · left at {fmt(left)}" if left else ""),
                       "choose": {"call": "play", "args": {"what": v["id"]}}})
-    data = {"videos": [entry(v, i) for i, v in enumerate(found[:MAX_LIST], 1)], "total": len(found)}
+    data = {"videos": [entry(v, i, pos) for i, v in enumerate(found[:MAX_LIST], 1)], "total": len(found)}
     return ok(data, say=f"{len(found)} videos are on the screen.",
               hint="They are on the user's screen now, with these numbers: to play one, videos.play with its id. " + NEXT,
               view={"kind": "list", "title": clean(text, 60) or "Videos", "status": f"{len(found)} videos" if found

@@ -673,7 +673,8 @@ def control(action):
                   + (f": volume {level}%." if level is not None else "."))
     st = status()
     if not st:
-        return fail("NOT_PLAYING", "Nothing is playing. To play something: music.play.")
+        return fail("NOT_PLAYING", "Nothing is playing. To play something: music.play. If they meant a video that is playing: "
+                    "videos.control.")
     if action == "stop":
         order("stop")
         return ok({"stopped": True}, say="Music stopped.")

@@ -191,16 +191,67 @@ class TestVideos(Sandbox):
         self.assertEqual(r.data["videos"], 3)
 
     def test_several_fit_and_the_user_chooses(self):
-        r = self.call("videos.play", what="2025 o casablanca")   # two different videos fit one word each
-        self.assertEqual(r.code, "NOT_FOUND" if not r.data.get("videos") else "SEVERAL")
-        self.put("Videos/Casablanca Rick.mp4")
-        r = self.call("videos.play", what="casablanca")
+        self.put("Videos/Playa Brava.mp4")                         # "playa" fits two videos with different names
+        r = self.call("videos.play", what="playa")
         self.assertEqual(r.code, "SEVERAL")
-        self.assertEqual(len(r.data["videos"]), 2)
+        self.assertEqual(sorted(v["title"] for v in r.data["videos"]), ["Playa 2025", "Playa Brava"])
         self.assertIsNone(videos.status())                        # nothing started
-        pick = [v["id"] for v in r.data["videos"] if "Rick" in v["title"]][0]
-        self.assertIn("Casablanca Rick", self.good("videos.play", what=pick).say)
+        pick = [v["id"] for v in r.data["videos"] if "Brava" in v["title"]][0]
+        self.assertGreaterEqual(len(pick), 8)
+        self.assertIn("Playa Brava", self.good("videos.play", what=pick).say)
         self.assertEqual(self.call("videos.play", what="nothing like this").code, "NOT_FOUND")
+
+    def test_an_id_made_of_digits_is_still_an_id(self):
+        v = {"id": "00123456", "path": "/x/a.mp4", "title": "a", "where": "Videos", "mtime": 0, "words": "a",
+             "series": ("/x", "a")}
+        self.assertEqual(videos.matching([v], "00123456"), [v])
+        self.assertEqual(videos.matching([v], "123456"), [])
+
+    def test_the_walk_has_a_limit(self):
+        old = videos.WALK_ENTRIES
+        videos.WALK_ENTRIES = 3
+        try:
+            for i in range(10):
+                self.put(f"Videos/junk/{i}.txt")
+            self.assertLess(len(videos.library()), 7)
+        finally:
+            videos.WALK_ENTRIES = old
+
+    def test_positions_are_read_once_for_a_list(self):
+        reads = []
+        real = vcommon.positions
+        vcommon.positions = lambda: reads.append(1) or real()
+        try:
+            videos.find()
+            videos.show()
+        finally:
+            vcommon.positions = real
+        self.assertEqual(len(reads), 2)
+
+    def test_the_command_line_of_mpv(self):
+        import videos_player
+        old = os.environ.pop("VIDEOS_MPV")
+        try:
+            argv = videos_player.mpv_argv(["/a.mp4", "/b.mp4"], 90, "/s.sock")
+        finally:
+            os.environ["VIDEOS_MPV"] = old
+        for flag in ("--no-config", "--ytdl=no", "--load-scripts=no", "--access-references=no", "--hwdec=auto-safe",
+                     "--fullscreen", "--input-ipc-server=/s.sock"):
+            self.assertIn(flag, argv)
+        self.assertEqual(argv[0], "mpv")
+        self.assertEqual(argv[argv.index("--{"):], ["--{", "--start=90", "/a.mp4", "--}", "/b.mp4"])
+
+    def test_a_player_that_will_not_close_is_killed(self):
+        self.good("videos.play", what="chihiro")
+        pid = videos.status()["pid"]
+        os.kill(pid, 19)                                           # SIGSTOP: it cannot answer or end by itself
+        old = videos.stop_player.__defaults__
+        videos.stop_player.__defaults__ = (0.3,)
+        try:
+            videos.stop_player()
+        finally:
+            videos.stop_player.__defaults__ = old
+        self.assertIsNone(videos.status())
 
     def test_where_it_was_left_is_offered_and_remembered(self):
         self.good("videos.play", what="casablanca")
