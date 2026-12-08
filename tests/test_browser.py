@@ -348,7 +348,58 @@ class BrowserTest(Sandbox):
         self.assertIn("[hidden]", text)
         self.assertEqual(self.sent(), [])
         r = browser_fake.control({"op": "ask", "page": page, "req": {"op": "revealed"}})
-        self.assertEqual(r["answer"], {"ok": True, "revealed": True})
+        self.assertIs(r["answer"]["revealed"], True)
+        # every answer of the filled site says so, for the agent's side (a remote model is asked about first)
+        for d in said[:3]:
+            self.assertIs(d["data"].get("vault_filled"), True, d)
+        for d in said[:2]:
+            self.assertIn("password vault filled", d.get("hint") or "")
+        # and the vault is told a page of that site is on show, until the tab leaves it
+        self.assertEqual(browser_fake.control({"op": "exposed", "origins": []})["exposed"], True)
+        self.good("browser.open", target="https://duckduckgo.com/")
+        self.assertEqual(browser_fake.control({"op": "exposed", "origins": []})["exposed"], False)
+        d = host.as_dict(self.good("browser.read"))
+        self.assertNotIn("vault_filled", d["data"])
+        self.good("browser.open", target="https://shop.example/")   # (back on the site: any page of it)
+        self.assertEqual(browser_fake.control({"op": "exposed", "origins": []})["exposed"], True)
+
+    def test_the_vault_hears_of_a_site_on_show_and_fails_closed(self):
+        sys.path.insert(0, os.path.dirname(FAKE))
+        import browser_fake
+        self.good("browser.open", target="https://shop.example/login")
+        self.assertEqual(browser_fake.control({"op": "exposed", "origins": []}), {"ok": True, "exposed": False})
+        r = browser_fake.control({"op": "exposed", "origins": ["https://shop.example"]})
+        self.assertEqual((r["exposed"], r.get("why")), (True, "site"))
+        self.assertEqual(browser_fake.control({"op": "exposed", "origins": ["https://other.example"]})["exposed"],
+                         False)
+        # a tab with no page linked counts as showing it
+        page = browser.page_keys(browser.live_tabs()["current"])[0]
+        tab = browser.live_tabs()["current"]
+        pid = int(page.split(".")[0])
+        os.kill(pid, signal.SIGSTOP)   # (the page hangs: its hello does not come back)
+        try:
+            r = browser_fake.control({"op": "exposed", "origins": ["https://other.example"]})
+            self.assertEqual((r["exposed"], r.get("why")), (True, "no_answer"))
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        self.assertTrue(tab)
+
+    def test_the_link_keeps_a_fill_even_when_the_page_never_answers(self):
+        sys.path.insert(0, os.path.dirname(FAKE))
+        import browser_fake
+        self.good("browser.open", target="https://shop.example/login?spin")
+        page = browser.page_keys(browser.live_tabs()["current"])[0]
+        login = browser_fake.control({"op": "ask", "page": page, "req": {"op": "login"}})["answer"]
+        done = browser_fake.control({"op": "ask", "page": page, "timeout": 1, "req": {
+            "op": "autofill", "ticket": login["ticket"], "origin": login["origin"], "user": "u",
+            "password": "Spinning-Top-4410"}})
+        self.assertFalse(done["ok"])   # (the page did not answer in time)
+        r = browser_fake.control({"op": "exposed", "origins": []})
+        self.assertIs(r["exposed"], True)
+        time.sleep(9)
+        text = json.dumps(host.as_dict(self.good("browser.read")))
+        self.assertNotIn("Spinning-Top-4410", text)
+        self.assertNotIn("Spinning", text)
 
     def test_the_link_hides_a_password_whole_in_pieces_and_in_any_case(self):
         sys.path.insert(0, os.path.join(ROOT, "apps", "browser"))

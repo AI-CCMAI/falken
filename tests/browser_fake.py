@@ -111,6 +111,10 @@ class Page:
                 out["value"] = it["value"]
         return out
 
+    def origin(self):
+        p = urllib.parse.urlsplit(self.url)
+        return f"{p.scheme}://{p.netloc}" if p.scheme in ("http", "https") else "null"
+
     def handle(self, req):
         op = req.get("op")
         if op in ("hello", "url", "title"):
@@ -206,6 +210,8 @@ class Page:
             self.revealed_now = True
             with open(os.environ["FAKE_SENT"] + ".filled", "a") as fh:
                 fh.write(json.dumps({"url": self.url, "user": req.get("user")}) + "\n")
+            if "spin" in self.url:
+                time.sleep(8)   # (a page whose script spins after the fill: it answers late, or never in time)
             return {"ok": True, "user_filled": bool(got[2])}
         if op == "revealed":
             return {"ok": True, "revealed": bool(getattr(self, "revealed_now", False))}
@@ -248,6 +254,7 @@ def serve(url):
                             out = page.handle(json.loads(line))
                         except Exception as e:  # noqa: BLE001
                             out = {"ok": False, "code": "BAD_REQUEST", "hint": str(e)}
+                        out["origin"] = page.origin()   # (as the reader adds location.origin to every answer)
                     f.write(json.dumps(out).encode() + b"\n")
                     f.flush()
             except OSError:

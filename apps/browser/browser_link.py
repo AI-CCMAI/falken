@@ -14,10 +14,15 @@ It listens on two sockets:
   the sandbox never sees. Only this user's programs are answered:
       {"op": "pages", "tab": "t1"}                          the pages of that tab ("<pid>.<page>")
       {"op": "ask", "page": "...", "req": {...}, "timeout": 5}  one request to a page, and its answer
+      {"op": "exposed", "origins": [...]}  whether a tab shows a page of a site the vault filled (Link.exposed)
 
 A password the operating system's vault filled (an "autofill" request it sent here) is kept by the link while it
 lives, and every copy of it, whole or in pieces of 4 characters or more, is replaced by "[hidden]" in every answer
-of every page (hide_all): a page's own script may copy it into a text field, a hidden field or its text.
+of every page (hide_all): a page's own script may copy it into a text field, a hidden field or its text. That
+catches plain copies only: a page of the filled site can still write the password encoded (reversed, spaced,
+base64) for the agent to read. So every answer of a page on a site the vault filled carries "vault_filled": true
+(the agent's side asks the person before sending such a page to a remote model), and "exposed" tells the vault
+whether such a page may be on the screen (nothing then takes a picture of the screen for the agent).
 
 Run as a program: python3 browser_link.py
 """
@@ -28,6 +33,7 @@ import stat
 import sys
 import threading
 import time
+import urllib.parse
 
 LINE_MAX = 4 << 20   # bytes of one line
 IDLE_END = 15        # seconds with no tab and no page before it ends
@@ -35,6 +41,7 @@ HELLO_WAIT = 5       # seconds a page has to say which page it is
 DEPTH = 8            # parents walked up from a page's process to its tab's cog
 LOG_MAX = 64 * 1024  # bytes of browser-link.log (then .old)
 EVENTS = {"start", "end", "page_linked", "page_refused", "ask_failed"}
+EXPOSED_WAIT = 1.5   # seconds for each page's hello when the vault asks whether a filled site is on show
 SECRETS_KEPT = 20    # passwords the vault filled, hidden in every answer while the link lives
 HIDDEN_MARK = "[hidden]"
 PIECE = 4            # a copy of this many characters of a filled password, or more, is hidden too
@@ -73,6 +80,24 @@ def hide_in(text, secrets):
             last, start, end = end, a, b
     out += [text[last:start], HIDDEN_MARK, text[end:]]
     return "".join(out)
+
+
+def page_origin(answer):
+    """The origin of the page that answered (the reader says location.origin; from its url otherwise)."""
+    if not isinstance(answer, dict):
+        return ""
+    o = answer.get("origin")
+    if isinstance(o, str) and o and o != "null":
+        return o
+    try:
+        u = urllib.parse.urlsplit(str(answer.get("url") or ""))
+        if u.scheme in ("http", "https") and u.hostname:
+            port = u.port
+            default = {"http": 80, "https": 443}[u.scheme]
+            return f"{u.scheme}://{u.hostname}" + (f":{port}" if port and port != default else "")
+    except ValueError:
+        pass
+    return ""
 
 
 def hide_all(value, secrets):
@@ -232,6 +257,7 @@ class Link:
         self.lock = threading.Lock()
         self.last_busy = time.monotonic()
         self.secrets = []  # the passwords the vault filled (only the vault's autofill gives them)
+        self.filled = set()  # the origins the vault filled into, while the link lives
 
     # --- The pages' side ---
     def page_came(self, conn):
@@ -282,6 +308,9 @@ class Link:
                 elif p.tab(cogs) == req.get("tab"):
                     out.append(p.key)
             return {"ok": True, "pages": sorted(out)}
+        if op == "exposed":
+            got = req.get("origins")
+            return self.exposed(got if isinstance(got, list) else [])
         if op == "ask":
             with self.lock:
                 p = self.pages.get(str(req.get("page")))
@@ -289,22 +318,66 @@ class Link:
                 note("ask_failed", "gone")
                 return {"ok": False, "error": "No such file or directory: the page is gone"}
             inner = req.get("req") if isinstance(req.get("req"), dict) else {}
+            if inner.get("op") == "autofill":
+                # Kept before the page gets it, whatever happens next: a page that never answers (or answers
+                # late) has the password all the same
+                self.keep(inner.get("password"), inner.get("origin"))
             try:
                 answer = p.ask(inner, req.get("timeout"))
-                if inner.get("op") == "autofill" and isinstance(inner.get("password"), str) and \
-                        inner["password"] and isinstance(answer, dict) and answer.get("ok"):
-                    with self.lock:
-                        if inner["password"] not in self.secrets:
-                            self.secrets = (self.secrets + [inner["password"]])[-SECRETS_KEPT:]
                 with self.lock:
-                    secrets = list(self.secrets)
-                return {"ok": True, "answer": hide_all(answer, secrets)}
+                    secrets, filled = list(self.secrets), set(self.filled)
+                origin = page_origin(answer)   # (before the hiding, which could cut a piece of it)
+                answer = hide_all(answer, secrets)
+                if isinstance(answer, dict) and inner.get("op") not in ("autofill", "login") and origin in filled:
+                    answer["vault_filled"] = True   # (the page of a site the vault filled: its text may show it)
+                return {"ok": True, "answer": answer}
             except (OSError, ValueError, UnicodeDecodeError) as e:
                 note("ask_failed", "timeout" if isinstance(e, socket.timeout) else "closed" if isinstance(e, OSError)
                      else "bad_answer")
                 self.drop(p)  # (out of step, or gone: it links again by itself)
                 return {"ok": False, "error": f"Connection refused: {e}"}
         return {"ok": False, "error": "unknown request"}
+
+    def keep(self, password, origin):
+        with self.lock:
+            if isinstance(password, str) and password and password not in self.secrets:
+                self.secrets = (self.secrets + [password])[-SECRETS_KEPT:]
+            if isinstance(origin, str) and origin:
+                self.filled.add(origin)
+
+    def exposed(self, origins):
+        """Whether a page of a site the vault filled may be on the screen: some tab shows (or may show) a page
+        whose origin is one the vault filled into (the link's own list, and the ones the vault gives). The DOM
+        cannot prove a password is not drawn (a canvas, an image, a frame), so the whole site counts, until the
+        tab leaves it or closes. Fails closed: a tab with no linked page shown, or a page that does not answer,
+        counts as showing it."""
+        with self.lock:
+            origins = set(self.filled) | {o for o in origins if isinstance(o, str) and o}
+            pages = list(self.pages.values())
+        if not origins:
+            return {"ok": True, "exposed": False}
+        cogs = tabs()
+        shown = {tab: 0 for tab in cogs.values()}
+        for p in pages:
+            tab = p.tab(cogs) if p.alive() else None
+            if tab is None:
+                continue
+            try:
+                h = p.ask({"op": "hello"}, EXPOSED_WAIT)
+            except (OSError, ValueError, UnicodeDecodeError):
+                self.drop(p)
+                return {"ok": True, "exposed": True, "why": "no_answer"}
+            if not isinstance(h, dict) or not h.get("ok"):
+                return {"ok": True, "exposed": True, "why": "no_answer"}
+            if h.get("hidden") is True:
+                continue   # (a page left for the back-forward cache: not drawn; checked again when it comes back)
+            shown[tab] += 1
+            o = page_origin(h)
+            if not o or o in origins:
+                return {"ok": True, "exposed": True, "why": "site"}
+        if any(n == 0 for n in shown.values()):
+            return {"ok": True, "exposed": True, "why": "no_page"}
+        return {"ok": True, "exposed": False}
 
     def drop(self, p):
         with self.lock:
