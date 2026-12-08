@@ -146,6 +146,39 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
 - **Seven capabilities** (find, play, control, playing, show, playlist, delete), named so that none is also a
   word the user says about their music ("list" would be).
 
+## What Videos decided (8 Dec 2026)
+
+- **The user's own files, never changed; no streaming, no downloads, no DRM.** Videos are looked for in `~/Videos`
+  (`$VIDEOS_DIR`), `~/Downloads` (`$VIDEOS_DOWNLOADS`) and every stick plugged in (`/run/media/<user>`,
+  `$VIDEOS_MEDIA`); links are not followed. Names, not tags: the file's name and its folder are what is searched,
+  accents and capitals aside ("pon la pelicula de Chihiro"). A date in words ("ayer", "this week", "agosto 2024")
+  filters by the file's own modification time (a download's day).
+- **The player is mpv, driven through its IPC socket.** `videos_player.py`, started like Music's player (a systemd
+  user unit, or a process of its own session, with the screen's variables passed on), starts mpv full screen
+  (`--fs`, app id `falken-videos`, `--hwdec=auto-safe`: VA-API where the machine has it, else software, nothing else;
+  no configuration file, no scripts, no youtube-dl, no playlists read from inside files) and ends when mpv ends. The
+  application talks to mpv itself over the socket (pause, seek, subtitle and audio tracks, next and previous), so the
+  keys of the mpv window work too. `$VIDEOS_MPV` (a JSON list) replaces the command: the tests use a fake
+  (`tests/videos_fake_mpv.py`) that reads the same command line and answers the same IPC.
+- **It remembers where each video was left.** Every half second the player looks at mpv; the place is kept in
+  `~/.local/state/falken/videos/positions.json` (seconds, never sent anywhere) by video, every five seconds, when the
+  video changes, on a stop and when the window is closed. Under 30 seconds, or within 30 seconds (or 5 %) of the
+  end, a video is not "left": it is forgotten. Playing a video that was left does not start it: it answers
+  `asks: resume` with the minute, and the agent asks the user and calls `play` again with `resume` true or false.
+  `play` with no words offers what was left last.
+- **Several fit: the user chooses.** A request that fits videos with different names answers `SEVERAL` with up to
+  eight (`id`, title, where) and starts nothing; the episodes of one series (same folder, same name but for the
+  numbers) are one choice, played in order, and a single video also queues the episodes that follow it in its
+  folder, so that "next" has an answer.
+- **One capability for the video playing.** `control`: pause, resume, forward, back (`seconds` and `minutes`), goto
+  (a place from the start), louder, quieter, volume (the computer's, as Music), next, previous, subtitles_on,
+  subtitles_off, subtitles (a language), audio (a language), stop. A language is said as the user says it (Spanish,
+  español, spa); a track the video does not have answers with the ones it has.
+- **Traces hold codes and seconds only.** `videos.log` in Falken's state folder: event, result code, seconds the call
+  took, the action, how many videos, the seconds of a place or a jump, mpv's exit code and whether decoding used the
+  hardware (`hw`). Never a name, a folder, a title or a language.
+- **Five capabilities** (find, play, control, playing, show).
+
 ## What Photos decided (6 Dec 2026)
 
 - **The photos are never changed.** Photos only reads them: no rename, no move, no rotation written back. An album is

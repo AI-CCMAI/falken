@@ -1,0 +1,5 @@
+{
+  "name": "videos",
+  "description": "the user's videos and films: the video files in their Videos folder, Downloads and USB sticks. To play one full screen (by name, 'the film from yesterday', 'the series'), to pause, resume, skip forward or back some seconds or minutes, go to a minute, change the volume, next or previous video, subtitles on or off, choose the subtitle or audio language, and to stop. It remembers where each video was left and offers to continue. 'pausa', 'adelanta dos minutos', 'quita los subtítulos', 'pon la película de ayer', 'ponlo en inglés' with a video playing are about the video: never ask which one, open the videos",
+  "command": ["python3", "{dir}/videos/videos_app.py"]
+}
