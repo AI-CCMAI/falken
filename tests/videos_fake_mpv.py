@@ -4,7 +4,7 @@ files, `--{ ... --}` groups) and answers its JSON IPC (get_property, set_propert
 No window, no sound. Time runs 1 s per second while not paused.
 
 Each video may have <video>.tracks.json next to it: the track list, [{"type", "id", "lang", "title"}...]. Its length
-is $FAKE_MPV_LENGTH (seconds, default 3600). It ends like mpv does: with the last video's end, or on `quit`.
+is $FAKE_MPV_LENGTH (seconds, default 3600). With $FAKE_MPV_STATE it writes its state to that file at each change. It ends like mpv does: with the last video's end, or on `quit`.
 """
 import json
 import os
@@ -75,7 +75,22 @@ def main(argv):
             return current("sub" if name == "sid" else "audio")
         raise KeyError(name)
 
+    def dump():
+        """$FAKE_MPV_STATE: where it is, for a benchmark that looks at files after the conversation."""
+        path = os.environ.get("FAKE_MPV_STATE")
+        if path:
+            with open(path + ".tmp", "w") as fh:
+                json.dump({"pos": st["pos"], "path": files[st["pos"]], "t": min(now_t(), LENGTH), "paused": st["paused"],
+                           "sub": st["sub"], "sid": current("sub"), "aid": current("audio"), "at": time.time()}, fh)
+            os.replace(path + ".tmp", path)
+
     def run(cmd):
+        out = run_one(cmd)
+        if cmd[0] != "get_property":
+            dump()
+        return out
+
+    def run_one(cmd):
         c = cmd[0]
         if c == "get_property":
             return get(cmd[1])
@@ -116,6 +131,7 @@ def main(argv):
     srv.bind(sock_path)
     srv.listen(8)
     srv.settimeout(0.1)
+    dump()
 
     def serve(conn):
         buf = b""
