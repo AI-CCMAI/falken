@@ -14,9 +14,10 @@ Pictures: `icon_marks` draws each type with the same marks as the rest of the dr
 text), so SVG, PNG and PDF show the same picture and no outside file is needed.
 """
 import math
+import re
 
 import diagrams_kinds as K
-from diagrams_text import text_width
+from diagrams_text import MAX_GROUP_DEPTH, text_width
 from diagrams_layout import (EDGE, FONT, GROUP_FILL, GROUP_STROKE, LINE, TEXT, colours, ellipse, label_size,
                              layered, lines_width, make_edge, make_node, rounded, wrap)
 
@@ -196,10 +197,21 @@ def nested(dg, keys, nodes, edges, kind, direction):
             seen.append(p)
             p = parent.get(p)
 
-    def has_content(name, seen=()):
-        return bool(members[name]) or any(has_content(c, seen + (name,)) for c in names
-                                           if parent.get(c) == name and c not in seen)
-    live = [g for g in names if has_content(g)]
+    for name in names:   # no deeper than the description allows (a hand-made file can nest anything)
+        chain, p = 0, parent[name]
+        while p is not None and chain < len(names):
+            chain += 1
+            p = parent.get(p)
+        if chain >= MAX_GROUP_DEPTH:
+            parent[name] = None
+    full = set()          # the groups with a box in them, or in a group in them (iteratively: no recursion)
+    for name in names:
+        if members[name]:
+            p, steps = name, 0
+            while p is not None and p not in full and steps <= len(names):
+                full.add(p)
+                p, steps = parent.get(p), steps + 1
+    live = [g for g in names if g in full]
     inside = {k: g for g in live for k in members[g]}
     children = {g: [c for c in live if parent.get(c) == g] for g in live}
     children[None] = [g for g in live if parent.get(g) is None]
@@ -320,6 +332,7 @@ def nested(dg, keys, nodes, edges, kind, direction):
                 gid = f"g{names.index(name) + 1}"
                 groups_out.append({"id": gid, "name": name, "x": ox + x, "y": oy + y, "w": w, "h": h, "fill": fill,
                                    "stroke": stroke, "kind": gk, "parent": None, "depth": depth,
+                                   "level": dg.group_info.get(name, {}).get("level") if gk == "boundary" else None,
                                    "_name": name})
                 origin[name] = (ox + x, oy + y)
                 put(inner_items, ox + x, oy + y, depth + 1)
@@ -345,6 +358,7 @@ def nested(dg, keys, nodes, edges, kind, direction):
              if g.get("kind") != "boundary" else
              (g["x"] + 6, g["y"] + g["h"] - 26, g["x"] + 130 + text_width(g["name"], 12, True), g["y"] + g["h"] - 2)
              for g in groups_out]
+    made = {}
     for ei, e in enumerate(edges):
         if ei in placed_routes:
             container, pts, at = placed_routes[ei]
@@ -355,17 +369,25 @@ def nested(dg, keys, nodes, edges, kind, direction):
                 from diagrams_layout import clip
                 pts = [clip(nodes[e.src], pts[1])] + pts[1:-1] + [clip(nodes[e.dst], pts[-2])]
                 at = None
-            out_edges.append(make_edge(e, ids[e.src], ids[e.dst], pts, at if e.label else None))
-        else:
-            pts = elbow(nodes[e.src], nodes[e.dst], direction, ortho, list(nodes.values()), used, titles)
-            out_edges.append(make_edge(e, ids[e.src], ids[e.dst], pts, None))
-            out_edges[-1]["label_at"] = None
-            out_edges[-1]["_cross"] = True
-        if e.label and out_edges[-1].get("label_at") and not out_edges[-1].get("_cross"):
-            taken.append(label_box(out_edges[-1]))
+            made[ei] = make_edge(e, ids[e.src], ids[e.dst], pts, at if e.label else None)
+            if e.label and made[ei].get("label_at"):
+                taken.append(label_box(made[ei]))
+    labels_in_way = [{"x": t[0], "y": t[1], "w": t[2] - t[0], "h": t[3] - t[1]} for t in taken]
+    frames = [g for g in groups_out]
+    for ei, e in enumerate(edges):
+        if ei not in made:
+            pts = elbow(nodes[e.src], nodes[e.dst], direction, ortho, list(nodes.values()) + labels_in_way, used,
+                        titles, frames)
+            made[ei] = make_edge(e, ids[e.src], ids[e.dst], pts, None)
+            made[ei]["label_at"] = None
+            made[ei]["_cross"] = True
+        out_edges.append(made[ei])
     for e, oe in zip(edges, out_edges):
         if oe.pop("_cross", False) and e.label:
-            oe["label_at"] = free_label_at(e, oe["points"], taken + [
+            lines = [(min(p[0], q[0]) - 2, min(p[1], q[1]) - 2, max(p[0], q[0]) + 2, max(p[1], q[1]) + 2)
+                     for other in out_edges if other is not oe
+                     for p, q in zip(other["points"], other["points"][1:])]   # (words not across other lines)
+            oe["label_at"] = free_label_at(e, oe["points"], taken + lines + [
                 (n["x"], n["y"], n["x"] + n["w"], n["y"] + n["h"]) for n in nodes.values()])
             taken.append(label_box(oe))
     groups_out.sort(key=lambda g: g["depth"])
@@ -475,6 +497,33 @@ def crosses(pts, boxes, skip):
     return hit
 
 
+def inside_frame(n, f):
+    cx, cy = n["x"] + n["w"] / 2, n["y"] + n["h"] / 2
+    return f["x"] < cx < f["x"] + f["w"] and f["y"] < cy < f["y"] + f["h"]
+
+
+def border_cost(pts, frames, a, b):
+    """How much a square line goes along or across group frames more than it must: each crossing of a frame's
+    border past the one needed to leave or enter it, and each piece running within 8 points along a border."""
+    cost = 0
+    for f in frames:
+        x0, y0, x1, y1 = f["x"], f["y"], f["x"] + f["w"], f["y"] + f["h"]
+        hits = 0
+        for (px, py), (qx, qy) in zip(pts, pts[1:]):
+            lx, hx, ly, hy = min(px, qx), max(px, qx), min(py, qy), max(py, qy)
+            if abs(py - qy) < 0.5:   # across
+                hits += sum(1 for bx in (x0, x1) if lx < bx < hx and y0 <= py <= y1)
+                if hx - lx > 10 and min(hx, x1) - max(lx, x0) > 10 and min(abs(py - y0), abs(py - y1)) < 14:
+                    cost += 1
+            else:                    # up and down
+                hits += sum(1 for by in (y0, y1) if ly < by < hy and x0 <= px <= x1)
+                if hy - ly > 10 and min(hy, y1) - max(ly, y0) > 10 and min(abs(px - x0), abs(px - x1)) < 14:
+                    cost += 1
+        need = 1 if inside_frame(a, f) != inside_frame(b, f) else 0
+        cost += max(0, hits - need)
+    return cost
+
+
 def overlaps(pts, used):
     """Whether a square line runs along a piece of another (the two would read as one)."""
     for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
@@ -488,9 +537,10 @@ def overlaps(pts, used):
     return False
 
 
-def elbow(a, b, direction, ortho=True, boxes=(), used=None, titles=()):
+def elbow(a, b, direction, ortho=True, boxes=(), used=None, titles=(), frames=()):
     """A line between boxes in different groups: square, from the side facing the other box, round the boxes in
-    the way when it can."""
+    the way when it can, and not along or through the frames of the groups (`frames`) more than it must."""
+    own = [f for f in frames if inside_frame(a, f) != inside_frame(b, f)]
     acx, acy = a["x"] + a["w"] / 2, a["y"] + a["h"] / 2
     bcx, bcy = b["x"] + b["w"] / 2, b["y"] + b["h"] / 2
     if a is b:
@@ -528,9 +578,11 @@ def elbow(a, b, direction, ortho=True, boxes=(), used=None, titles=()):
         between = [n for n in boxes if n is not a and n is not b and
                    min(x1, x2) < n["x"] + n["w"] and n["x"] < max(x1, x2) and
                    min(acy, bcy) - 30 < n["y"] + n["h"] and n["y"] < max(acy, bcy) + 30]
-        if between:
+        if between or own:
             s1 = 14 if right else -14
-            for yr in (min(n["y"] for n in between) - 12, max(n["y"] + n["h"] for n in between) + 12):
+            for yr in ([min(n["y"] for n in between) - 12, max(n["y"] + n["h"] for n in between) + 12]
+                       if between else []) + \
+                    [v for f in own for v in (f["y"] - 18, f["y"] + f["h"] + 18)]:
                 cands.append([(x1, acy), (x1 + s1, acy), (x1 + s1, yr), (x2 - s1, yr), (x2 - s1, bcy),
                               (x2, bcy)])
         from_top = acy < b["y"]
@@ -555,9 +607,10 @@ def elbow(a, b, direction, ortho=True, boxes=(), used=None, titles=()):
         between = [n for n in boxes if n is not a and n is not b and
                    min(y1, y2) < n["y"] + n["h"] and n["y"] < max(y1, y2) and
                    min(acx, bcx) - 30 < n["x"] + n["w"] and n["x"] < max(acx, bcx) + 30]
-        if between:
-            for xr in (max([n["x"] + n["w"] for n in between] + [a["x"] + a["w"], b["x"] + b["w"]]) + 9,
-                       min([n["x"] for n in between] + [a["x"], b["x"]]) - 9):
+        if between or own:
+            for xr in [max([n["x"] + n["w"] for n in between] + [a["x"] + a["w"], b["x"] + b["w"]]) + 9,
+                       min([n["x"] for n in between] + [a["x"], b["x"]]) - 9] + \
+                    [v for f in own for v in (f["x"] + f["w"] + 18, f["x"] - 18)]:
                 xa = a["x"] + a["w"] if xr > acx else a["x"]
                 xb3 = b["x"] + b["w"] if xr > bcx else b["x"]
                 cands.append([(xa, acy), (xr, acy), (xr, bcy), (xb3, bcy)])
@@ -567,8 +620,8 @@ def elbow(a, b, direction, ortho=True, boxes=(), used=None, titles=()):
     if not cands:
         from diagrams_layout import clip
         return [clip(a, (bcx, bcy)), clip(b, (acx, acy))]
-    best = min(cands, key=lambda c: (crosses(c, boxes, (a, b)), overlaps(c, used or []),
-                                     len(c) + 2 * crosses(c, titles, (None, None))))
+    best = min(cands, key=lambda c: (crosses(c, boxes, (a, b)), border_cost(c, frames, a, b),
+                                     overlaps(c, used or []), len(c) + 2 * crosses(c, titles, (None, None))))
     if used is not None:
         used.extend(zip(best, best[1:]))
     return best
@@ -1058,6 +1111,9 @@ def node_marks(n, text_marks, text_height):
                                   False, len(lines), sizes=sizes)
                 if stereo:   # the stereotype is not bold
                     out = [m if not (m[0] == "text" and m[3] == lines[0]) else m[:5] + (False,) + m[6:] for m in out]
+                if t == "uml.abstract":   # an abstract class's name in italics (a 9th field: italic)
+                    out = [m + (True,) if m[0] == "text" and m[3] in lines[stereo:] and len(m) == 8 else m
+                           for m in out]
                 del th
             else:
                 out += text_marks(lines, x + 8, yy + 4, 12, n["text"], anchor="start")
@@ -1151,6 +1207,11 @@ def darken(c):
     return "#%02x%02x%02x" % (int(r * 0.85), int(g * 0.85), int(b * 0.85))
 
 
+BOUNDARY_TAG = {"system": "[Software System]", "container": "[Container]", "enterprise": None}
+BOUNDARY_C4 = {"system": ("SystemScopeBoundary", "Software System"), "container": ("ContainerScopeBoundary", "Container"),
+               "enterprise": ("EnterpriseBoundary", None)}
+
+
 def group_marks(g, text_marks):
     """A group's marks: a zone, a C4 boundary (dashed, its name at the bottom), a lane (its name in a header), a
     deployment node (a box in 3D), a package (a folder tab)."""
@@ -1160,8 +1221,10 @@ def group_marks(g, text_marks):
     if k == "boundary":
         out.append(("shape", rounded(x, y, w, h, 14, 4), "none", g["stroke"], 1.3, True))
         out.append(("text", x + 12, y + h - 10, g["name"], 12, True, "#333333", "start"))
-        out.append(("text", x + 12 + text_width(g["name"], 12, True) + 6, y + h - 10, "[Software System]", 10, False,
-                    "#666666", "start"))
+        tag = BOUNDARY_TAG.get(g.get("level") or "system")
+        if tag:
+            out.append(("text", x + 12 + text_width(g["name"], 12, True) + 6, y + h - 10, tag, 10, False,
+                        "#666666", "start"))
         return out
     if k == "lane":
         out.append(("shape", rect(x, y, w, h), g["fill"], g["stroke"], 1.1, False))
@@ -1253,9 +1316,13 @@ def part_of(style, shape):
     return None
 
 
-def typed_cell(node, style, value, data, words_of):
+def typed_cell(node, style, value, data, words_of, unseen=False):
     """Gives a box read from a cell what its type draws: its type, and what the picture of the type needs. The
-    box keeps draw.io's place and size (an icon's words go below it when it is shown)."""
+    box keeps draw.io's place and size (an icon's words go below it when it is shown). `unseen`: the cell's words
+    are hidden (noLabel, tiny or invisible letters, the colour of the box): none of them is read, not its
+    compartments, C4 data, description or technology."""
+    if unseen:
+        value, node["label"], node["lines"] = "", "", []
     t = K.stencil_type(";".join(f"{k}={v}" for k, v in style.items()))
     if data is not None and data.get("c4Type") and t is None:
         c4 = {"Person": "c4.person", "Software System": "c4.system", "Container": "c4.container",
@@ -1291,9 +1358,8 @@ def typed_cell(node, style, value, data, words_of):
         node["shape"], node["parts"] = "class", [(head, hh), (rest[0], ah), (rest[1], mh)]
         node["label"] = head[-1] if head else node["label"]
     elif t.startswith("c4."):
-        name = (data.get("c4Name") if data is not None else None) or node["label"].split("\n")[0]
-        fake = {"label": name, "type": t, "desc": (data.get("c4Description") if data is not None else "") or "",
-                "tech": (data.get("c4Technology") if data is not None else "") or ""}
+        name, desc, tech = ("", "", "") if unseen else c4_words(node, style, value, data, words_of)
+        fake = {"label": name, "type": t, "desc": desc, "tech": tech}
         built = c4_box(fake)
         for k in ("lines", "sizes", "bold_lines", "shape", "person_head", "text"):
             node[k] = built[k]
@@ -1313,6 +1379,37 @@ def typed_cell(node, style, value, data, words_of):
         stereo = {"uml.node": "«node»", "uml.artifact": "«artifact»"}.get(t)
         node["lines"] = ([stereo] if stereo else []) + node["lines"]
         node["bold_from"] = 1 if stereo else 0
+
+
+C4_SHOWN = {"c4Name": "%c4Name%", "c4Description": "%c4Description%", "c4Technology": "%c4Technology%"}
+MAX_C4_WORDS = 4000   # (as diagrams_drawio.MAX_LABEL_READ)
+
+
+def c4_words(node, style, value, data, words_of):
+    """(name, description, technology) of a C4 element as the person sees it. The object's c4Name, c4Description
+    and c4Technology are taken only when the label shows them (draw.io's placeholders=1 with '%c4Name%'...):
+    otherwise they are words nobody sees, and the visible label is read instead (name, '[Type: technology]',
+    description), so no hidden text reaches the description."""
+    shown = style.get("placeholders") == "1" and data is not None
+
+    def attr(k):
+        if shown and C4_SHOWN[k] in (value or "") and data.get(k):
+            return " ".join(str(data.get(k)).split())[:MAX_C4_WORDS]
+        return None
+    lines = [x.strip() for x in words_of(value or "").split("\n") if x.strip()] if value else []
+    if not lines:
+        lines = [x for x in node["label"].split("\n") if x.strip()]
+    lines = [x for x in lines if x not in C4_SHOWN.values()]
+    name, tech, desc = (lines[0] if lines else ""), "", []
+    for x in lines[1:]:
+        m = re.fullmatch(r"\[\s*([^\]:]*?)\s*(?::\s*(.*?))?\s*\]", x)
+        if m and not tech and not desc:
+            tech = m.group(2) or ""
+        else:
+            desc.append(x)
+    name = attr("c4Name") or name
+    return (name[:MAX_C4_WORDS], (attr("c4Description") or " ".join(desc))[:MAX_C4_WORDS],
+            (attr("c4Technology") or tech)[:MAX_C4_WORDS])
 
 
 def re_split_hr(value):
