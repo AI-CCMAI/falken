@@ -1,0 +1,1 @@
+{"name": "maps", "description": "maps and routes (mapa, ruta): find a place, open it, distance and time on foot, by car or by bike", "command": ["python3", "{dir}/maps/maps_app.py"]}

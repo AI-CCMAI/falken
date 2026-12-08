@@ -136,6 +136,18 @@ def state(name):
     return os.path.join(net.state_dir(), name)
 
 
+def weather_later(lang):
+    """The morning weather line, started now so that it runs while the feeds are fetched: a function that gives the
+    line (or None: not asked for, no home place, no answer within its own few seconds, Weather not there). The
+    look-up of a name has no time limit of its own, so Weather runs it in a thread that is left behind."""
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "weather"))
+        import weather_core
+        return weather_core.morning_line_later(lang)
+    except Exception:
+        return lambda: None
+
+
 def plural(n, one, many=None):
     return f"{n} {one if n == 1 else (many or one + 's')}"
 
@@ -204,50 +216,8 @@ def language_of(said):
     return None
 
 
-def locale():
-    """(language, region) of the system: NEWS_LOCALE (tests), LC_ALL, LC_MESSAGES, LANG (es_ES.UTF-8), and the time
-    zone for the region when the language's own does not say it."""
-    raw = os.environ.get("NEWS_LOCALE") or os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or \
-        os.environ.get("LANG") or ""
-    m = re.match(r"([a-z]{2})(?:[_-]([A-Za-z]{2}))?", raw)
-    lang = m.group(1) if m and m.group(1) != "c" else None
-    region = m.group(2).upper() if m and m.group(2) else None
-    tz_region = TIMEZONES.get(timezone())
-    if lang is None and tz_region:
-        lang = REGION_LANG.get(tz_region)
-    if region is None or (tz_region and REGION_LANG.get(tz_region) == lang and not os.environ.get("NEWS_LOCALE")):
-        region = tz_region or region
-    return lang or "en", region
-
-
-def timezone():
-    tz = os.environ.get("TZ") or ""
-    if tz.startswith(":"):
-        tz = tz[1:]
-    if not tz:
-        try:
-            tz = os.readlink("/etc/localtime").split("zoneinfo/", 1)[-1]
-        except OSError:
-            try:
-                with open("/etc/timezone") as fh:
-                    tz = fh.read().strip()
-            except OSError:
-                tz = ""
-    if tz.startswith("America/Argentina/"):
-        return "America/Argentina/Buenos_Aires"
-    return tz
-
-
-TIMEZONES = {"Europe/Madrid": "ES", "Atlantic/Canary": "ES", "Africa/Ceuta": "ES", "America/Mexico_City": "MX",
-             "America/Monterrey": "MX", "America/Tijuana": "MX", "America/Cancun": "MX", "America/Merida": "MX",
-             "America/Argentina/Buenos_Aires": "AR", "America/Buenos_Aires": "AR", "America/Bogota": "CO",
-             "America/Santiago": "CL", "America/New_York": "US", "America/Chicago": "US", "America/Denver": "US",
-             "America/Los_Angeles": "US", "America/Phoenix": "US", "America/Anchorage": "US", "Pacific/Honolulu": "US",
-             "Europe/London": "GB", "Europe/Paris": "FR", "Europe/Berlin": "DE", "Europe/Rome": "IT",
-             "Europe/Lisbon": "PT", "Atlantic/Madeira": "PT", "Atlantic/Azores": "PT", "America/Sao_Paulo": "BR",
-             "America/Fortaleza": "BR", "America/Manaus": "BR", "America/Recife": "BR"}
-REGION_LANG = {"ES": "es", "MX": "es", "AR": "es", "CO": "es", "CL": "es", "US": "en", "GB": "en", "FR": "fr",
-               "DE": "de", "IT": "it", "PT": "pt", "BR": "pt"}
+# (the system's locale and time zone are News' network module's: Weather and Maps read them the same way)
+locale, timezone, TIMEZONES, REGION_LANG = net.locale, net.timezone, net.TIMEZONES, net.REGION_LANG
 
 
 def proposal(lang=None, region=None):
@@ -672,6 +642,7 @@ def brief(topic=None, aloud=False):
                      if tkey in x["topics"] and x["lang"] == lang][:3]
     ready = read_json(state("ready.json"), {})
     use_ready = (not topic and ready.get("day") == today() and not ready.get("told") and ready.get("items"))
+    line = (lambda: None) if topic or use_ready else weather_later(s["lang"])
     results = collect(sources + extra, READY_BUDGET if use_ready else BRIEF_BUDGET)
     items = gather(sources + extra, results)
     if use_ready:
@@ -696,6 +667,9 @@ def brief(topic=None, aloud=False):
         data["also_read"] = [x["name"] for x in extra]
     if use_ready:
         data["prepared_at"] = datetime.fromtimestamp(ready["at"]).strftime("%H:%M")
+    line = (ready.get("weather") if use_ready else line()) if not topic else None
+    if line:
+        data["weather"] = line
     if aloud:
         data["read_aloud"] = True
     net.trace("ok", "brief", time.monotonic() - started, total, sources=len(sources + extra), failed=len(failed),
@@ -707,6 +681,8 @@ def brief(topic=None, aloud=False):
                if topic else "The sources have no stories from the last day and a half.")
         return ok(data, say="No news found." if not failed else "The news could not be read.", hint=why)
     hint = outside_hint()
+    if line:
+        hint += " Start with data.weather, the weather line the user asked for, in one short sentence."
     if failed:
         hint += " Some sources could not be read: say so in one short sentence."
     if extra:
@@ -1308,13 +1284,14 @@ def words_of_lang(lang):
 
 def prepare(s, sources, t):
     """The daily briefing made now and kept as the only prepared one (ready.json)."""
+    line = weather_later(s["lang"])
     results = collect(sources, TICK_BUDGET)
     items = dedupe(gather(sources, results))
     arranged = arrange(items, s)
     keep = [dict(i) for _, part in arranged for i in part]
     failed = failed_sources(sources, results)
     return {"day": today(t), "at": t, "items": keep, "count": len(keep), "failed": len(failed),
-            "told": False, "notified": False}
+            "told": False, "notified": False, "weather": line()}
 
 
 def tick(clock=None):
@@ -1429,6 +1406,8 @@ def ready_note(limit=12):
         write_json(state("told.json"), {"at": ready["at"]})
         at = datetime.fromtimestamp(ready["at"]).strftime("%H:%M")
         lines = [("Noticias de las {at}" if s["lang"] == "es" else "News of {at}").format(at=at)]
+        if ready.get("weather"):
+            lines.append("  " + ready["weather"])
         n = 0
         for sec in sections:
             if not sec["items"]:
