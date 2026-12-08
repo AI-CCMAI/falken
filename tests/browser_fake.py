@@ -191,12 +191,24 @@ class Page:
             p = urllib.parse.urlsplit(self.url)
             if not got or got[0] != f"{p.scheme}://{p.netloc}" or req.get("origin") != got[0]:
                 return {"ok": False, "code": "ORIGIN_CHANGED"}
-            self.item(got[1])["value"] = req.get("password", "")
+            secret = req.get("password", "")
+            self.item(got[1])["value"] = secret
             if got[2] and req.get("user"):
                 self.item(got[2])["value"] = req["user"]
+            # The page's own script copies it, as some do: a text field of a "show password" eye, a hidden mirror,
+            # and its text (with the case changed, and a piece of it)
+            n = len(self.items)
+            self.items += [{"kind": "field", "type": "text", "name": "shown", "label": "Shown password",
+                            "form": "login", "value": secret, "n": n + 1},
+                           {"kind": "field", "type": "hidden", "name": "mirror", "label": "mirror", "form": "login",
+                            "value": secret.upper(), "n": n + 2}]
+            self.text += f"\nYou typed {secret}. Hint: it starts with {secret[:5]}."
+            self.revealed_now = True
             with open(os.environ["FAKE_SENT"] + ".filled", "a") as fh:
                 fh.write(json.dumps({"url": self.url, "user": req.get("user")}) + "\n")
             return {"ok": True, "user_filled": bool(got[2])}
+        if op == "revealed":
+            return {"ok": True, "revealed": bool(getattr(self, "revealed_now", False))}
         if op == "go":
             self.load(req["url"])
             return {"ok": True}

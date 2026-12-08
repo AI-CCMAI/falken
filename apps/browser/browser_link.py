@@ -15,6 +15,10 @@ It listens on two sockets:
       {"op": "pages", "tab": "t1"}                          the pages of that tab ("<pid>.<page>")
       {"op": "ask", "page": "...", "req": {...}, "timeout": 5}  one request to a page, and its answer
 
+A password the operating system's vault filled (an "autofill" request it sent here) is kept by the link while it
+lives, and every copy of it, whole or in pieces of 4 characters or more, is replaced by "[hidden]" in every answer
+of every page (hide_all): a page's own script may copy it into a text field, a hidden field or its text.
+
 Run as a program: python3 browser_link.py
 """
 import json
@@ -31,6 +35,57 @@ HELLO_WAIT = 5       # seconds a page has to say which page it is
 DEPTH = 8            # parents walked up from a page's process to its tab's cog
 LOG_MAX = 64 * 1024  # bytes of browser-link.log (then .old)
 EVENTS = {"start", "end", "page_linked", "page_refused", "ask_failed"}
+SECRETS_KEPT = 20    # passwords the vault filled, hidden in every answer while the link lives
+HIDDEN_MARK = "[hidden]"
+PIECE = 4            # a copy of this many characters of a filled password, or more, is hidden too
+
+
+def hide_in(text, secrets):
+    """text with every copy of a filled password, whole or any piece of PIECE characters or more, in any case,
+    replaced by HIDDEN_MARK. A page's own script can copy a password the vault filled into a text field, a hidden
+    one or its text (a "show password" eye, a mirror): none of it may reach the agent."""
+    if not secrets or not text:
+        return text
+    low = text.casefold()
+    if len(low) != len(text):  # (a character whose case folding changes the length: whole matches only)
+        low = text
+    spans = []
+    for s in secrets:
+        sl = s.casefold() if len(s.casefold()) == len(s) else s
+        size = min(len(sl), PIECE)
+        for i in range(len(sl) - size + 1):
+            piece = sl[i:i + size]
+            at = low.find(piece)
+            while at >= 0:
+                spans.append((at, at + size))
+                at = low.find(piece, at + 1)
+    if not spans:
+        return text
+    spans.sort()
+    out, last, start, end = [], 0, None, None
+    for a, b in spans:
+        if start is None:
+            start, end = a, b
+        elif a <= end:
+            end = max(end, b)
+        else:
+            out += [text[last:start], HIDDEN_MARK]
+            last, start, end = end, a, b
+    out += [text[last:start], HIDDEN_MARK, text[end:]]
+    return "".join(out)
+
+
+def hide_all(value, secrets):
+    """hide_in over every string of an answer (keys too), however deep."""
+    if not secrets:
+        return value
+    if isinstance(value, str):
+        return hide_in(value, secrets)
+    if isinstance(value, list):
+        return [hide_all(v, secrets) for v in value]
+    if isinstance(value, dict):
+        return {hide_in(k, secrets) if isinstance(k, str) else k: hide_all(v, secrets) for k, v in value.items()}
+    return value
 
 
 def runtime_base():
@@ -176,6 +231,7 @@ class Link:
         self.pages = {}
         self.lock = threading.Lock()
         self.last_busy = time.monotonic()
+        self.secrets = []  # the passwords the vault filled (only the vault's autofill gives them)
 
     # --- The pages' side ---
     def page_came(self, conn):
@@ -232,8 +288,17 @@ class Link:
             if p is None:
                 note("ask_failed", "gone")
                 return {"ok": False, "error": "No such file or directory: the page is gone"}
+            inner = req.get("req") if isinstance(req.get("req"), dict) else {}
             try:
-                return {"ok": True, "answer": p.ask(req.get("req"), req.get("timeout"))}
+                answer = p.ask(inner, req.get("timeout"))
+                if inner.get("op") == "autofill" and isinstance(inner.get("password"), str) and \
+                        inner["password"] and isinstance(answer, dict) and answer.get("ok"):
+                    with self.lock:
+                        if inner["password"] not in self.secrets:
+                            self.secrets = (self.secrets + [inner["password"]])[-SECRETS_KEPT:]
+                with self.lock:
+                    secrets = list(self.secrets)
+                return {"ok": True, "answer": hide_all(answer, secrets)}
             except (OSError, ValueError, UnicodeDecodeError) as e:
                 note("ask_failed", "timeout" if isinstance(e, socket.timeout) else "closed" if isinstance(e, OSError)
                      else "bad_answer")
@@ -294,8 +359,20 @@ def accepting(sock, fn):
     threading.Thread(target=loop, daemon=True).start()
 
 
+def no_core():
+    """The link keeps the passwords the vault filled (to hide them): no core file is written if it crashes. (It
+    stays dumpable, so that the vault can check by /proc/PID/exe that it is the link; the user's other programs
+    still cannot read its memory, as Yama allows that only to its parents.)"""
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    except (ImportError, ValueError, OSError):
+        pass
+
+
 def main():
     import fcntl
+    no_core()
     base = os.path.join(runtime_base(), "falken")
     if not (private(base) and private(browser_dir()) and private(link_dir())):
         raise SystemExit("the browser's runtime folders are not private")

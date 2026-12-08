@@ -325,6 +325,40 @@ class BrowserTest(Sandbox):
         self.assertIn("browser.press", r.hint)
         self.assertEqual(self.sent(), [])
 
+    def test_a_filled_password_the_page_copies_never_reaches_the_agent(self):
+        # (as the vault does it: through the link's control socket, which no page sees)
+        sys.path.insert(0, os.path.dirname(FAKE))
+        import browser_fake
+        self.good("browser.open", target="https://shop.example/login")
+        page = browser.page_keys(browser.live_tabs()["current"])[0]
+        login = browser_fake.control({"op": "ask", "page": page, "req": {"op": "login"}})["answer"]
+        secret = "Zebra-Quartz-7781"
+        done = browser_fake.control({"op": "ask", "page": page, "req": {
+            "op": "autofill", "ticket": login["ticket"], "origin": login["origin"], "user": "ana@example.org",
+            "password": secret}})
+        self.assertTrue(done["answer"]["ok"], done)
+        said = []
+        said.append(host.as_dict(self.good("browser.read")))
+        said.append(host.as_dict(self.good("browser.find", words="typed")))
+        said.append(host.as_dict(self.call("browser.press", n=4)))  # the sign-in button's preview: every field
+        said.append(browser_fake.control({"op": "ask", "page": page, "req": {"op": "read", "max": 100000}}))
+        text = json.dumps(said)
+        for piece in (secret, secret.upper(), secret.lower(), secret[:5], "Quartz", "7781"):
+            self.assertNotIn(piece, text)
+        self.assertIn("[hidden]", text)
+        self.assertEqual(self.sent(), [])
+        r = browser_fake.control({"op": "ask", "page": page, "req": {"op": "revealed"}})
+        self.assertEqual(r["answer"], {"ok": True, "revealed": True})
+
+    def test_the_link_hides_a_password_whole_in_pieces_and_in_any_case(self):
+        sys.path.insert(0, os.path.join(ROOT, "apps", "browser"))
+        import browser_link
+        self.assertEqual(browser_link.hide_in("a PASS-word1 b pass-WORD1", ["Pass-Word1"]), "a [hidden] b [hidden]")
+        self.assertEqual(browser_link.hide_in("starts with Pass-", ["Pass-Word1"]), "starts with [hidden]")
+        self.assertEqual(browser_link.hide_in("nothing of it: Pas", ["Pass-Word1"]), "nothing of it: Pas")
+        self.assertEqual(browser_link.hide_all({"x": ["Word1!"], "n": 2}, ["Pass-Word1"]), {"x": ["[hidden]!"], "n": 2})
+        self.assertEqual(browser_link.hide_in("anything", []), "anything")
+
     def test_autofill_that_the_person_did_not_confirm(self):
         self.good("browser.open", target="https://shop.example/login")
         self.fake_vault({"ok": False, "code": "CANCELLED", "hint": "x", "data": {"site": "shop.example"}})
