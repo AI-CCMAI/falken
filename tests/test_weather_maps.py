@@ -276,21 +276,9 @@ class Maps(Sandbox):
         self.assertIn("limit=5", q)
 
     def test_user_agent_is_osyr_1(self):
-        seen = []
-        import http.server
-        orig = http.server.BaseHTTPRequestHandler.parse_request
-
-        def spy(h):
-            ok_ = orig(h)
-            seen.append(h.headers.get("User-Agent"))
-            return ok_
-        http.server.BaseHTTPRequestHandler.parse_request = spy
-        try:
-            self.json(NOMI, json.dumps(self.SOL).encode())
-            self.call("maps", "lookup", {"query": "Sol"})
-        finally:
-            http.server.BaseHTTPRequestHandler.parse_request = orig
-        self.assertEqual(seen, ["OSYR/1"])
+        self.json(NOMI, json.dumps(self.SOL).encode())
+        self.call("maps", "lookup", {"query": "Sol"})
+        self.assertEqual(self.srv.agents, ["OSYR/1"])      # (Nominatim's policy: the application's name, nothing else)
 
     def test_cached_for_a_day(self):
         self.json(NOMI, json.dumps(self.SOL).encode())

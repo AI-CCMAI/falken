@@ -78,6 +78,7 @@ class NewsSites:
     def __init__(self):
         self.routes = {}
         self.hits = []
+        self.agents = []   # the User-Agent of each request, in order
         self.server = None
 
     def feed(self, url, items, kind="rss", title="Feed", link=None, gzip_=False, now=None):
@@ -111,6 +112,7 @@ class NewsSites:
             def do_GET(self):
                 key = self.path.lstrip("/")
                 sites.hits.append(key)
+                sites.agents.append(self.headers.get("User-Agent"))
                 r = sites.routes.get(key)
                 if r is None and "?" in key:  # (a route without its query answers any query)
                     r = sites.routes.get(key.split("?", 1)[0])
