@@ -1,0 +1,5 @@
+{
+  "name": "news",
+  "description": "the news (noticias, el parte, titulares): a briefing from the news sources the user chose, grouped by section (General, Technology and AI...), or only about a topic; which sources they have, the catalogue by country, language and topic, adding and removing sources and sections, opening a story in the browser, a daily briefing at a time, and alerts when the news speak of something",
+  "command": ["python3", "{dir}/news/news_app.py"]
+}

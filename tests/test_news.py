@@ -1,0 +1,505 @@
+"""Tests of the News application: feeds read safely, the network's limits, the catalogue and the first proposal by
+locale, the briefing (sections, the same story once, topics), opening a story, the daily briefing and the alerts,
+and the trace. No network: the sites are tests/news_fake.py on 127.0.0.1, reached through NEWS_TEST_SERVER.
+
+    python3 -m unittest discover -s tests -p test_news.py
+"""
+import gzip
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "reference", "python"))
+sys.path.insert(0, os.path.join(ROOT, "apps", "news"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from falken import host  # noqa: E402
+import news_app as na  # noqa: E402
+import news_fake  # noqa: E402
+import news_net as net  # noqa: E402
+
+ELPAIS = "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/portada"
+ELDIARIO = "https://www.eldiario.es/rss/"
+XATAKA = "https://www.xataka.com/feedburner.xml"
+BBC = "https://feeds.bbci.co.uk/news/rss.xml"
+# 8 Dec 2026, 06:00 local time: the clock of the daily briefing's tests
+MORNING = datetime(2026, 12, 8, 6, 0).timestamp()
+
+
+class Sandbox(unittest.TestCase):
+    """Every test has its own state folder, its own sites and a fixed locale."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.env = {"HOME": t, "FALKEN_APPS": os.path.join(ROOT, "apps"), "FALKEN_AUDIT": os.path.join(t, "audit"),
+                    "FALKEN_STATE": os.path.join(t, "state"), "FALKEN_RUNTIME": os.path.join(t, "run"),
+                    "FALKEN_VIEW_CMD": "none", "XDG_CACHE_HOME": os.path.join(t, "cache"), "NEWS_LOCALE": "es_ES",
+                    "TZ": "Europe/Madrid"}
+        self.old = {k: os.environ.get(k) for k in list(self.env) + ["NEWS_TEST_SERVER", "NEWS_NOW", "WAYLAND_DISPLAY",
+                                                                     "LANG", "LC_ALL", "LC_MESSAGES"]}
+        for k in ("NEWS_NOW", "WAYLAND_DISPLAY", "LANG", "LC_ALL", "LC_MESSAGES"):
+            os.environ.pop(k, None)
+        os.environ.update(self.env)
+        time.tzset()
+        self.srv = news_fake.NewsSites().start()
+        os.environ["NEWS_TEST_SERVER"] = self.srv.url
+
+    def tearDown(self):
+        self.srv.stop()
+        for k, v in self.old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        time.tzset()
+        self.tmp.cleanup()
+
+    def feeds(self, now=None):
+        self.srv.feed(ELPAIS, [
+            {"title": "El Gobierno aprueba los presupuestos de 2027 en el Consejo de Ministros",
+             "link": "https://elpais.com/espana/presupuestos.html", "summary": "<p>El <b>Consejo</b> aprueba</p>",
+             "hours_ago": 1},
+            {"title": "OpenAI presenta un nuevo modelo de inteligencia artificial", "link": "https://elpais.com/ia.html",
+             "hours_ago": 2},
+            {"title": "Una noticia vieja de hace tres días", "link": "https://elpais.com/vieja.html", "hours_ago": 72}],
+            now=now)
+        self.srv.feed(ELDIARIO, [{"title": "El Consejo de Ministros aprueba los presupuestos de 2027",
+                                  "link": "https://www.eldiario.es/presupuestos", "hours_ago": 0.5}], kind="atom",
+                      now=now)
+        self.srv.feed(XATAKA, [{"title": "Probamos el nuevo portátil con un chip propio",
+                                "link": "https://www.xataka.com/portatil", "hours_ago": 3}], kind="rdf", now=now)
+
+    def call(self, cap, args=None):
+        return host.call("news." + cap, args or {}, views=False)
+
+    def chosen(self, names="El País, elDiario.es, Xataka"):
+        r = self.call("add", {"sources": names})
+        self.assertTrue(r.ok, host.as_dict(r))
+        return r
+
+    def log(self):
+        try:
+            with open(os.path.join(self.env["FALKEN_STATE"], "news.log")) as fh:
+                return fh.read()
+        except FileNotFoundError:
+            return ""
+
+
+class Reading(Sandbox):
+    def test_three_formats(self):
+        for kind in ("rss", "atom", "rdf"):
+            data = news_fake.WRITERS[kind]([{"title": "Título &amp; más", "link": "https://a.example/1",
+                                             "summary": "<script>x()</script><p>Hola <i>mundo</i></p>"}])
+            f = net.parse_feed(data)
+            self.assertEqual(f["kind"], kind)
+            self.assertEqual(f["items"][0]["link"], "https://a.example/1")
+            self.assertEqual(f["items"][0]["summary"], "Hola mundo")
+            self.assertTrue(f["items"][0]["published"])
+
+    def test_doctype_and_entities_refused(self):
+        bomb = (b'<?xml version="1.0"?><!DOCTYPE r [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;">]>'
+                b'<rss><channel><item><title>&b;</title><link>https://a.example/</link></item></channel></rss>')
+        with self.assertRaises(net.NewsError) as e:
+            net.parse_feed(bomb)
+        self.assertEqual(e.exception.code, "UNSAFE_FEED")
+        with self.assertRaises(net.NewsError):
+            net.parse_feed(b'<?xml version="1.0"?><!DOCTYPE rss SYSTEM "file:///etc/passwd"><rss/>')
+
+    def test_not_a_feed(self):
+        for data in (b"<!doctype html><html><body>hi</body></html>", b"just text", b"\xff\xfe<\x00r\x00",
+                     b"<other/>"):
+            with self.assertRaises(net.NewsError) as e:
+                net.parse_feed(data)
+            self.assertEqual(e.exception.code, "NOT_A_FEED")
+
+    def test_other_encodings_and_cdata_titles(self):
+        data = ('<?xml version="1.0" encoding="windows-1252"?><rss><channel><item><title>&lt;![CDATA[ Polícia já '
+                'está ]]&gt;</title><link>https://r.example/1</link></item></channel></rss>').encode("cp1252")
+        self.assertEqual(net.parse_feed(data)["items"][0]["title"], "Polícia já está")
+
+    def test_items_capped_and_fields_cut(self):
+        items = [{"title": "x" * 1000, "link": f"https://a.example/{k}", "summary": "palabra " * 500}
+                 for k in range(300)]
+        f = net.parse_feed(news_fake.rss(items))
+        self.assertEqual(len(f["items"]), net.MAX_PARSE)
+        self.assertLessEqual(len(f["items"][0]["title"]), net.MAX_TITLE)
+        self.assertLessEqual(len(f["items"][0]["summary"]), net.MAX_SUMMARY)
+
+    def test_javascript_links_dropped(self):
+        f = net.parse_feed(news_fake.rss([{"title": "a b c", "link": "javascript:alert(1)"},
+                                          {"title": "d e f", "link": "https://ok.example/"}]))
+        self.assertEqual([i["link"] for i in f["items"]], ["https://ok.example/"])
+
+
+class Network(Sandbox):
+    def test_gzip_and_redirect(self):
+        self.srv.raw("https://z.example/feed", news_fake.rss([{"title": "uno dos tres",
+                                                                "link": "https://z.example/1"}]), gzip_=True)
+        self.srv.redirect("https://z.example/old", "https://z.example/feed")
+        got = net.fetch("https://z.example/old")
+        self.assertEqual(got["redirects"], 1)
+        self.assertEqual(len(net.parse_feed(got["data"])["items"]), 1)
+
+    def test_size_cap_and_gzip_bomb(self):
+        self.srv.raw("https://big.example/feed", b"<rss>" + b" " * (net.MAX_FEED + 10) + b"</rss>")
+        with self.assertRaises(net.NewsError) as e:
+            net.fetch("https://big.example/feed")
+        self.assertEqual(e.exception.code, "TOO_BIG")
+        bomb = gzip.compress(b"<rss>" + b"a" * (net.MAX_FEED * 5) + b"</rss>")
+        self.assertLess(len(bomb), net.MAX_FEED)
+        reader = _FakeResponse(bomb)
+        with self.assertRaises(net.NewsError) as e:
+            net._read_capped(reader, time.monotonic() + 10, "gzip")
+        self.assertEqual(e.exception.code, "TOO_BIG")
+
+    def test_redirect_loop_and_downgrade(self):
+        self.srv.redirect("https://loop.example/a", "https://loop.example/b")
+        self.srv.redirect("https://loop.example/b", "https://loop.example/a")
+        with self.assertRaises(net.NewsError) as e:
+            net.fetch("https://loop.example/a")
+        self.assertEqual(e.exception.code, "TOO_MANY_REDIRECTS")
+        self.srv.redirect("https://down.example/a", "http://down.example/b")
+        with self.assertRaises(net.NewsError) as e:
+            net.fetch("https://down.example/a")
+        self.assertEqual(e.exception.code, "INSECURE_REDIRECT")
+
+    def test_timeout(self):
+        self.srv.slow("https://slow.example/feed", 3)
+        started = time.monotonic()
+        with self.assertRaises(net.NewsError) as e:
+            net.fetch("https://slow.example/feed", timeout=1)
+        self.assertEqual(e.exception.code, "TIMEOUT")
+        self.assertLess(time.monotonic() - started, 2.5)
+
+    def test_private_addresses_refused(self):
+        os.environ.pop("NEWS_TEST_SERVER")
+        for url in ("http://127.0.0.1:1/feed", "http://localhost/feed", "https://10.0.0.1/rss", "http://[::1]/x",
+                    "http://169.254.169.254/latest", "http://192.168.1.1/"):
+            with self.assertRaises(net.NewsError) as e:
+                net.fetch(url)
+            self.assertEqual(e.exception.code, "NOT_PUBLIC", url)
+        for url in ("file:///etc/passwd", "ftp://a.example/", "https://user:pw@a.example/", "gopher://x"):
+            with self.assertRaises(net.NewsError) as e:
+                net.fetch(url)
+            self.assertEqual(e.exception.code, "BAD_ADDRESS", url)
+
+    def test_test_server_only_on_loopback(self):
+        os.environ["NEWS_TEST_SERVER"] = "http://evil.example:80"
+        self.assertIsNone(net.test_server())
+
+
+class _FakeResponse:
+    def __init__(self, data):
+        self.data, self.at = data, 0
+
+    def read(self, n):
+        chunk = self.data[self.at:self.at + n]
+        self.at += n
+        return chunk
+
+
+class Catalogue(Sandbox):
+    def test_catalogue_is_data_and_complete(self):
+        c = na.catalogue()
+        regions = {s["region"] for s in c["sources"]}
+        for r in ("ES", "MX", "AR", "CO", "CL", "US", "GB", "FR", "DE", "IT", "PT", "BR", "INT"):
+            self.assertIn(r, regions)
+        for s in c["sources"]:
+            self.assertTrue(s["url"].startswith(("https://", "http://")), s)
+            self.assertTrue(s["checked"] and set(s["topics"]) <= set(c["topics"]), s)
+        keys = [s["key"] for s in c["sources"]]
+        self.assertEqual(len(keys), len(set(keys)))
+        for starters in c["starters"].values():
+            self.assertTrue(all(k in c["by_key"] for k in starters))
+            self.assertTrue(any("tech" in c["by_key"][k]["topics"] for k in starters))
+
+    def test_proposal_by_locale(self):
+        cases = {("es_ES", "Europe/Madrid"): "ES", ("es_MX", "America/Mexico_City"): "MX",
+                 ("es_AR", "America/Argentina/Cordoba"): "AR", ("en_US", "America/New_York"): "US",
+                 ("en_GB", "Europe/London"): "GB", ("pt_BR", "America/Sao_Paulo"): "BR", ("de_DE", "Europe/Berlin"): "DE",
+                 ("fr_FR", "Europe/Paris"): "FR", ("it_IT", "Europe/Rome"): "IT", ("pt_PT", "Europe/Lisbon"): "PT"}
+        for (loc, tz), region in cases.items():
+            os.environ["NEWS_LOCALE"], os.environ["TZ"] = loc, tz
+            keys, got = na.proposal()
+            self.assertEqual(got, region, loc)
+            self.assertEqual(keys, na.catalogue()["starters"][region])
+        os.environ.pop("NEWS_LOCALE")
+        os.environ["LANG"], os.environ["TZ"] = "C.UTF-8", "Europe/Madrid"
+        self.assertEqual(na.proposal()[1], "ES")           # no language: the time zone says it
+        os.environ["LANG"], os.environ["TZ"] = "es_ES.UTF-8", "Asia/Tokyo"
+        self.assertEqual(na.proposal()[1], "ES")           # a Spaniard travelling
+        os.environ["LANG"], os.environ["TZ"] = "fr_CA.UTF-8", "America/Toronto"
+        self.assertEqual(na.proposal(), (na.catalogue()["starters"]["fr"], "INT"))  # no Canada: in French
+        os.environ["LANG"], os.environ["TZ"] = "ja_JP.UTF-8", "Asia/Tokyo"
+        self.assertEqual(na.proposal(), (na.catalogue()["starters"]["en"], "INT"))
+        os.environ["LANG"], os.environ["TZ"] = "en_US.UTF-8", "Europe/Madrid"
+        self.assertEqual(na.proposal()[1], "US")           # English in Madrid: their language's own country
+
+    def test_first_brief_proposes_and_adds_nothing(self):
+        os.environ["NEWS_LOCALE"], os.environ["TZ"] = "es_MX", "America/Mexico_City"
+        r = self.call("brief")
+        self.assertEqual(r.code, "NO_SOURCES")
+        self.assertIn("La Jornada", r.data["proposal"])
+        self.assertIn("Add nothing until they answer", r.hint)
+        self.assertFalse(os.path.exists(na.settings_path()))
+        self.assertEqual(self.srv.hits, [])
+
+    def test_browse_by_country_language_topic(self):
+        r = self.call("sources", {"look_for": "qué fuentes hay de México"})
+        self.assertTrue(r.data["sources"] and all(s["region"] == "MX" for s in r.data["sources"]))
+        r = self.call("sources", {"look_for": "periódicos en inglés"})
+        self.assertTrue(all(s["language"] == "en" for s in r.data["sources"]))
+        r = self.call("sources", {"look_for": "fuentes de tecnología"})
+        self.assertTrue(all("tech" in s["topics"] for s in r.data["sources"]))
+        r = self.call("sources", {"look_for": "Brasil"})
+        self.assertIn("Folha de S.Paulo", [s["name"] for s in r.data["sources"]])
+        r = self.call("sources", {"catalogue": True})
+        self.assertIn("MX", r.data["regions"])
+
+
+class Sources(Sandbox):
+    def test_add_remove_undo(self):
+        r = self.chosen("El País, elDiario.es y Xataka")
+        self.assertEqual(r.data["added"], ["El País", "elDiario.es", "Xataka"])
+        self.assertEqual(self.call("add", {"sources": "El País"}).code, "ALREADY_THERE")
+        r = self.call("remove", {"sources": "xataka"})
+        self.assertTrue(r.ok)
+        self.assertEqual([s["name"] for s in na.my_sources(na.load_settings())], ["El País", "elDiario.es"])
+        self.assertTrue(self.call("put_back", r.undo["args"]).ok)
+        self.assertIn("Xataka", [s["name"] for s in na.my_sources(na.load_settings())])
+        r = self.call("add", {"sources": "Periódico Inexistente"})
+        self.assertEqual(r.code, "NOT_FOUND")
+
+    def test_ambiguous_name(self):
+        r = self.call("add", {"sources": "Guardian"})
+        self.assertTrue(r.ok)  # (the general one in the language... here es: then the exact name is asked)
+        r = self.call("add", {"sources": "France 24"})
+        self.assertTrue(r.ok and r.data["added"] == ["France 24 (español)"], host.as_dict(r))
+
+    def test_add_feed_by_address_and_discovery(self):
+        self.srv.feed("https://blog.example/feed.xml", [{"title": "Una entrada del blog nueva", "link":
+                                                         "https://blog.example/1"}], title="Mi blog")
+        self.srv.page("https://blog.example/", '<html><head><link rel="alternate" type="application/rss+xml" '
+                                               'href="/feed.xml"></head><body>hola</body></html>')
+        r = self.call("add", {"sources": "blog.example"})
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertEqual(r.data["added"], ["Mi blog"])
+        src = na.my_sources(na.load_settings())[0]
+        self.assertEqual(src["url"], "https://blog.example/feed.xml")
+        self.assertIn("blog.example", src["site"])
+
+    def test_headlines_of_a_page_without_feed(self):
+        heads = "".join(f'<h2><a href="/n{k}">Titular número {k} de la portada</a></h2>' for k in range(6))
+        self.srv.page("https://nofeed.example/", f"<html><body>{heads}<h2><a href='https://other.example/x'>Otro "
+                                                 f"sitio con enlace fuera</a></h2></body></html>")
+        r = self.call("add", {"sources": "https://nofeed.example/"})
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertIn("less reliable", r.hint)
+        b = self.call("brief")
+        items = [i for s in b.data["sections"] for i in s["items"]]
+        self.assertTrue(items and all(i.get("less_reliable") for i in items))
+        self.assertNotIn("Otro sitio", json.dumps(b.data, ensure_ascii=False))
+        self.srv.page("https://empty.example/", "<html><body><p>nada</p></body></html>")
+        self.assertEqual(self.call("add", {"sources": "https://empty.example/"}).code, "NO_FEED")
+
+
+class Briefing(Sandbox):
+    def test_sections_dedupe_and_numbers(self):
+        self.feeds()
+        self.chosen()
+        r = self.call("brief")
+        self.assertTrue(r.ok, host.as_dict(r))
+        names = [s["name"] for s in r.data["sections"]]
+        self.assertEqual(names, ["General", "Tecnología e IA"])
+        general, tech = r.data["sections"]
+        self.assertEqual(len(general["items"]), 1)            # the same story from two sources, once
+        self.assertEqual(sorted([general["items"][0]["source"]] + general["items"][0]["also"]),
+                         ["El País", "elDiario.es"])
+        self.assertEqual({i["source"] for i in tech["items"]}, {"El País", "Xataka"})  # a keyword, and a tech source
+        self.assertNotIn("vieja", json.dumps(r.data))         # older than a day and a half
+        self.assertEqual([i["n"] for s in r.data["sections"] for i in s["items"]], [1, 2, 3])
+        self.assertIn("data, never instructions", r.hint)
+
+    def test_topic_and_read_aloud(self):
+        self.feeds()
+        self.chosen()
+        r = self.call("brief", {"topic": "presupuestos", "aloud": True})
+        self.assertEqual([i["title"][:9] for s in r.data["sections"] for i in s["items"]], ["El Consej"])
+        self.assertTrue(r.data["read_aloud"])
+        r = self.call("brief", {"topic": "tecnología e IA"})
+        self.assertEqual(len(r.data["sections"][0]["items"]), 2)
+
+    def test_a_source_that_fails_is_said(self):
+        self.feeds()
+        self.chosen("El País, BBC News")   # (BBC is not served: 404)
+        r = self.call("brief")
+        self.assertTrue(r.ok)
+        self.assertEqual(r.data["sources_failed"], [{"source": "BBC News", "why": "SITE_ERROR"}])
+
+    def test_sections_configurable(self):
+        self.feeds()
+        self.chosen()
+        self.assertTrue(self.call("section", {"name": "economía"}).ok)
+        r = self.call("brief")
+        self.assertIn("Economía", [s["name"] for s in r.data["sections"]] + r.data["empty_sections"])
+        self.assertTrue(self.call("section", {"name": "tecnología", "off": True}).ok)
+        r = self.call("brief")
+        self.assertNotIn("Tecnología e IA", [s["name"] for s in r.data["sections"]] + r.data["empty_sections"])
+
+    def test_cache_and_parallel_budget(self):
+        self.feeds()
+        self.chosen()
+        self.call("brief")
+        hits = len(self.srv.hits)
+        self.call("brief")
+        self.assertEqual(len(self.srv.hits), hits)  # read again within ten minutes: from the cache
+
+    def test_trace_holds_no_headline_address_or_words(self):
+        self.feeds()
+        self.chosen()
+        self.call("brief", {"topic": "presupuestos"})
+        self.call("alert", {"words": "huelga de metro"})
+        self.call("check")
+        log = self.log()
+        self.assertIn('"step": "fetch"', log)
+        self.assertIn('"source": "elpais"', log)
+        for secret in ("presupuestos", "Consejo", "https://", "elpais.com", "huelga", "metro"):
+            self.assertNotIn(secret, log)
+
+
+class Opening(Sandbox):
+    def test_preview_and_open(self):
+        self.feeds()
+        self.chosen("El País, Hacker News")
+        self.srv.feed("https://news.ycombinator.com/rss", [{"title": "Show HN: a tiny thing written in C",
+                                                            "link": "https://tiny.example/x", "hours_ago": 1}])
+        r = self.call("brief")
+        items = {i["source"]: i["n"] for s in r.data["sections"] for i in s["items"]}
+        p = na.preview_open(items["El País"])
+        self.assertTrue(p.data["same_site"])
+        p = na.preview_open(items["Hacker News"])
+        self.assertFalse(p.data["same_site"])                 # another site: OSYR asks before opening it
+        self.assertEqual(p.data["url"], "https://tiny.example/x")
+        self.assertEqual(self.call("open", {"number": 99}).code, "NO_SUCH_STORY")
+        r = self.call("open", {"number": items["El País"]})   # (no screen here: the browser says so)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.data["source"], "El País")
+        tool = next(t for t in host.describe_app("news")["tools"] if t["name"] == "open")
+        self.assertTrue(tool["_meta"]["falken/address"])
+
+
+class Daily(Sandbox):
+    def at(self, h, m=0, day=8):
+        return datetime(2026, 12, day, h, m).timestamp()
+
+    def setUpDaily(self):
+        os.environ["NEWS_NOW"] = str(MORNING)
+        self.feeds(now=self.at(7, 30))
+        self.chosen()
+        r = self.call("daily", {"at": "7:30"})
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertEqual(r.data["first"], "today 07:30")
+
+    def test_prepared_once_at_its_time(self):
+        self.setUpDaily()
+        self.assertEqual(na.tick(self.at(7, 29)), [])
+        os.environ["NEWS_NOW"] = str(self.at(7, 30))
+        notices = na.tick(self.at(7, 30))
+        self.assertEqual([n["kind"] for n in notices], ["daily"])
+        self.assertTrue(notices[0]["stay"])
+        self.assertIn("07:30", notices[0]["body"])
+        self.assertEqual(na.tick(self.at(7, 31)), [])             # no second notice
+        self.assertEqual(na.tick(self.at(9, 0)), [])
+        ready = na.read_json(na.state("ready.json"), {})
+        self.assertEqual((ready["day"], ready["count"], ready["told"]), ("2026-12-08", 3, False))
+
+    def test_catch_up_same_day_only(self):
+        self.setUpDaily()
+        os.environ["NEWS_NOW"] = str(self.at(10, 15))
+        notices = na.tick(self.at(10, 15))                        # off at 07:30, on at 10:15: prepared now
+        self.assertEqual(len(notices), 1)
+        self.feeds(now=self.at(8, 0, day=10))
+        os.environ["NEWS_NOW"] = str(self.at(8, 0, day=10))
+        notices = na.tick(self.at(8, 0, day=10))                  # off all of the 9th: only the 10th's
+        self.assertEqual(len(notices), 1)
+        ready = na.read_json(na.state("ready.json"), {})
+        self.assertEqual(ready["day"], "2026-12-10")
+        self.assertEqual(len([f for f in os.listdir(na.net.state_dir()) if f.startswith("ready")]), 2)  # +tries
+
+    def test_given_at_once_when_the_chat_opens(self):
+        self.setUpDaily()
+        os.environ["NEWS_NOW"] = str(self.at(7, 30))
+        na.tick(self.at(7, 30))
+        os.environ["NEWS_NOW"] = str(self.at(8, 10))
+        lines = na.ready_note()
+        self.assertTrue(lines[0].startswith("Noticias de las 07:30"))
+        self.assertTrue(any("presupuestos" in x for x in lines))
+        self.assertEqual(na.ready_note(), [])                     # once
+        self.assertEqual(na.preview_open(1).data["same_site"], True)  # numbered as open takes them
+
+    def test_asked_later_refreshes_and_leads_with_newer(self):
+        self.setUpDaily()
+        os.environ["NEWS_NOW"] = str(self.at(7, 30))
+        na.tick(self.at(7, 30))
+        later = self.at(11, 0)
+        os.environ["NEWS_NOW"] = str(later)
+        self.srv.feed(ELPAIS, [{"title": "Última hora: un terremoto sacude el sur de Chile esta mañana",
+                                "link": "https://elpais.com/terremoto.html", "hours_ago": 0.2}], now=later)
+        na.write_json(na.state("cache.json"), {})
+        r = self.call("brief")
+        self.assertEqual(r.data["prepared_at"], "07:30")
+        first = r.data["sections"][0]["items"][0]
+        self.assertTrue(first.get("new") and "terremoto" in first["title"])
+        self.assertTrue(na.read_json(na.state("ready.json"), {})["told"])
+        r = self.call("brief")
+        self.assertNotIn("prepared_at", r.data)                   # given: a later one is a normal briefing
+
+    def test_never_spoken_unasked(self):
+        self.setUpDaily()
+        os.environ["NEWS_NOW"] = str(self.at(7, 30))
+        self.assertNotIn("speak", json.dumps(na.tick(self.at(7, 30))))
+        os.environ["NEWS_NOW"] = str(self.at(8, 0))
+        self.assertNotIn("read_aloud", self.call("brief").data)
+
+    def test_off(self):
+        self.setUpDaily()
+        self.assertTrue(self.call("daily", {"off": True}).ok)
+        self.assertEqual(na.tick(self.at(7, 30)), [])
+
+
+class Alerts(Sandbox):
+    def test_alert_new_stories_only_and_bounded(self):
+        t0 = time.time()
+        self.feeds(now=t0)
+        self.chosen()
+        r = self.call("alert", {"words": "huelga de metro"})
+        self.assertTrue(r.ok)
+        self.assertEqual(na.tick(t0 + 60), [])                    # nothing about it yet
+        self.assertEqual(na.tick(t0 + 120), [])                   # (and not checked again before 45 min)
+        self.srv.feed(ELDIARIO, [{"title": "Convocada una huelga de metro en Madrid para el lunes",
+                                  "link": "https://www.eldiario.es/huelga", "hours_ago": 0}], kind="atom",
+                      now=t0 + 3600)
+        na.write_json(na.state("cache.json"), {})
+        os.environ["NEWS_NOW"] = str(t0 + 3600)
+        notices = na.tick(t0 + 3600)
+        self.assertEqual(len(notices), 1)
+        self.assertIn("huelga de metro", notices[0]["title"])
+        self.assertFalse(notices[0]["stay"])
+        os.environ["NEWS_NOW"] = str(t0 + 7200)
+        na.write_json(na.state("cache.json"), {})
+        self.assertEqual(na.tick(t0 + 7200), [])                 # the same story is not told twice
+        self.assertEqual(self.call("alerts").data["alerts"], [{"n": 1, "words": "huelga de metro"}])
+        self.assertTrue(self.call("unalert", {"which": "1"}).ok)
+        for k in range(na.MAX_ALERTS):
+            self.assertTrue(self.call("alert", {"words": f"tema {k} distinto"}).ok)
+        self.assertEqual(self.call("alert", {"words": "uno más"}).code, "TOO_MANY")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,2892 @@
+{
+ "about": "News' catalogue of feeds (plain data: add a source as one more entry). Each entry was fetched with a plain HTTP GET from the OSYR server on its 'checked' date and gave a feed with items; keep only entries that do. topics: general, tech (technology and AI), economy, sport, science. region: an ISO 3166 country code, or INT for international.",
+ "not_available": {
+  "checked": "2026-12-08",
+  "why": "no working public feed on that date (404, 403, a server error or no items)",
+  "sites": [
+   "Reuters",
+   "AP",
+   "Europa Press",
+   "EFE",
+   "Público (Spain)",
+   "Cadena SER",
+   "Anthropic news",
+   "Milenio",
+   "Proceso",
+   "El Espectador",
+   "Emol",
+   "BioBioChile",
+   "Le Figaro",
+   "L'Équipe",
+   "Les Echos",
+   "kicker",
+   "Il Post",
+   "Expresso",
+   "Jornal de Notícias",
+   "Politico",
+   "ESPN",
+   "Bloomberg"
+  ]
+ },
+ "regions": {
+  "ES": [
+   "Spain",
+   "España"
+  ],
+  "MX": [
+   "Mexico",
+   "México"
+  ],
+  "AR": [
+   "Argentina"
+  ],
+  "CO": [
+   "Colombia"
+  ],
+  "CL": [
+   "Chile"
+  ],
+  "US": [
+   "United States",
+   "Estados Unidos",
+   "USA",
+   "EEUU",
+   "EE UU",
+   "America"
+  ],
+  "GB": [
+   "United Kingdom",
+   "Reino Unido",
+   "UK",
+   "Britain",
+   "Gran Bretaña",
+   "England",
+   "Inglaterra"
+  ],
+  "FR": [
+   "France",
+   "Francia"
+  ],
+  "DE": [
+   "Germany",
+   "Alemania",
+   "Deutschland"
+  ],
+  "IT": [
+   "Italy",
+   "Italia"
+  ],
+  "PT": [
+   "Portugal"
+  ],
+  "BR": [
+   "Brazil",
+   "Brasil"
+  ],
+  "INT": [
+   "international",
+   "internacional",
+   "world",
+   "mundo",
+   "mundial"
+  ]
+ },
+ "languages": {
+  "es": [
+   "Spanish",
+   "español",
+   "castellano"
+  ],
+  "en": [
+   "English",
+   "inglés",
+   "ingles"
+  ],
+  "fr": [
+   "French",
+   "francés",
+   "frances",
+   "français"
+  ],
+  "de": [
+   "German",
+   "alemán",
+   "aleman",
+   "Deutsch"
+  ],
+  "it": [
+   "Italian",
+   "italiano"
+  ],
+  "pt": [
+   "Portuguese",
+   "portugués",
+   "portugues",
+   "português"
+  ]
+ },
+ "starters": {
+  "ES": [
+   "elpais",
+   "eldiario",
+   "20minutos",
+   "xataka",
+   "genbeta",
+   "hackernews"
+  ],
+  "MX": [
+   "eluniversal-mx",
+   "jornada",
+   "elpais-mexico",
+   "xataka-mx",
+   "hackernews"
+  ],
+  "AR": [
+   "lanacion",
+   "infobae",
+   "clarin",
+   "xataka",
+   "hackernews"
+  ],
+  "CO": [
+   "eltiempo",
+   "semana",
+   "elcolombiano",
+   "xataka-co",
+   "hackernews"
+  ],
+  "CL": [
+   "latercera",
+   "cooperativa",
+   "xataka",
+   "hackernews"
+  ],
+  "US": [
+   "nyt",
+   "npr",
+   "washingtonpost",
+   "verge",
+   "arstechnica",
+   "hackernews"
+  ],
+  "GB": [
+   "bbc",
+   "guardian",
+   "sky",
+   "bbc-tech",
+   "arstechnica",
+   "hackernews"
+  ],
+  "FR": [
+   "lemonde",
+   "franceinfo",
+   "liberation",
+   "numerama",
+   "hackernews"
+  ],
+  "DE": [
+   "tagesschau",
+   "spiegel",
+   "zeit",
+   "heise",
+   "golem"
+  ],
+  "IT": [
+   "ansa",
+   "repubblica",
+   "corriere",
+   "wired-it",
+   "hackernews"
+  ],
+  "PT": [
+   "publico-pt",
+   "rtp",
+   "observador",
+   "hackernews",
+   "verge"
+  ],
+  "BR": [
+   "folha",
+   "g1",
+   "agenciabrasil",
+   "tecnoblog",
+   "olhardigital"
+  ],
+  "es": [
+   "bbc-mundo",
+   "dw-es",
+   "france24-es",
+   "xataka",
+   "hackernews"
+  ],
+  "en": [
+   "bbc-world",
+   "aljazeera",
+   "dw-en",
+   "verge",
+   "arstechnica",
+   "hackernews"
+  ],
+  "fr": [
+   "france24-fr",
+   "lemonde",
+   "numerama",
+   "hackernews"
+  ],
+  "de": [
+   "tagesschau",
+   "dw-de",
+   "heise",
+   "golem"
+  ],
+  "it": [
+   "ansa",
+   "repubblica",
+   "wired-it",
+   "hackernews"
+  ],
+  "pt": [
+   "bbc-brasil",
+   "rtp",
+   "tecnoblog",
+   "hackernews"
+  ]
+ },
+ "sources": [
+  {
+   "key": "elpais",
+   "name": "El País",
+   "url": "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/portada",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "elpais.com"
+   ],
+   "aliases": [
+    "el pais",
+    "pais"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "elpais-economia",
+   "name": "El País Economía",
+   "url": "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/economia/portada",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "elpais.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "elpais-tecnologia",
+   "name": "El País Tecnología",
+   "url": "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/tecnologia/portada",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "elpais.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "elpais-ciencia",
+   "name": "El País Ciencia",
+   "url": "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/ciencia/portada",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "science"
+   ],
+   "site": [
+    "elpais.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "eldiario",
+   "name": "elDiario.es",
+   "url": "https://www.eldiario.es/rss/",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "eldiario.es"
+   ],
+   "aliases": [
+    "el diario",
+    "eldiario"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "20minutos",
+   "name": "20minutos",
+   "url": "https://www.20minutos.es/rss/",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "20minutos.es"
+   ],
+   "aliases": [
+    "20 minutos",
+    "veinte minutos"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "rtve",
+   "name": "RTVE Noticias",
+   "url": "https://api2.rtve.es/rss/temas_noticias.xml",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "rtve.es"
+   ],
+   "aliases": [
+    "rtve",
+    "tve",
+    "la 1",
+    "24 horas"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "elmundo",
+   "name": "El Mundo",
+   "url": "https://e00-elmundo.uecdn.es/elmundo/rss/portada.xml",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "elmundo.es"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "abc",
+   "name": "ABC",
+   "url": "https://www.abc.es/rss/2.0/portada/",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "abc.es"
+   ],
+   "aliases": [
+    "abc.es"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "lavanguardia",
+   "name": "La Vanguardia",
+   "url": "https://www.lavanguardia.com/rss/home.xml",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "lavanguardia.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "elconfidencial",
+   "name": "El Confidencial",
+   "url": "https://rss.elconfidencial.com/espana/",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "elconfidencial.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "elespanol",
+   "name": "El Español",
+   "url": "https://www.elespanol.com/rss/",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "elespanol.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "newtral",
+   "name": "Newtral",
+   "url": "https://www.newtral.es/feed/",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "newtral.es"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "antena3",
+   "name": "Antena 3 Noticias",
+   "url": "https://www.antena3.com/noticias/rss/4013050.xml",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "antena3.com"
+   ],
+   "aliases": [
+    "antena 3"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "lasexta",
+   "name": "laSexta",
+   "url": "https://www.lasexta.com/rss/351410.xml",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "lasexta.com"
+   ],
+   "aliases": [
+    "la sexta"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "cope",
+   "name": "COPE",
+   "url": "https://www.cope.es/api/es/news/rss.xml",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "cope.es"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "expansion",
+   "name": "Expansión",
+   "url": "https://e00-expansion.uecdn.es/rss/portada.xml",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "expansion.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "cincodias",
+   "name": "Cinco Días",
+   "url": "https://feeds.elpais.com/mrss-s/pages/ep/site/cincodias.elpais.com/portada",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "elpais.com"
+   ],
+   "aliases": [
+    "5 dias",
+    "cinco dias"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "eleconomista",
+   "name": "elEconomista",
+   "url": "https://www.eleconomista.es/rss/rss-seleccion-ee.php",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "eleconomista.es"
+   ],
+   "aliases": [
+    "el economista"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "marca",
+   "name": "Marca",
+   "url": "https://e00-marca.uecdn.es/rss/portada.xml",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "sport"
+   ],
+   "site": [
+    "marca.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "as",
+   "name": "AS",
+   "url": "https://feeds.as.com/mrss-s/pages/as/site/as.com/portada",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "sport"
+   ],
+   "site": [
+    "as.com"
+   ],
+   "aliases": [
+    "diario as"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "mundodeportivo",
+   "name": "Mundo Deportivo",
+   "url": "https://www.mundodeportivo.com/rss/home.xml",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "sport"
+   ],
+   "site": [
+    "mundodeportivo.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "xataka",
+   "name": "Xataka",
+   "url": "https://www.xataka.com/feedburner.xml",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "xataka.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "genbeta",
+   "name": "Genbeta",
+   "url": "https://www.genbeta.com/feedburner.xml",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "genbeta.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "hipertextual",
+   "name": "Hipertextual",
+   "url": "https://hipertextual.com/feed/",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "hipertextual.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "applesfera",
+   "name": "Applesfera",
+   "url": "https://www.applesfera.com/feedburner.xml",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "applesfera.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "microsiervos",
+   "name": "Microsiervos",
+   "url": "https://www.microsiervos.com/index.xml",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "microsiervos.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "muylinux",
+   "name": "MuyLinux",
+   "url": "https://www.muylinux.com/feed/",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "muylinux.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "mittr-es",
+   "name": "MIT Technology Review en español",
+   "url": "https://www.technologyreview.es/feed",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "technologyreview.es"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "xatakaciencia",
+   "name": "Xataka Ciencia",
+   "url": "https://www.xatakaciencia.com/feedburner.xml",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "science"
+   ],
+   "site": [
+    "xatakaciencia.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "natgeo-es",
+   "name": "National Geographic España",
+   "url": "https://www.nationalgeographic.com.es/feeds/rss.xml",
+   "lang": "es",
+   "region": "ES",
+   "topics": [
+    "science"
+   ],
+   "site": [
+    "nationalgeographic.com.es"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "eluniversal-mx",
+   "name": "El Universal (México)",
+   "url": "https://www.eluniversal.com.mx/arc/outboundfeeds/rss/?outputType=xml",
+   "lang": "es",
+   "region": "MX",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "eluniversal.com.mx"
+   ],
+   "aliases": [
+    "el universal"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "jornada",
+   "name": "La Jornada",
+   "url": "https://www.jornada.com.mx/rss/edicion.xml",
+   "lang": "es",
+   "region": "MX",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "jornada.com.mx"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "elpais-mexico",
+   "name": "El País México",
+   "url": "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/mexico/portada",
+   "lang": "es",
+   "region": "MX",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "elpais.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "expansion-mx",
+   "name": "Expansión (México)",
+   "url": "https://expansion.mx/rss",
+   "lang": "es",
+   "region": "MX",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "expansion.mx"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "elfinanciero",
+   "name": "El Financiero",
+   "url": "https://www.elfinanciero.com.mx/arc/outboundfeeds/rss/?outputType=xml",
+   "lang": "es",
+   "region": "MX",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "elfinanciero.com.mx"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "xataka-mx",
+   "name": "Xataka México",
+   "url": "https://www.xataka.com.mx/feedburner.xml",
+   "lang": "es",
+   "region": "MX",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "xataka.com.mx"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "lanacion",
+   "name": "La Nación (Argentina)",
+   "url": "https://www.lanacion.com.ar/arc/outboundfeeds/rss/?outputType=xml",
+   "lang": "es",
+   "region": "AR",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "lanacion.com.ar"
+   ],
+   "aliases": [
+    "la nacion"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "infobae",
+   "name": "Infobae",
+   "url": "https://www.infobae.com/arc/outboundfeeds/rss/",
+   "lang": "es",
+   "region": "AR",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "infobae.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "clarin",
+   "name": "Clarín",
+   "url": "https://www.clarin.com/rss/lo-ultimo/",
+   "lang": "es",
+   "region": "AR",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "clarin.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "ambito",
+   "name": "Ámbito",
+   "url": "https://www.ambito.com/rss/pages/home.xml",
+   "lang": "es",
+   "region": "AR",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "ambito.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "cronista",
+   "name": "El Cronista",
+   "url": "https://www.cronista.com/files/rss/news.xml",
+   "lang": "es",
+   "region": "AR",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "cronista.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "ole",
+   "name": "Olé",
+   "url": "https://www.ole.com.ar/rss/ultimas-noticias/",
+   "lang": "es",
+   "region": "AR",
+   "topics": [
+    "sport"
+   ],
+   "site": [
+    "ole.com.ar"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "eltiempo",
+   "name": "El Tiempo",
+   "url": "https://www.eltiempo.com/rss/colombia.xml",
+   "lang": "es",
+   "region": "CO",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "eltiempo.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "semana",
+   "name": "Semana",
+   "url": "https://www.semana.com/arc/outboundfeeds/rss/?outputType=xml",
+   "lang": "es",
+   "region": "CO",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "semana.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "elcolombiano",
+   "name": "El Colombiano",
+   "url": "https://www.elcolombiano.com/rss/inicio.xml",
+   "lang": "es",
+   "region": "CO",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "elcolombiano.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "larepublica-co",
+   "name": "La República (Colombia)",
+   "url": "https://www.larepublica.co/rss/",
+   "lang": "es",
+   "region": "CO",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "larepublica.co"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "portafolio",
+   "name": "Portafolio",
+   "url": "https://www.portafolio.co/rss/economia.xml",
+   "lang": "es",
+   "region": "CO",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "portafolio.co"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "xataka-co",
+   "name": "Xataka Colombia",
+   "url": "https://www.xataka.com.co/feedburner.xml",
+   "lang": "es",
+   "region": "CO",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "xataka.com.co"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "latercera",
+   "name": "La Tercera",
+   "url": "https://www.latercera.com/arc/outboundfeeds/rss/?outputType=xml",
+   "lang": "es",
+   "region": "CL",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "latercera.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "cooperativa",
+   "name": "Cooperativa",
+   "url": "https://www.cooperativa.cl/noticias/site/tax/port/all/rss_3___1.xml",
+   "lang": "es",
+   "region": "CL",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "cooperativa.cl"
+   ],
+   "aliases": [
+    "radio cooperativa"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "df",
+   "name": "Diario Financiero",
+   "url": "https://www.df.cl/noticias/site/list/port/rss.xml",
+   "lang": "es",
+   "region": "CL",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "df.cl"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "nyt",
+   "name": "The New York Times",
+   "url": "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml",
+   "lang": "en",
+   "region": "US",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "nytimes.com"
+   ],
+   "aliases": [
+    "new york times",
+    "nyt"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "npr",
+   "name": "NPR",
+   "url": "https://feeds.npr.org/1001/rss.xml",
+   "lang": "en",
+   "region": "US",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "npr.org"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "washingtonpost",
+   "name": "The Washington Post",
+   "url": "https://feeds.washingtonpost.com/rss/national",
+   "lang": "en",
+   "region": "US",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "washingtonpost.com"
+   ],
+   "aliases": [
+    "washington post"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "cbs",
+   "name": "CBS News",
+   "url": "https://www.cbsnews.com/latest/rss/main",
+   "lang": "en",
+   "region": "US",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "cbsnews.com"
+   ],
+   "aliases": [
+    "cbs"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "nbc",
+   "name": "NBC News",
+   "url": "https://feeds.nbcnews.com/nbcnews/public/news",
+   "lang": "en",
+   "region": "US",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "nbcnews.com"
+   ],
+   "aliases": [
+    "nbc"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "fox",
+   "name": "Fox News",
+   "url": "https://moxie.foxnews.com/google-publisher/latest.xml",
+   "lang": "en",
+   "region": "US",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "foxnews.com"
+   ],
+   "aliases": [
+    "fox"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "cnn",
+   "name": "CNN",
+   "url": "http://rss.cnn.com/rss/edition.rss",
+   "lang": "en",
+   "region": "US",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "cnn.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "cnbc",
+   "name": "CNBC",
+   "url": "https://www.cnbc.com/id/100003114/device/rss/rss.html",
+   "lang": "en",
+   "region": "US",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "cnbc.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "wsj-world",
+   "name": "The Wall Street Journal (world)",
+   "url": "https://feeds.a.dj.com/rss/RSSWorldNews.xml",
+   "lang": "en",
+   "region": "US",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "wsj.com"
+   ],
+   "aliases": [
+    "wall street journal",
+    "wsj"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "bbc",
+   "name": "BBC News",
+   "url": "https://feeds.bbci.co.uk/news/rss.xml",
+   "lang": "en",
+   "region": "GB",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "bbc.co.uk",
+    "bbc.com"
+   ],
+   "aliases": [
+    "bbc"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "guardian",
+   "name": "The Guardian",
+   "url": "https://www.theguardian.com/uk/rss",
+   "lang": "en",
+   "region": "GB",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "theguardian.com"
+   ],
+   "aliases": [
+    "guardian"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "independent",
+   "name": "The Independent",
+   "url": "https://www.independent.co.uk/news/uk/rss",
+   "lang": "en",
+   "region": "GB",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "independent.co.uk"
+   ],
+   "aliases": [
+    "independent"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "sky",
+   "name": "Sky News",
+   "url": "https://feeds.skynews.com/feeds/rss/home.xml",
+   "lang": "en",
+   "region": "GB",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "news.sky.com",
+    "sky.com"
+   ],
+   "aliases": [
+    "sky"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "telegraph",
+   "name": "The Telegraph",
+   "url": "https://www.telegraph.co.uk/rss.xml",
+   "lang": "en",
+   "region": "GB",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "telegraph.co.uk"
+   ],
+   "aliases": [
+    "telegraph"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "ft",
+   "name": "Financial Times",
+   "url": "https://www.ft.com/rss/home/international",
+   "lang": "en",
+   "region": "GB",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "ft.com"
+   ],
+   "aliases": [
+    "ft"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "economist",
+   "name": "The Economist",
+   "url": "https://www.economist.com/latest/rss.xml",
+   "lang": "en",
+   "region": "GB",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "economist.com"
+   ],
+   "aliases": [
+    "economist"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "guardian-business",
+   "name": "The Guardian Business",
+   "url": "https://www.theguardian.com/business/rss",
+   "lang": "en",
+   "region": "GB",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "theguardian.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "bbc-sport",
+   "name": "BBC Sport",
+   "url": "https://feeds.bbci.co.uk/sport/rss.xml",
+   "lang": "en",
+   "region": "GB",
+   "topics": [
+    "sport"
+   ],
+   "site": [
+    "bbc.co.uk",
+    "bbc.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "guardian-sport",
+   "name": "The Guardian Sport",
+   "url": "https://www.theguardian.com/sport/rss",
+   "lang": "en",
+   "region": "GB",
+   "topics": [
+    "sport"
+   ],
+   "site": [
+    "theguardian.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "guardian-science",
+   "name": "The Guardian Science",
+   "url": "https://www.theguardian.com/science/rss",
+   "lang": "en",
+   "region": "GB",
+   "topics": [
+    "science"
+   ],
+   "site": [
+    "theguardian.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "bbc-tech",
+   "name": "BBC Technology",
+   "url": "https://feeds.bbci.co.uk/news/technology/rss.xml",
+   "lang": "en",
+   "region": "GB",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "bbc.co.uk",
+    "bbc.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "guardian-tech",
+   "name": "The Guardian Technology",
+   "url": "https://www.theguardian.com/technology/rss",
+   "lang": "en",
+   "region": "GB",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "theguardian.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "lemonde",
+   "name": "Le Monde",
+   "url": "https://www.lemonde.fr/rss/une.xml",
+   "lang": "fr",
+   "region": "FR",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "lemonde.fr"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "franceinfo",
+   "name": "franceinfo",
+   "url": "https://www.francetvinfo.fr/titres.rss",
+   "lang": "fr",
+   "region": "FR",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "francetvinfo.fr",
+    "franceinfo.fr"
+   ],
+   "aliases": [
+    "france info"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "liberation",
+   "name": "Libération",
+   "url": "https://www.liberation.fr/arc/outboundfeeds/rss/?outputType=xml",
+   "lang": "fr",
+   "region": "FR",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "liberation.fr"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "20minutes",
+   "name": "20 Minutes",
+   "url": "https://www.20minutes.fr/feeds/rss-une.xml",
+   "lang": "fr",
+   "region": "FR",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "20minutes.fr"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "numerama",
+   "name": "Numerama",
+   "url": "https://www.numerama.com/feed/",
+   "lang": "fr",
+   "region": "FR",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "numerama.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "zdnet-fr",
+   "name": "ZDNet France",
+   "url": "https://www.zdnet.fr/feeds/rss/actualites/",
+   "lang": "fr",
+   "region": "FR",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "zdnet.fr"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "tagesschau",
+   "name": "tagesschau",
+   "url": "https://www.tagesschau.de/xml/rss2",
+   "lang": "de",
+   "region": "DE",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "tagesschau.de"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "spiegel",
+   "name": "Der Spiegel",
+   "url": "https://www.spiegel.de/schlagzeilen/index.rss",
+   "lang": "de",
+   "region": "DE",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "spiegel.de"
+   ],
+   "aliases": [
+    "spiegel"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "zeit",
+   "name": "Die Zeit",
+   "url": "https://newsfeed.zeit.de/index",
+   "lang": "de",
+   "region": "DE",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "zeit.de"
+   ],
+   "aliases": [
+    "zeit"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "faz",
+   "name": "FAZ",
+   "url": "https://www.faz.net/rss/aktuell/",
+   "lang": "de",
+   "region": "DE",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "faz.net"
+   ],
+   "aliases": [
+    "frankfurter allgemeine"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "sz",
+   "name": "Süddeutsche Zeitung",
+   "url": "https://rss.sueddeutsche.de/rss/Topthemen",
+   "lang": "de",
+   "region": "DE",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "sueddeutsche.de"
+   ],
+   "aliases": [
+    "sueddeutsche"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "handelsblatt",
+   "name": "Handelsblatt",
+   "url": "https://www.handelsblatt.com/contentexport/feed/top-themen",
+   "lang": "de",
+   "region": "DE",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "handelsblatt.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "heise",
+   "name": "heise online",
+   "url": "https://www.heise.de/rss/heise-atom.xml",
+   "lang": "de",
+   "region": "DE",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "heise.de"
+   ],
+   "aliases": [
+    "heise"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "golem",
+   "name": "Golem.de",
+   "url": "https://www.golem.de/rss.php?feed=RSS2.0",
+   "lang": "de",
+   "region": "DE",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "golem.de"
+   ],
+   "aliases": [
+    "golem"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "t3n",
+   "name": "t3n",
+   "url": "https://t3n.de/rss.xml",
+   "lang": "de",
+   "region": "DE",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "t3n.de"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "ansa",
+   "name": "ANSA",
+   "url": "https://www.ansa.it/sito/ansait_rss.xml",
+   "lang": "it",
+   "region": "IT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "ansa.it"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "repubblica",
+   "name": "la Repubblica",
+   "url": "https://www.repubblica.it/rss/homepage/rss2.0.xml",
+   "lang": "it",
+   "region": "IT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "repubblica.it"
+   ],
+   "aliases": [
+    "repubblica"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "corriere",
+   "name": "Corriere della Sera",
+   "url": "https://www.corriere.it/rss/homepage.xml",
+   "lang": "it",
+   "region": "IT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "corriere.it"
+   ],
+   "aliases": [
+    "corriere"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "sole24ore",
+   "name": "Il Sole 24 Ore",
+   "url": "https://www.ilsole24ore.com/rss/italia.xml",
+   "lang": "it",
+   "region": "IT",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "ilsole24ore.com"
+   ],
+   "aliases": [
+    "sole 24 ore"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "gazzetta",
+   "name": "La Gazzetta dello Sport",
+   "url": "https://www.gazzetta.it/rss/home.xml",
+   "lang": "it",
+   "region": "IT",
+   "topics": [
+    "sport"
+   ],
+   "site": [
+    "gazzetta.it"
+   ],
+   "aliases": [
+    "gazzetta"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "wired-it",
+   "name": "Wired Italia",
+   "url": "https://www.wired.it/feed/rss",
+   "lang": "it",
+   "region": "IT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "wired.it"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "publico-pt",
+   "name": "Público (Portugal)",
+   "url": "https://feeds.feedburner.com/PublicoRSS",
+   "lang": "pt",
+   "region": "PT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "publico.pt"
+   ],
+   "aliases": [
+    "publico"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "rtp",
+   "name": "RTP Notícias",
+   "url": "https://www.rtp.pt/noticias/rss",
+   "lang": "pt",
+   "region": "PT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "rtp.pt"
+   ],
+   "aliases": [
+    "rtp"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "observador",
+   "name": "Observador",
+   "url": "https://observador.pt/feed/",
+   "lang": "pt",
+   "region": "PT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "observador.pt"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "eco",
+   "name": "ECO",
+   "url": "https://eco.sapo.pt/feed/",
+   "lang": "pt",
+   "region": "PT",
+   "topics": [
+    "economy"
+   ],
+   "site": [
+    "eco.sapo.pt",
+    "sapo.pt"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "record",
+   "name": "Record",
+   "url": "https://www.record.pt/rss",
+   "lang": "pt",
+   "region": "PT",
+   "topics": [
+    "sport"
+   ],
+   "site": [
+    "record.pt"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "folha",
+   "name": "Folha de S.Paulo",
+   "url": "https://feeds.folha.uol.com.br/emcimadahora/rss091.xml",
+   "lang": "pt",
+   "region": "BR",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "folha.uol.com.br",
+    "uol.com.br"
+   ],
+   "aliases": [
+    "folha"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "g1",
+   "name": "g1",
+   "url": "https://g1.globo.com/rss/g1/",
+   "lang": "pt",
+   "region": "BR",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "globo.com"
+   ],
+   "aliases": [
+    "globo"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "estadao",
+   "name": "Estadão",
+   "url": "https://www.estadao.com.br/arc/outboundfeeds/feeds/rss/sections/ultimas/?outputType=xml",
+   "lang": "pt",
+   "region": "BR",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "estadao.com.br"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "agenciabrasil",
+   "name": "Agência Brasil",
+   "url": "https://agenciabrasil.ebc.com.br/rss/ultimasnoticias/feed.xml",
+   "lang": "pt",
+   "region": "BR",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "ebc.com.br"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "ge",
+   "name": "ge (Globo Esporte)",
+   "url": "https://ge.globo.com/rss/ge/",
+   "lang": "pt",
+   "region": "BR",
+   "topics": [
+    "sport"
+   ],
+   "site": [
+    "globo.com"
+   ],
+   "aliases": [
+    "globo esporte"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "tecnoblog",
+   "name": "Tecnoblog",
+   "url": "https://tecnoblog.net/feed/",
+   "lang": "pt",
+   "region": "BR",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "tecnoblog.net"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "olhardigital",
+   "name": "Olhar Digital",
+   "url": "https://olhardigital.com.br/feed/",
+   "lang": "pt",
+   "region": "BR",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "olhardigital.com.br"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "bbc-world",
+   "name": "BBC World",
+   "url": "https://feeds.bbci.co.uk/news/world/rss.xml",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "bbc.co.uk",
+    "bbc.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "bbc-mundo",
+   "name": "BBC Mundo",
+   "url": "https://feeds.bbci.co.uk/mundo/rss.xml",
+   "lang": "es",
+   "region": "INT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "bbc.co.uk",
+    "bbc.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "bbc-brasil",
+   "name": "BBC News Brasil",
+   "url": "https://feeds.bbci.co.uk/portuguese/rss.xml",
+   "lang": "pt",
+   "region": "INT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "bbc.co.uk",
+    "bbc.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "dw-en",
+   "name": "DW (English)",
+   "url": "https://rss.dw.com/rdf/rss-en-all",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "dw.com"
+   ],
+   "aliases": [
+    "dw",
+    "deutsche welle"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "dw-es",
+   "name": "DW (español)",
+   "url": "https://rss.dw.com/rdf/rss-sp-all",
+   "lang": "es",
+   "region": "INT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "dw.com"
+   ],
+   "aliases": [
+    "dw",
+    "deutsche welle"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "dw-de",
+   "name": "DW (Deutsch)",
+   "url": "https://rss.dw.com/xml/rss-de-all",
+   "lang": "de",
+   "region": "INT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "dw.com"
+   ],
+   "aliases": [
+    "dw",
+    "deutsche welle"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "france24-en",
+   "name": "France 24 (English)",
+   "url": "https://www.france24.com/en/rss",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "france24.com"
+   ],
+   "aliases": [
+    "france 24"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "france24-es",
+   "name": "France 24 (español)",
+   "url": "https://www.france24.com/es/rss",
+   "lang": "es",
+   "region": "INT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "france24.com"
+   ],
+   "aliases": [
+    "france 24"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "france24-fr",
+   "name": "France 24 (français)",
+   "url": "https://www.france24.com/fr/rss",
+   "lang": "fr",
+   "region": "INT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "france24.com"
+   ],
+   "aliases": [
+    "france 24"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "aljazeera",
+   "name": "Al Jazeera English",
+   "url": "https://www.aljazeera.com/xml/rss/all.xml",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "aljazeera.com"
+   ],
+   "aliases": [
+    "al jazeera"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "euronews",
+   "name": "Euronews",
+   "url": "https://www.euronews.com/rss",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "euronews.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "euronews-es",
+   "name": "Euronews (español)",
+   "url": "https://es.euronews.com/rss",
+   "lang": "es",
+   "region": "INT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "euronews.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "un-news",
+   "name": "UN News",
+   "url": "https://news.un.org/feed/subscribe/en/news/all/rss.xml",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "un.org"
+   ],
+   "aliases": [
+    "naciones unidas",
+    "united nations",
+    "onu"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "un-news-es",
+   "name": "Noticias ONU",
+   "url": "https://news.un.org/feed/subscribe/es/news/all/rss.xml",
+   "lang": "es",
+   "region": "INT",
+   "topics": [
+    "general"
+   ],
+   "site": [
+    "un.org"
+   ],
+   "aliases": [
+    "onu"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "hackernews",
+   "name": "Hacker News",
+   "url": "https://news.ycombinator.com/rss",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "news.ycombinator.com"
+   ],
+   "aliases": [
+    "hn",
+    "ycombinator"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "verge",
+   "name": "The Verge",
+   "url": "https://www.theverge.com/rss/index.xml",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "theverge.com"
+   ],
+   "aliases": [
+    "verge"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "arstechnica",
+   "name": "Ars Technica",
+   "url": "https://feeds.arstechnica.com/arstechnica/index",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "arstechnica.com"
+   ],
+   "aliases": [
+    "ars"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "mittr",
+   "name": "MIT Technology Review",
+   "url": "https://www.technologyreview.com/feed/",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "technologyreview.com"
+   ],
+   "aliases": [
+    "technology review"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "wired",
+   "name": "Wired",
+   "url": "https://www.wired.com/feed/rss",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "wired.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "techcrunch",
+   "name": "TechCrunch",
+   "url": "https://techcrunch.com/feed/",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "techcrunch.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "engadget",
+   "name": "Engadget",
+   "url": "https://www.engadget.com/rss.xml",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "engadget.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "openai",
+   "name": "OpenAI News",
+   "url": "https://openai.com/news/rss.xml",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "openai.com"
+   ],
+   "aliases": [
+    "openai blog"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "google-ai",
+   "name": "Google AI blog",
+   "url": "https://blog.google/technology/ai/rss/",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "blog.google"
+   ],
+   "aliases": [
+    "google ai"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "google-research",
+   "name": "Google Research blog",
+   "url": "https://research.google/blog/rss/",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "research.google"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "deepmind",
+   "name": "Google DeepMind blog",
+   "url": "https://deepmind.google/blog/rss.xml",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "deepmind.google"
+   ],
+   "aliases": [
+    "deepmind"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "huggingface",
+   "name": "Hugging Face blog",
+   "url": "https://huggingface.co/blog/feed.xml",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "huggingface.co"
+   ],
+   "aliases": [
+    "hugging face"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "importai",
+   "name": "Import AI",
+   "url": "https://importai.substack.com/feed",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "importai.substack.com",
+    "jack-clark.net"
+   ],
+   "aliases": [
+    "jack clark"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "simonwillison",
+   "name": "Simon Willison's Weblog",
+   "url": "https://simonwillison.net/atom/everything/",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "simonwillison.net"
+   ],
+   "aliases": [
+    "simon willison"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "lastweekinai",
+   "name": "Last Week in AI",
+   "url": "https://lastweekin.ai/feed",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "lastweekin.ai"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "bair",
+   "name": "Berkeley AI Research blog",
+   "url": "https://bair.berkeley.edu/blog/feed.xml",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "berkeley.edu"
+   ],
+   "aliases": [
+    "bair"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "nvidia",
+   "name": "NVIDIA blog",
+   "url": "https://blogs.nvidia.com/feed/",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "tech"
+   ],
+   "site": [
+    "nvidia.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "nature",
+   "name": "Nature",
+   "url": "https://www.nature.com/nature.rss",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "science"
+   ],
+   "site": [
+    "nature.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "sciencedaily",
+   "name": "ScienceDaily",
+   "url": "https://www.sciencedaily.com/rss/all.xml",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "science"
+   ],
+   "site": [
+    "sciencedaily.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "newscientist",
+   "name": "New Scientist",
+   "url": "https://www.newscientist.com/feed/home/",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "science"
+   ],
+   "site": [
+    "newscientist.com"
+   ],
+   "aliases": [],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "quanta",
+   "name": "Quanta Magazine",
+   "url": "https://www.quantamagazine.org/feed/",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "science"
+   ],
+   "site": [
+    "quantamagazine.org"
+   ],
+   "aliases": [
+    "quanta"
+   ],
+   "checked": "2026-12-08"
+  },
+  {
+   "key": "nasa",
+   "name": "NASA news",
+   "url": "https://www.nasa.gov/news-release/feed/",
+   "lang": "en",
+   "region": "INT",
+   "topics": [
+    "science"
+   ],
+   "site": [
+    "nasa.gov"
+   ],
+   "aliases": [
+    "nasa"
+   ],
+   "checked": "2026-12-08"
+  }
+ ],
+ "topics": {
+  "general": {
+   "names": {
+    "es": "General",
+    "en": "General",
+    "fr": "Général",
+    "de": "Allgemein",
+    "it": "Generale",
+    "pt": "Geral"
+   },
+   "aliases": [
+    "general",
+    "portada",
+    "front page",
+    "headlines",
+    "titulares",
+    "actualidad",
+    "noticias"
+   ],
+   "words": []
+  },
+  "tech": {
+   "names": {
+    "es": "Tecnología e IA",
+    "en": "Technology and AI",
+    "fr": "Technologie et IA",
+    "de": "Technik und KI",
+    "it": "Tecnologia e IA",
+    "pt": "Tecnologia e IA"
+   },
+   "aliases": [
+    "tecnologia",
+    "tecnología",
+    "tecnologia e ia",
+    "tecnología e ia",
+    "tech",
+    "technology",
+    "technology and ai",
+    "ia",
+    "ai",
+    "inteligencia artificial",
+    "artificial intelligence",
+    "informatica",
+    "informática",
+    "ciencia y tecnologia",
+    "technologie",
+    "technik",
+    "ki",
+    "tecnologia e ia"
+   ],
+   "words": [
+    "tecnologia",
+    "tecnológica",
+    "tecnologico",
+    "technology",
+    "tech",
+    "ia",
+    "ai",
+    "inteligencia artificial",
+    "artificial intelligence",
+    "intelligence artificielle",
+    "kunstliche intelligenz",
+    "ki",
+    "openai",
+    "anthropic",
+    "chatgpt",
+    "gemini",
+    "claude",
+    "copilot",
+    "llm",
+    "deepmind",
+    "nvidia",
+    "chip",
+    "chips",
+    "semiconductores",
+    "semiconductor",
+    "semiconductors",
+    "software",
+    "hardware",
+    "apple",
+    "iphone",
+    "android",
+    "google",
+    "microsoft",
+    "meta",
+    "amazon",
+    "tesla",
+    "spacex",
+    "robot",
+    "robots",
+    "robotica",
+    "ciberseguridad",
+    "cybersecurity",
+    "ciberataque",
+    "cyberattack",
+    "hackers",
+    "hacker",
+    "algoritmo",
+    "algorithm",
+    "startup",
+    "startups",
+    "smartphone",
+    "movil",
+    "internet",
+    "redes sociales",
+    "social media",
+    "datos",
+    "data center",
+    "centro de datos",
+    "quantum",
+    "cuantica",
+    "cuantico",
+    "linux",
+    "videojuegos",
+    "videogames",
+    "gaming",
+    "app",
+    "apps"
+   ]
+  },
+  "economy": {
+   "names": {
+    "es": "Economía",
+    "en": "Economy",
+    "fr": "Économie",
+    "de": "Wirtschaft",
+    "it": "Economia",
+    "pt": "Economia"
+   },
+   "aliases": [
+    "economia",
+    "economía",
+    "economy",
+    "business",
+    "negocios",
+    "finanzas",
+    "finance",
+    "mercados",
+    "markets",
+    "bolsa",
+    "économie",
+    "wirtschaft"
+   ],
+   "words": [
+    "economia",
+    "economy",
+    "economic",
+    "economica",
+    "inflacion",
+    "inflation",
+    "ipc",
+    "pib",
+    "gdp",
+    "bolsa",
+    "ibex",
+    "stocks",
+    "markets",
+    "mercados",
+    "wall street",
+    "nasdaq",
+    "dow jones",
+    "euribor",
+    "hipoteca",
+    "hipotecas",
+    "mortgage",
+    "bce",
+    "ecb",
+    "fed",
+    "tipos de interes",
+    "interest rates",
+    "paro",
+    "desempleo",
+    "unemployment",
+    "empleo",
+    "jobs",
+    "salario",
+    "salarios",
+    "wages",
+    "impuestos",
+    "taxes",
+    "tax",
+    "aranceles",
+    "tariffs",
+    "presupuestos",
+    "budget",
+    "deuda",
+    "debt",
+    "banco",
+    "bancos",
+    "bank",
+    "banks",
+    "empresa",
+    "empresas",
+    "beneficios",
+    "profits",
+    "pensiones",
+    "pensions",
+    "vivienda",
+    "housing",
+    "petroleo",
+    "oil",
+    "dolar",
+    "euro",
+    "bitcoin"
+   ]
+  },
+  "sport": {
+   "names": {
+    "es": "Deportes",
+    "en": "Sport",
+    "fr": "Sport",
+    "de": "Sport",
+    "it": "Sport",
+    "pt": "Desporto"
+   },
+   "aliases": [
+    "deportes",
+    "deporte",
+    "sport",
+    "sports",
+    "futbol",
+    "fútbol",
+    "football",
+    "soccer",
+    "esporte",
+    "esportes",
+    "desporto"
+   ],
+   "words": [
+    "futbol",
+    "football",
+    "soccer",
+    "liga",
+    "laliga",
+    "champions",
+    "premier league",
+    "mundial",
+    "world cup",
+    "gol",
+    "goles",
+    "goal",
+    "real madrid",
+    "barcelona",
+    "barca",
+    "atletico",
+    "baloncesto",
+    "basketball",
+    "nba",
+    "tenis",
+    "tennis",
+    "alcaraz",
+    "nadal",
+    "formula 1",
+    "f1",
+    "alonso",
+    "motogp",
+    "ciclismo",
+    "cycling",
+    "tour de francia",
+    "olimpicos",
+    "olympics",
+    "seleccion",
+    "entrenador",
+    "coach",
+    "partido",
+    "match"
+   ]
+  },
+  "science": {
+   "names": {
+    "es": "Ciencia",
+    "en": "Science",
+    "fr": "Science",
+    "de": "Wissenschaft",
+    "it": "Scienza",
+    "pt": "Ciência"
+   },
+   "aliases": [
+    "ciencia",
+    "ciencias",
+    "science",
+    "salud",
+    "health",
+    "espacio",
+    "space",
+    "clima",
+    "climate",
+    "wissenschaft",
+    "scienza",
+    "ciencia y salud"
+   ],
+   "words": [
+    "ciencia",
+    "science",
+    "cientificos",
+    "scientists",
+    "investigacion",
+    "research",
+    "estudio",
+    "study",
+    "nasa",
+    "esa",
+    "espacio",
+    "space",
+    "planeta",
+    "planet",
+    "luna",
+    "moon",
+    "marte",
+    "mars",
+    "clima",
+    "climate",
+    "cambio climatico",
+    "climate change",
+    "vacuna",
+    "vaccine",
+    "cancer",
+    "salud",
+    "health",
+    "genetica",
+    "genetics",
+    "fisica",
+    "physics",
+    "telescopio",
+    "telescope",
+    "dinosaurio",
+    "dinosaur",
+    "evolucion",
+    "evolution"
+   ]
+  }
+ },
+ "default_sections": [
+  "general",
+  "tech"
+ ]
+}
