@@ -1175,8 +1175,31 @@ class Screen:
 
 # --- Entry points ----------------------------------------------------------------------
 
+def owner_gone():
+    """True when FALKEN_VIEW_OWNER names a process (a pid) that no longer exists. A headless view is started
+    apart, nobody's child, so nothing else ends it when whoever wanted it (a test, a script) is gone."""
+    try:
+        pid = int(os.environ.get("FALKEN_VIEW_OWNER", ""))
+    except ValueError:
+        return False
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    try:  # a zombie is gone too, only not yet reaped
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+            return fh.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except (OSError, IndexError):
+        return False
+
+
 def run_headless(app_name, source):
-    """No terminal: hold the lock and keep calling the capability until the request goes."""
+    """No terminal: hold the lock and keep calling the capability until the request goes, or
+    until the process named in FALKEN_VIEW_OWNER does (a headless view never outlives its caller)."""
     def stop(signum, frame_):
         raise Quit()
     for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
@@ -1184,7 +1207,7 @@ def run_headless(app_name, source):
     try:
         while True:
             req = host.read_view_request(app_name)
-            if req is None or req.get("close"):
+            if req is None or req.get("close") or owner_gone():
                 return 0
             source.fetch(req)
             time.sleep(POLL)

@@ -384,6 +384,27 @@ class AppTest(unittest.TestCase):
         os.unlink(host.view_request_path("demo"))
         self.assertEqual(p.wait(timeout=5), 0)
 
+    def test_headless_exits_when_its_owner_is_gone(self):
+        self.request("doc", name="alpha")
+        owner = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.procs.append(owner)
+        old = os.environ.get("FALKEN_VIEW_OWNER")
+        os.environ["FALKEN_VIEW_OWNER"] = str(owner.pid)
+        try:
+            p = self.spawn_cmd("--headless", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        finally:
+            if old is None:
+                del os.environ["FALKEN_VIEW_OWNER"]
+            else:
+                os.environ["FALKEN_VIEW_OWNER"] = old
+        self.assertTrue(self.wait_for(lambda: host.view_alive("demo")))
+        time.sleep(0.8)
+        self.assertIsNone(p.poll())  # the owner lives: so does the view
+        owner.kill()
+        owner.wait()
+        self.assertEqual(p.wait(timeout=5), 0)
+        self.assertFalse(host.view_alive("demo"))
+
     # --- the interactive program under a pseudo-terminal -----------------------
 
     def start_tty(self, rows_=24, cols=80):
