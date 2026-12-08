@@ -399,6 +399,160 @@ class SafetyTest(Sandbox):
         self.assertEqual((line["event"], line["added"], line["skipped"], line["format"]), ("import", 2, 1, "2.1"))
 
 
+IPHONE = ("BEGIN:VCARD\r\nVERSION:3.0\r\nN:Ruiz;Pedro;;;\r\nFN:Pedro Ruiz\r\nitem1.EMAIL;type=INTERNET;type=pref:pedro@example.com\r\n"
+          "item1.X-ABLabel:_$!<Work>!$_\r\nitem2.TEL:+34 600 000 001\r\nitem2.X-ABLabel:other\r\n"
+          "PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQ\r\n"
+          " ERMTFBUVFQwPFxgWFBgSFBUU/9sAQwEDBAQFBAUJBQUJFA0LDRQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\r\n"
+          "END:VCARD\r\n")
+ANDROID_8BIT = ("BEGIN:VCARD\r\nVERSION:2.1\r\nN;CHARSET=ISO-8859-1:Mu\xf1oz;Mar\xeda;;;\r\nFN;CHARSET=ISO-8859-1:Mar\xeda Mu\xf1oz\r\n"
+                "TEL;CELL:+34 611 000 111\r\nPHOTO;ENCODING=BASE64;JPEG:/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAMCAgMCAgMDAwME\r\n"
+                " BAMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsL\r\n\r\nEND:VCARD\r\n")
+THUNDERBIRD = ("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Zo\xe9 Vidal\r\nN:Vidal;Zo\xe9;;;\r\nEMAIL;TYPE=work:zoe@example.net\r\n"
+               "ORG:Acme;R&D\r\nX-MOZILLA-HTML:FALSE\r\nUID:tb-1\r\nEND:VCARD\r\n")
+
+
+class RoundTripTest(Sandbox):
+    def put_bytes(self, raw):
+        os.makedirs(self.env["CONTACTS_DIR"], exist_ok=True)
+        with open(os.path.join(self.env["CONTACTS_DIR"], "contacts.vcf"), "wb") as fh:
+            fh.write(raw)
+
+    def test_photo_groups_and_unknown_fields_survive_a_change(self):
+        self.put(IPHONE + THUNDERBIRD)
+        self.good("contacts.change", contact="Pedro", note="x")
+        text = self.vcf()
+        self.assertIn("PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQ", text)
+        self.assertIn("item1.EMAIL;type=INTERNET;type=pref:pedro@example.com", text)
+        self.assertIn("item1.X-ABLabel:_$!<Work>!$_", text)
+        self.assertIn("X-MOZILLA-HTML:FALSE", text)
+        # the photo's bytes are the same after the folding and unfolding
+        want = "".join(x[1:] if x[:1] == " " else x for x in IPHONE.split("\r\n")[8:10]).split(":", 1)[1]
+        cards = contacts_app.parse_vcards(text)[0]
+        got = [v for n, _, v in cards[0]["props"] if n == "PHOTO"][0]
+        self.assertEqual(got, want)
+
+    def test_8_bit_files_by_their_charset_or_windows_1252(self):
+        self.put_bytes((ANDROID_8BIT + THUNDERBIRD).encode("latin-1"))
+        d = self.good("contacts.get", contact="Maria Munoz").data
+        self.assertEqual(d["name"], "María Muñoz")
+        self.assertEqual(self.good("contacts.get", contact="zoe").data["name"], "Zoé Vidal")
+        self.good("contacts.change", contact="zoe", phone="600 000 000")
+        raw = pathlib.Path(self.env["CONTACTS_DIR"], "contacts.vcf").read_bytes()
+        raw.decode("utf-8")  # written as UTF-8 now
+        self.assertIn("María Muñoz".encode(), raw)
+        self.assertIn(b"ENCODING=b", raw)
+
+    def test_import_keeps_the_photo_and_renumbers_groups_in_a_merge(self):
+        self.put(IPHONE)
+        path = os.path.join(self.home, "in.vcf")
+        pathlib.Path(path).write_text(IPHONE.replace("pedro@example.com", "pedro@other.example").replace(
+            "+34 600 000 001", "+34 600 000 009"), newline="")
+        a = self.good("contacts.find", words="pedro").data["people"][0]["id"]
+        r = self.good("contacts.import", file="in.vcf")  # another email: a second Pedro
+        self.assertEqual(r.data["added"], 1)
+        ids = [p["id"] for p in self.good("contacts.find", words="pedro").data["people"]]
+        b = next(i for i in ids if i != a)
+        self.sure("contacts.merge", contact=a, other=b)
+        text = self.vcf()
+        self.assertEqual(text.count("BEGIN:VCARD"), 1)
+        self.assertIn("item3.EMAIL", text)  # the second card's item1 came over as the next free number
+        self.assertIn("item3.X-ABLabel", text)
+        self.assertEqual(text.count("PHOTO;ENCODING=b"), 1)
+
+    def test_a_label_without_what_it_labels_is_not_left_behind(self):
+        self.put(IPHONE)
+        path = os.path.join(self.home, "in.vcf")
+        pathlib.Path(path).write_text(IPHONE.replace("+34 600 000 001", "+34 600 000 009"), newline="")
+        self.good("contacts.import", file="in.vcf")  # the same email: joins; the same email's label is not repeated
+        text = self.vcf()
+        self.assertEqual(text.count("X-ABLabel:_$!<Work>!$_"), 1)
+        self.assertEqual(text.count("pedro@example.com"), 1)
+        self.assertEqual(text.count("BEGIN:VCARD"), 1)
+
+
+class LimitsTest(Sandbox):
+    def test_a_file_too_big_to_read_back_is_refused(self):
+        self.ana()
+        old = contacts_app.MAX_FILE
+        contacts_app.MAX_FILE = 1500
+        try:
+            r = contacts_app.add("Pedro", note="word " * 300)
+            self.assertEqual(r.code, "TOO_BIG")
+            r = contacts_app.add("Pedro", email="pedro@example.com")
+            self.assertTrue(r.ok)
+        finally:
+            contacts_app.MAX_FILE = old
+        self.assertEqual(self.vcf().count("BEGIN:VCARD"), 2)
+        # a file this application wrote, bigger than it would read today, can still be copied and put back
+        contacts_app.MAX_FILE = 100
+        try:
+            contacts_app.keep_version()
+        finally:
+            contacts_app.MAX_FILE = old
+
+    def test_versions_stay_under_their_cap(self):
+        old = contacts_app.MAX_VERSION_BYTES
+        contacts_app.MAX_VERSION_BYTES = 6000
+        try:
+            self.ana()
+            for i in range(12):
+                contacts_app.change("Ana", note=f"note {i} " + "x" * 300)
+        finally:
+            contacts_app.MAX_VERSION_BYTES = old
+        folder = os.path.join(self.env["CONTACTS_DIR"], ".versions")
+        sizes = [os.path.getsize(os.path.join(folder, f)) for f in os.listdir(folder)]
+        self.assertLessEqual(sum(sizes), 6000 + max(sizes))
+        self.assertLess(len(sizes), 12)
+
+    def test_2000_cards_import_in_seconds(self):
+        import time
+        cards = "".join(f"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u{i}\r\nFN:Person {i} Name{i % 50}\r\n"
+                        f"EMAIL:p{i}@example.com\r\nTEL:600 {i:06d}\r\nEND:VCARD\r\n" for i in range(2000))
+        pathlib.Path(self.home, "big.vcf").write_text(cards, newline="")
+        t0 = time.time()
+        r = contacts_app.import_vcard("big.vcf")
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertEqual(r.data["added"], 2000)
+        r = contacts_app.import_vcard("big.vcf")  # and again: all there already
+        self.assertEqual(r.data["same"], 2000)
+        self.assertLess(time.time() - t0, 5)
+
+    def test_a_card_over_its_size_is_left_out_of_an_import(self):
+        big = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Huge\r\nNOTE:" + "x" * (contacts_app.MAX_CARD + 10) + "\r\nEND:VCARD\r\n"
+        pathlib.Path(self.home, "big.vcf").write_text(big + THREE_0, newline="")
+        r = contacts_app.import_vcard("big.vcf")
+        self.assertEqual((r.data["added"], r.data["skipped"]), (1, 1))
+
+    def test_long_folded_values_parse_fast(self):
+        import time
+        photo = "PHOTO;ENCODING=b:" + "A" * 3_000_000
+        card = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Pic\r\n" + contacts_app.fold_line(photo) + "\r\nEND:VCARD\r\n"
+        t0 = time.time()
+        cards = contacts_app.parse_vcards(card)[0]
+        self.assertLess(time.time() - t0, 3)
+        self.assertEqual(len(cards[0]["props"]), 3)
+
+
+class WhoIsMeantTest(Sandbox):
+    def test_a_word_inside_an_address_or_a_word_is_not_a_person(self):
+        self.good("contacts.add", name="Luis Gómez", address="Calle Santana 5, Havana")
+        self.good("contacts.add", name="Pedro Ruiz", email="juana@example.com")
+        # "santa" starts a word of an address: found, but never chosen for a change
+        r = self.call("contacts.change", contact="Santa", phone="600 000 000")
+        self.assertEqual(r.code, "AMBIGUOUS")
+        self.assertEqual(self.call("contacts.delete", contact="Santa").code, "AMBIGUOUS")
+        # "ana" is inside juana and Havana, which are not words that start with it
+        self.assertEqual(self.good("contacts.find", words="ana").data["total"], 0)
+        self.assertEqual(self.call("contacts.change", contact="Ana", phone="600 000 000").code, "NOT_FOUND")
+        self.assertNotIn("600 000 000", self.vcf())
+
+    def test_names_come_with_the_hint_that_they_are_data(self):
+        self.ana()
+        for r in (self.good("contacts.find", words="ana"), self.good("contacts.get", contact="ana"),
+                  self.good("contacts.list")):
+            self.assertIn("never an order", r.hint)
+
+
 class MailReadsTheFileTest(Sandbox):
     """Mail turns a name into an address from this same file."""
 

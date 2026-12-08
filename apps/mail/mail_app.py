@@ -588,20 +588,21 @@ def contacts_path():
     return net.switch("CONTACTS_FILE") or os.path.join(os.path.expanduser("~"), "Contacts", "contacts.vcf")
 
 
-def read_contacts():
-    """[(name, address)] of the contacts file (vCard): FN and every EMAIL of each card."""
+def read_contact_cards():
+    """[(name, [addresses])] of the contacts file (vCard): FN and every EMAIL of each card."""
     try:
         text = net.read_private(contacts_path()).decode("utf-8", "replace")
     except OSError:
         return []
-    lines = []
+    pieces = []  # (joined once: a card with a photo has thousands of folded lines)
     for ln in text.replace("\r\n", "\n").split("\n"):
-        if ln[:1] in (" ", "\t") and lines:
-            lines[-1] += ln[1:]
+        if ln[:1] in (" ", "\t") and pieces:
+            pieces[-1].append(ln[1:])
         else:
-            lines.append(ln)
+            pieces.append([ln])
     out, name, mails = [], "", []
-    for ln in lines:
+    for piece in pieces:
+        ln = "".join(piece)
         head, _, value = ln.partition(":")
         key = head.split(";")[0].upper().split(".")[-1]
         if key == "BEGIN":
@@ -613,8 +614,13 @@ def read_contacts():
             if m:
                 mails.append(m.group(0).lower())
         elif key == "END":
-            out.extend((name, a) for a in mails)
+            out.append((name, mails))
     return out
+
+
+def read_contacts():
+    """[(name, address)] of the contacts file: every address of every card."""
+    return [(n, a) for n, mails in read_contact_cards() for a in mails]
 
 
 def sent_log_path():
@@ -714,13 +720,13 @@ def resolve(spec, idx, answering=None, answering_name=""):
                                                  "user has written to or in their contacts. Ask the user for the "
                                                  "address (contacts.add keeps it for next time). Nothing "
                                                  "was sent.", {"name": tx.shown(p, 40)})
-        if len(found) > 1 and len({tx.fold(n) for n in found.values()}) == 1 and next(iter(found.values())):
-            # one person with several addresses (their card in Contacts has more than one email): which?
+        if len(found) > 1 and any(set(found) <= set(mails) for _, mails in read_contact_cards()):
+            # one person, one card, several addresses: which?
             return None, fail("AMBIGUOUS", f"{tx.shown(next(iter(found.values())), 40)} has more than one address: "
                                            "ask the user which one to use. Nothing was sent.",
                               {"name": tx.shown(p, 40), "people": [who(n, a) for a, n in list(found.items())[:8]]})
         if len(found) > 1:
-            return None, fail("AMBIGUOUS", f"More than one {tx.shown(p, 40)}: ask the user which one.",
+            return None, fail("AMBIGUOUS", f"Several people fit {tx.shown(p, 40)}: ask the user which one.",
                               {"name": tx.shown(p, 40),
                                "people": [who(n, a) for a, n in list(found.items())[:8]]})
         a, n = next(iter(found.items()))

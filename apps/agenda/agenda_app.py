@@ -1693,6 +1693,13 @@ def contact_birthdays():
     return out, None
 
 
+def contact_id(uid, name):
+    """The id Contacts gives that person (its slug of the name, then four letters of the UID's hash)."""
+    slug = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower())
+    slug = slug.strip("-")[:30].rstrip("-") or "contact"
+    return f"{slug}-{hashlib.sha1(uid.encode('utf-8')).hexdigest()[:4]}"
+
+
 def birthday_uid(contact_uid):
     return "birthday-" + hashlib.sha1(contact_uid.encode("utf-8")).hexdigest()[:20] + "@falken"
 
@@ -1726,10 +1733,13 @@ def birthdays(contact=None, label=None, notice=None):
         return fail("NO_CONTACTS", f"No birthdays: {why}. They come from the Contacts application: contacts.add "
                                    "with a birthday saves one.")
     if contact and str(contact).strip():
-        words = [w for w in re.findall(r"[a-z0-9]+", fold(contact)) if w not in STOP] or \
-            re.findall(r"[a-z0-9]+", fold(contact))
-        people = [p for p in people
-                  if all(any(t.startswith(w) for t in re.findall(r"[a-z0-9]+", fold(p[1]))) for w in words)]
+        q = str(contact).strip()
+        by_id = [p for p in people if q in (p[0], contact_id(p[0], p[1]))]  # (the id or UID Contacts gave)
+        exact = [p for p in people if fold(p[1]) == fold(q)]
+        words = [w for w in re.findall(r"[a-z0-9]+", fold(q)) if w not in STOP] or re.findall(r"[a-z0-9]+", fold(q))
+        near = [p for p in people
+                if all(any(t.startswith(w) for t in re.findall(r"[a-z0-9]+", fold(p[1]))) for w in words)]
+        people = by_id or exact or near
         if not people:
             return fail("NOT_FOUND", f"No one called {shown(contact, 40)} has a birthday saved in the contacts. "
                                      "contacts.change with their birthday saves it.")

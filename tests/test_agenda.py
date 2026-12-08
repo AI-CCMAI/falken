@@ -472,6 +472,20 @@ class BirthdaysTest(Sandbox):
         self.assertFalse(os.path.exists(os.path.join(self.env["AGENDA_DIR"], "agenda.ics")))
         self.assertEqual(self.call("agenda.birthdays", contact="Pepe").code, "NOT_FOUND")
 
+    def test_the_whole_name_or_the_id_or_the_uid_settles_it(self):
+        with open(os.path.join(self.contacts, "contacts.vcf"), "a", encoding="utf-8", newline="") as fh:
+            fh.write("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u-ana0\r\nFN:Ana\r\nBDAY:1970-05-05\r\nEND:VCARD\r\n")
+        r = self.good("agenda.birthdays", contact="ana")  # exactly one called Ana: not the other two
+        self.assertEqual(r.data["added"], 1)
+        self.assertIn("2027-05-05", r.data["when"])
+        r = self.good("agenda.birthdays", contact="Ana Pérez")
+        self.assertIn("2027-06-01", r.data["when"])
+        cid = agenda.contact_id("u-ana", "Ana García")
+        r = self.good("agenda.birthdays", contact=cid)
+        self.assertIn("2026-12-14", r.data["when"])
+        r = self.good("agenda.birthdays", contact="u-luis")
+        self.assertIn("2027-03-02", r.data["when"])
+
     def test_no_contacts(self):
         os.remove(os.path.join(self.contacts, "contacts.vcf"))
         self.assertEqual(self.call("agenda.birthdays").code, "NO_CONTACTS")
