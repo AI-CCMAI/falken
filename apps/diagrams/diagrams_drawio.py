@@ -25,6 +25,8 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import zlib
 
+import diagrams_kinds as kinds
+import diagrams_typed as typed
 from diagrams_layout import EDGE, TEXT, box_size, clip, colours, finish, make_edge, wrap
 from diagrams_text import Diagram, Edge, clean_label, fold
 
@@ -81,6 +83,8 @@ def node_style(n):
     s = SHAPE_STYLE.get(shape, SHAPE_STYLE["box"])
     if shape == "lifeline":
         s += f"size={num(n['header'])};"
+        if n.get("actor"):
+            s += "participant=umlActor;verticalLabelPosition=bottom;verticalAlign=top;"
     if shape == "database":
         s = s.replace("size=9;", f"size={num(min(9.0, n['h'] / 6))};")
     if shape != "text":
@@ -116,6 +120,58 @@ def along(points, at):
     return round(2 * where / total - 1, 3)
 
 
+def class_html(n):
+    """A UML class as draw.io writes one: its name, then its attributes and its operations, between lines."""
+    head = [html.escape(t, quote=False) for t in n["parts"][0][0]]
+    if n.get("type") in typed.STEREO:
+        head[0] = f"<i>{head[0]}</i>"
+        head[1:] = [f"<b>{t}</b>" for t in head[1:]]
+    else:
+        head = [f"<b>{t}</b>" for t in head]
+    hr = '<hr size="1" style="border-style:solid;"/>'
+    out = '<p style="margin:0px;margin-top:4px;text-align:center;">' + "<br/>".join(head) + "</p>"
+    for lines, _ in n["parts"][1:]:
+        out += hr + '<p style="margin:0px;margin-left:4px;">' + "<br/>".join(
+            html.escape(t, quote=False) for t in lines) + "</p>"
+    return out
+
+
+def c4_html(n):
+    """A C4 element's words as draw.io's C4 shapes write them: the name, [type: technology], the description."""
+    t = n.get("type")
+    kind = kinds.C4_TYPE_NAME.get(t, "")
+    if t in ("c4.external_person", "c4.external_system"):
+        kind = "External " + kind.lower()
+    tech = n.get("tech")
+    out = (f'<font style="font-size: 16px"><b>{html.escape(n.get("label", ""), quote=False)}</b></font>'
+           f"<div>[{html.escape(kind, quote=False)}{': ' + html.escape(tech, quote=False) if tech else ''}]</div>")
+    if n.get("desc"):
+        out += f'<br><div><font style="font-size: 11px"><font color="#E6E6E6">' \
+               f'{html.escape(n["desc"], quote=False)}</font></font></div>'
+    return out
+
+
+def typed_style(n, cloud):
+    t = n.get("type")
+    if n.get("shape") == "icon":
+        if t == "uml.actor":
+            return kinds.UML_STYLE["uml.actor"] + f"fontColor={TEXT};fontSize=12;"
+        return kinds.stencil_style(t, cloud) + "fontSize=12;"
+    if t in kinds.C4_STYLE:
+        s = kinds.C4_STYLE[t]
+        if n.get("legend"):
+            s = s.replace("resizable=0;", "") + "falkenPart=legend;"
+        return s
+    if t in kinds.UML_STYLE:
+        s = kinds.UML_STYLE[t]
+        if t not in ("uml.initial", "uml.final", "uml.fork", "uml.join"):
+            s += f"fillColor={n['fill']};strokeColor={n['stroke']};fontColor={n.get('text', TEXT)};fontSize=12;"
+        if t in ("uml.component", "uml.node", "uml.artifact"):
+            s += "fontStyle=1;"
+        return s
+    return None
+
+
 def write(d, meta):
     """The .drawio file (bytes) of a drawing. meta: source, kind, direction, title (what it was made from)."""
     mxfile = ET.Element("mxfile", {"host": "Falken", "agent": AGENT, "version": "24.7.17", "type": "device",
@@ -135,13 +191,28 @@ def write(d, meta):
     ET.SubElement(zero, "mxCell")
     ET.SubElement(root, "mxCell", {"id": "1", "parent": "0"})
     groups = {g["id"]: g for g in d["groups"]}
+    cloud = kinds.cloud_of((meta.get("source") or "") + " " + (meta.get("title") or ""))
     for g in d["groups"]:
-        cell = ET.SubElement(root, "mxCell", {
-            "id": g["id"], "value": label_html(g["name"]), "vertex": "1", "parent": "1",
-            "style": ("rounded=1;absoluteArcSize=1;arcSize=16;whiteSpace=wrap;html=1;container=1;collapsible=0;"
-                      f"fillColor={g['fill']};strokeColor={g['stroke']};dashed=1;verticalAlign=top;align=left;"
-                      "spacingLeft=10;spacingTop=2;fontStyle=1;fontSize=12;fontColor=#333333;")})
-        geometry(cell, g["x"], g["y"], g["w"], g["h"])
+        if g.get("kind"):
+            style = kinds.group_style(g["kind"], g["name"], cloud, g.get("fill"), g.get("stroke"))
+            if g["kind"] == "lane":
+                style += f"fillColor={g['fill']};swimlaneFillColor={g['fill']};"
+        else:
+            style = ("rounded=1;absoluteArcSize=1;arcSize=16;whiteSpace=wrap;html=1;container=1;collapsible=0;"
+                     f"fillColor={g['fill']};strokeColor={g['stroke']};dashed=1;verticalAlign=top;align=left;"
+                     "spacingLeft=10;spacingTop=2;fontStyle=1;fontSize=12;fontColor=#333333;")
+        up = groups.get(g.get("parent"))
+        attrs = {"id": g["id"], "value": label_html(g["name"]), "vertex": "1", "parent": up["id"] if up else "1",
+                 "style": style + "falkenGroup=" + (g.get("kind") or "group") + ";"}
+        if g.get("kind") == "boundary":
+            obj = ET.SubElement(root, "object", {"id": g["id"], "label": label_html(g["name"]),
+                                                 "c4Name": g["name"], "c4Type": "SystemScopeBoundary",
+                                                 "c4Application": "Software System"})
+            del attrs["id"], attrs["value"]
+            cell = ET.SubElement(obj, "mxCell", attrs)
+        else:
+            cell = ET.SubElement(root, "mxCell", attrs)
+        geometry(cell, g["x"] - (up["x"] if up else 0), g["y"] - (up["y"] if up else 0), g["w"], g["h"])
     if d.get("title"):
         t = d["title"]
         cell = ET.SubElement(root, "mxCell", {
@@ -154,8 +225,23 @@ def write(d, meta):
             continue
         style = "edgeStyle=none;rounded=0;html=1;"
         heads = e.get("heads", "end")
-        style += "endArrow=block;endFill=1;" if heads in ("end", "both") else "endArrow=none;"
-        style += "startArrow=block;startFill=1;" if heads == "both" else "startArrow=none;"
+        rel = e.get("rel")
+        if rel in kinds.REL_STYLE:
+            end, end_fill, start, start_fill, _ = kinds.REL_STYLE[rel]
+            style += f"endArrow={end};endFill={end_fill};endSize={16 if end in ('block', 'diamondThin') else 12};"
+            style += f"startArrow={start};startFill={start_fill};"
+        elif d.get("kind") == "c4" and heads != "none":
+            style += kinds.C4_REL.replace("rounded=0;", "") + ("startArrow=blockThin;startFill=1;"
+                                                                if heads == "both" else "")
+        elif "head_end" in e or "head_start" in e:
+            names = {"block": ("block", "1"), "open": ("open", "0"), "triangle": ("block", "0"),
+                     "diamond": ("diamondThin", "0"), "diamond_filled": ("diamondThin", "1"), None: ("none", "0")}
+            end, end_fill = names.get(e.get("head_end"), ("none", "0"))
+            start, start_fill = names.get(e.get("head_start"), ("none", "0"))
+            style += f"endArrow={end};endFill={end_fill};startArrow={start};startFill={start_fill};"
+        else:
+            style += "endArrow=block;endFill=1;" if heads in ("end", "both") else "endArrow=none;"
+            style += "startArrow=block;startFill=1;" if heads == "both" else "startArrow=none;"
         style += f"strokeColor={e.get('stroke', EDGE)};strokeWidth={num(e.get('width', 1.4))};fontSize=11;" \
                  f"fontColor=#333333;"
         if e.get("dashed"):
@@ -166,6 +252,8 @@ def write(d, meta):
             style += "labelBackgroundColor=none;verticalAlign=bottom;"
         pts = e["points"]
         src, dst = nodes.get(e.get("src")), nodes.get(e.get("dst"))
+        src = typed.cell_box(src) | {"id": src["id"]} if src else None
+        dst = typed.cell_box(dst) | {"id": dst["id"]} if dst else None
         fixed = e.get("message") or len(pts) > 2 or (src and dst and on_border(src, pts[0]) and on_border(dst, pts[-1]))
         if src and fixed:
             style += port("exit", src, pts[0])
@@ -191,12 +279,72 @@ def write(d, meta):
             arr = ET.SubElement(geo, "Array", {"as": "points"})
             for x, y in pts[1:-1]:
                 ET.SubElement(arr, "mxPoint", {"x": num(x), "y": num(y)})
+        for i, text in enumerate(e.get("ends") or []):
+            if not text:
+                continue
+            lab = ET.SubElement(root, "mxCell", {
+                "id": f"e{e_i + 1}{'s' if i == 0 else 't'}", "value": html.escape(text, quote=False),
+                "style": "edgeLabel;resizable=0;html=1;align=" + ("left" if i == 0 else "right") +
+                         ";verticalAlign=top;labelBackgroundColor=none;fontSize=11;falkenPart=end;",
+                "vertex": "1", "connectable": "0", "parent": f"e{e_i + 1}"})
+            g2 = ET.SubElement(lab, "mxGeometry", {"x": "-1" if i == 0 else "1", "relative": "1", "as": "geometry"})
+            ET.SubElement(g2, "mxPoint", {"x": "6" if i == 0 else "-6", "as": "offset"})
     for n in d["nodes"]:
         g = groups.get(n.get("group"))
         ox, oy = (g["x"], g["y"]) if g else (0, 0)
-        cell = ET.SubElement(root, "mxCell", {"id": n["id"], "value": node_value(n), "style": node_style(n),
-                                              "vertex": "1", "parent": g["id"] if g else "1"})
-        geometry(cell, n["x"] - ox, n["y"] - oy, n["w"], n["h"])
+        style = typed_style(n, cloud) if n.get("type") else None
+        box = typed.cell_box(n)
+        if n.get("type") in kinds.C4_STYLE and not n.get("legend"):
+            node = d.get("_dg_nodes", {}).get(n.get("key"))
+            obj = ET.SubElement(root, "object", {
+                "id": n["id"], "label": c4_html(n), "c4Name": n.get("label", ""),
+                "c4Type": kinds.C4_TYPE_NAME.get(n["type"], ""), "c4Description": n.get("desc", ""),
+                **({"c4Technology": n["tech"]} if n.get("tech") else {})})
+            del node
+            cell = ET.SubElement(obj, "mxCell", {"style": style, "vertex": "1", "parent": g["id"] if g else "1"})
+        else:
+            if n.get("shape") == "class":
+                value = class_html(n)
+            elif n.get("legend") and n.get("shape") == "text":
+                value = label_html(n["label"])
+                style = "text;html=1;align=left;verticalAlign=middle;fontStyle=1;fontSize=12;falkenPart=legend;"
+            elif n.get("type") in ("uml.initial", "uml.final", "uml.fork", "uml.join", "uml.merge"):
+                value = ""
+            else:
+                value = node_value(n)
+            cell = ET.SubElement(root, "mxCell", {"id": n["id"], "value": value,
+                                                  "style": (style or node_style(n)) + (
+                                                      f"falkenType={n['type']};" if n.get("type") else ""),
+                                                  "vertex": "1", "parent": g["id"] if g else "1"})
+        geometry(cell, box["x"] - ox, box["y"] - oy, box["w"], box["h"])
+    for i, f in enumerate(d.get("frames", [])):
+        cell = ET.SubElement(root, "mxCell", {
+            "id": f"f{i + 1}", "value": html.escape(f["tag"], quote=False), "vertex": "1", "parent": "1",
+            "style": "shape=umlFrame;whiteSpace=wrap;html=1;pointerEvents=0;width=" +
+                     num(typed.text_width(f["tag"], 11, True) + 18) + ";height=20;fontSize=11;fontStyle=1;"
+                     "falkenPart=frame;"})
+        geometry(cell, f["x"], f["y"], f["w"], f["h"])
+        for j, (yy, label) in enumerate(f["else"]):
+            cell = ET.SubElement(root, "mxCell", {
+                "id": f"f{i + 1}e{j + 1}", "value": html.escape(label, quote=False), "edge": "1", "parent": "1",
+                "style": "endArrow=none;dashed=1;html=1;align=left;verticalAlign=top;labelBackgroundColor=none;"
+                         "fontSize=11;falkenPart=else;"})
+            geo = ET.SubElement(cell, "mxGeometry", {"x": "-1", "relative": "1", "as": "geometry"})
+            ET.SubElement(geo, "mxPoint", {"x": num(f["x"]), "y": num(yy), "as": "sourcePoint"})
+            ET.SubElement(geo, "mxPoint", {"x": num(f["x"] + f["w"]), "y": num(yy), "as": "targetPoint"})
+            ET.SubElement(geo, "mxPoint", {"x": "4", "as": "offset"})
+    for i, nt in enumerate(d.get("notes", [])):
+        cell = ET.SubElement(root, "mxCell", {
+            "id": f"note{i + 1}", "value": label_html(nt["text"]), "vertex": "1", "parent": "1",
+            "style": "shape=note;whiteSpace=wrap;html=1;size=10;align=left;spacingLeft=6;fillColor=#fff9c4;"
+                     "strokeColor=#a39200;fontSize=11;falkenPart=note;"})
+        geometry(cell, nt["x"], nt["y"], nt["w"], nt["h"])
+    for i, a in enumerate(d.get("activations", [])):
+        cell = ET.SubElement(root, "mxCell", {
+            "id": f"act{i + 1}", "value": "", "vertex": "1", "parent": "1",
+            "style": "html=1;points=[[0,0,0,0,5],[0,1,0,0,-5],[1,0,0,0,5],[1,1,0,0,-5]];"
+                     "perimeter=orthogonalPerimeter;fillColor=#eef3fb;strokeColor=#555555;falkenPart=activation;"})
+        geometry(cell, a["x"], a["y"], a["w"], a["h"])
     zero.set("falken_rev", mark(root))
     ET.indent(mxfile, "  ")
     return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(mxfile, encoding="utf-8")
@@ -486,9 +634,7 @@ def words_of(value, style, info=None):
     info["hidden"]). Only the first MAX_LABEL_READ characters are read: no label is longer on a screen."""
     v = (value or "")[:MAX_LABEL_READ]
     if style.get("html") == "1" or "<" in v:
-        fill = style.get("fillColor", "#ffffff")
-        fill = "#ffffff" if fill in ("none", "default", "") else fill
-        w = _Words(fill)
+        w = _Words(behind_words(style))
         try:
             w.feed(v)
             w.close()
@@ -527,10 +673,20 @@ def hidden(style, cell):
     except ValueError:
         pass
     fc = style.get("fontColor", "")
-    fill = style.get("fillColor", "#ffffff")
-    if fill in ("none", "default", ""):
-        fill = "#ffffff"
+    fill = behind_words(style)
     return bool(fc.startswith("#") and fill.startswith("#") and near(fc, fill))
+
+
+def behind_words(style):
+    """The colour the words of a cell are on: its fill, or the page's when they are outside it (a picture's words
+    below it), or their own background's."""
+    bg = style.get("labelBackgroundColor", "")
+    if bg.startswith("#"):
+        return bg
+    outside = style.get("verticalLabelPosition") in ("bottom", "top") or style.get("labelPosition") in (
+        "left", "right")
+    fill = "#ffffff" if outside else style.get("fillColor", "#ffffff")
+    return "#ffffff" if fill in ("none", "default", "") else fill
 
 
 def shape_of(style, w, h):
@@ -602,6 +758,7 @@ def drawing_of(f):
             return px, py
         return px + fnum(geo.get("x")), py + fnum(geo.get("y"))
     nodes, groups, edges, info = [], [], [], {"hidden": 0, "cells": 0}
+    frames, activations = [], []
     title = None
     unseen = {}
 
@@ -650,10 +807,28 @@ def drawing_of(f):
         is_group = bool(kids.get(cid)) and any(by_id[k][1].get("vertex") == "1" for k in kids[cid]) or \
             style.get("container") == "1" or "group" in style or "swimlane" in style
         fill_d, stroke_d = colours("blue")
-        if is_group:
+        part = typed.part_of(style, style.get("shape", ""))
+        if part == "frame":
+            frames.append({"x": x, "y": y, "w": w, "h": h, "tag": words.replace("\n", " "), "word": "", "else": []})
+            continue
+        if part == "activation":
+            activations.append({"x": x, "y": y, "w": w, "h": h, "key": None})
+            continue
+        if is_group and part is None:
+            gk = style.get("falkenGroup")
+            if gk in ("group", None):
+                gk = {"swimlane": "lane"}.get(style.get("shape") or ("swimlane" if "swimlane" in style else ""))
+                if style.get("shape") == "cube":
+                    gk = "node"
+                elif style.get("shape") == "folder":
+                    gk = "package"
+                elif data is not None and str(data.get("c4Type", "")).endswith("Boundary"):
+                    gk = "boundary"
             groups.append({"id": cid, "name": words.replace("\n", " "), "x": x, "y": y, "w": w, "h": h,
                            "fill": colour(style.get("fillColor"), "#f7f7f7"),
-                           "stroke": colour(style.get("strokeColor"), "#9e9e9e")})
+                           "stroke": colour(style.get("strokeColor"), "#9e9e9e"), "kind": gk,
+                           "parent": cell.get("parent") if cell.get("parent") in by_id and
+                           cell.get("parent") not in layers else None})
             continue
         shape = shape_of(style, w, h)
         size = fnum(style.get("fontSize"), 12) or 12
@@ -682,17 +857,34 @@ def drawing_of(f):
         node["lines"] = wrap(words, node["font"], maxw, node["bold"]) if words else []
         if shape == "lifeline":
             node["header"] = fnum(style.get("size"), 40)
+            if style.get("participant") == "umlActor":
+                node["actor"], node["type"] = True, "uml.actor"
         if shape == "dot":
             node["decoration"] = True
+        if part == "legend":
+            t = kinds.stencil_type(cell.get("style") or "")
+            if t in kinds.C4_COLOURS:
+                node["type"], node["shape"], node["font"] = t, "c4box", 11
+        else:
+            typed.typed_cell(node, style, value, data, lambda v: words_of(v, style))
+        if part in ("note", "legend"):
+            node["decoration"] = True
+            node["legend"] = part == "legend"
         nodes.append(node)
     by_node = {n["id"]: n for n in nodes}
     label_kids = {}
+    end_kids = {}
     for cid, (data, cell) in by_id.items():
         parent = by_id.get(cell.get("parent"), (None, None))[1]
         if cell.get("vertex") == "1" and parent is not None and parent.get("edge") == "1":
             st = style_of(cell.get("style"))
             v = words_of(data.get("label") if data is not None else cell.get("value"), st, info)
             if v and not hidden(st, cell) and not unseen_of(cid):
+                if st.get("falkenPart") == "end":
+                    g = cell.find("mxGeometry")
+                    side = "s" if g is not None and fnum(g.get("x")) < 0 else "t"
+                    end_kids.setdefault(cell.get("parent"), {})[side] = v
+                    continue
                 label_kids.setdefault(cell.get("parent"), []).append(v)
     for cid, (data, cell) in by_id.items():
         if cell.get("edge") != "1" or unseen_of(cid):
@@ -722,17 +914,27 @@ def drawing_of(f):
         if not label and label_kids.get(cid):
             label = " ".join(label_kids[cid])
         heads = "end"
+        head_end = typed.head_name(style.get("endArrow"), style.get("endFill"))
+        head_start = typed.head_name(style.get("startArrow") or "none", style.get("startFill"))
         if style.get("endArrow") == "none":
             heads = "none"
         if style.get("startArrow") not in (None, "", "none"):
             heads = "both" if heads == "end" else "end"
             if heads == "end":
                 pts = pts[::-1]
+                head_end, head_start = head_start, head_end
         at = None
         if label and geo is not None and geo.get("x") is not None:
             at = point_along(pts, fnum(geo.get("x")))
         e = make_edge(_E(label, style.get("dashed") == "1", heads), src["id"] if src else None,
                       dst["id"] if dst else None, pts, at)
+        if head_end not in ("block", None) or head_start not in ("block", None):
+            e["head_end"], e["head_start"] = head_end, head_start
+        ends = end_kids.get(cid)
+        if ends:
+            e["ends"] = [ends.get("s", ""), ends.get("t", "")] if heads != "end" or not (
+                style.get("startArrow") not in (None, "", "none") and style.get("endArrow") == "none") else \
+                [ends.get("t", ""), ends.get("s", "")]
         e["stroke"] = colour(style.get("strokeColor"), EDGE)
         e["width"] = min(max(fnum(style.get("strokeWidth"), 1.4), 0.5), 8)
         if style.get("labelBackgroundColor") == "none":
@@ -740,7 +942,9 @@ def drawing_of(f):
             if e["label_at"]:
                 e["label_at"] = (e["label_at"][0], e["label_at"][1] - e["label_size"][1] / 2 - 1)
         edges.append(e)
-    d = {"nodes": nodes, "edges": edges, "groups": groups}
+    typed.grow_icons({"nodes": nodes})
+    groups.sort(key=lambda g: depth_of(g, {x["id"]: x for x in groups}))
+    d = {"nodes": nodes, "edges": edges, "groups": groups, "frames": frames, "activations": activations}
     # (placed as they are: only moved to start at the margin)
     d = finish(d, None)
     if title:
@@ -757,6 +961,11 @@ def drawing_of(f):
         d["nodes"][0]["lines"] = t["lines"]
         d["nodes"][0]["align"] = "left"
     return d, info
+
+
+def depth_of(g, by_id, n=0):
+    p = by_id.get(g.get("parent"))
+    return n if p is None or n > MAX_DEPTH else depth_of(p, by_id, n + 1)
 
 
 def point_along(points, rel):
@@ -829,27 +1038,55 @@ def diagram_of(d, kind=None):
     key_of = {}
     lifelines = [n for n in d["nodes"] if n["shape"] == "lifeline"]
     plain = colours("blue")[0]
+    unnamed = {"uml.initial": "Start", "uml.final": "End", "uml.fork": "fork", "uml.join": "join",
+               "uml.merge": "merge"}
     for n in d["nodes"]:
+        if n.get("type") in unnamed and not n["label"]:
+            n = dict(n, label=unnamed[n["type"]], decoration=False)
         if n.get("decoration") or n["id"] == "title" or (not n["label"] and not n.get("when")):
             continue
         label = n["label"] or n.get("when") or ""
-        key = dg.add_node(label or n["id"], None if n["shape"] in ("box", "lifeline", "card") else n["shape"],
-                          when=n.get("when"))
+        if n.get("type"):
+            shape = "@" + n["type"]
+        else:
+            shape = None if n["shape"] in ("box", "lifeline", "card") else n["shape"]
+            shape = shape if shape in ("round", "decision", "circle", "database", "data", "hexagon", "note", "text",
+                                       "dot") else None
+        key = dg.add_node(label or n["id"], shape, when=n.get("when"))
         dg.nodes[key].label = clean_label(n["label"]) if n["label"] else ""
-        fill = n.get("fill")
+        if n.get("type") in typed.CLASS_TYPES and n.get("parts"):
+            dg.nodes[key].label = clean_label(n["parts"][0][0][-1]) if n["parts"][0][0] else dg.nodes[key].label
+            attrs = [clean_label(x) for x in n["parts"][1][0]]
+            methods = [clean_label(x) for x in n["parts"][2][0]]
+            if attrs:
+                dg.nodes[key].extra["attrs"] = attrs
+            if methods:
+                dg.nodes[key].extra["methods"] = methods
+        for k in ("desc", "tech"):
+            if n.get(k):
+                dg.nodes[key].extra[k] = clean_label(n[k])
+        fill = n.get("fill") if not n.get("type") else None
         if fill and fill != "none" and fill != plain and HEX.fullmatch(fill) and fill != "#ffffff":
             dg.nodes[key].color = fill   # a colour given in draw.io: kept when it is laid out again
         key_of[n["id"]] = key
     group_name = {g["id"]: g["name"] or g["id"] for g in d["groups"]}
+    for g in d["groups"]:
+        info = {}
+        if g.get("kind") and g["kind"] != "group":
+            info["kind"] = g["kind"]
+        if g.get("parent") in group_name and group_name[g["parent"]] != group_name[g["id"]]:
+            info["parent"] = group_name[g["parent"]]
+        if info:
+            dg.group_info[group_name[g["id"]]] = info
+            dg.group_of(group_name[g["id"]])
     for n in d["nodes"]:
         if n["id"] in key_of:
             gid = n.get("group")
-            if gid is None:
-                for g in d["groups"]:
-                    if g["x"] <= n["x"] and g["y"] <= n["y"] and n["x"] + n["w"] <= g["x"] + g["w"] and \
-                            n["y"] + n["h"] <= g["y"] + g["h"]:
-                        gid = g["id"]
-                        break
+            if gid is None:   # the smallest group the box is in
+                inside = [g for g in d["groups"] if g["x"] <= n["x"] and g["y"] <= n["y"] and
+                          n["x"] + n["w"] <= g["x"] + g["w"] and n["y"] + n["h"] <= g["y"] + g["h"]]
+                if inside:
+                    gid = min(inside, key=lambda g: g["w"] * g["h"])["id"]
             if gid in group_name:
                 dg.set_group(key_of[n["id"]], group_name[gid])
     if lifelines and not kind:
@@ -864,7 +1101,22 @@ def diagram_of(d, kind=None):
             a = a or at(e["points"][0][0])
             b = b or at(e["points"][-1][0])
         if a and b:
-            dg.edges.append(Edge(a, b, e.get("label") or "", bool(e.get("dashed")), e.get("heads", "end")))
+            rel = None
+            he, hs = e.get("head_end"), e.get("head_start")
+            if dg.kind not in (None, "class", "usecase", "component", "c4", "state", "activity"):
+                he = hs = None
+            if he == "triangle":
+                rel = "implement" if e.get("dashed") else "inherit"
+            elif he in ("diamond", "diamond_filled") or hs in ("diamond", "diamond_filled"):
+                rel = "compose" if "diamond_filled" in (he, hs) else "aggregate"
+                if hs in ("diamond", "diamond_filled") and he not in ("diamond", "diamond_filled"):
+                    a, b = b, a   # the diamond is at the whole: the line goes from the part to it
+            elif he == "open" and e.get("dashed"):
+                f = fold(e.get("label") or "").strip("<>«» ")
+                rel = "include" if f.startswith("includ") else "extend" if f.startswith("extend") else "depend"
+            ends = tuple(e["ends"]) if e.get("ends") and any(e["ends"]) else None
+            dg.edges.append(Edge(a, b, e.get("label") or "", bool(e.get("dashed")), e.get("heads", "end"), rel,
+                                 ends))
     return dg
 
 

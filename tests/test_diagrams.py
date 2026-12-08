@@ -401,6 +401,337 @@ class ReviewTest(unittest.TestCase):
         self.assertLessEqual(w * h, render.MAX_PIXELS)
 
 
+INFRA = ("Users [users] -> Internet [internet]: HTTPS 443\nInternet -> fw [firewall]: HTTPS 443\n"
+         "group DMZ [zone]\n  lb [load balancer]\n  web1 [web server]\n  web2 [web server]\nend\n"
+         "group Data [zone]\n  db [database]\n  cache [redis]\nend\nfw -> lb: HTTPS 443\nlb -> web1\nlb -> web2\n"
+         "web1 -> db: TCP 5432\nweb2 -> db: TCP 5432\nweb1 -> cache: TCP 6379\ndb <-.-> bk [backup]: replication")
+NESTED = ("group Cloud region [zone]\n  group VPC [zone]\n    group Public subnet [zone]\n      web [web server]\n"
+          "    end\n    group Private subnet [zone]\n      api [container]\n      db [database]\n    end\n  end\n"
+          "end\nweb -> api: HTTP 8080\napi -> db: TCP 5432\noffice [router] <-.-> web: IPsec")
+C4 = ("kind: c4\nCustomer [person]: A customer of the bank\ngroup Internet Banking [boundary]\n"
+      "  Web App [container: Java, Spring MVC]: Delivers the content\n  API [container: Java]: The JSON API\n"
+      "  Database [database container: Oracle]: Users and logs\nend\nMainframe [external system]: Core banking\n"
+      "Customer -> Web App: Visits [HTTPS]\nWeb App -> API: Calls [JSON/HTTPS]\nAPI -> Database: Reads [JDBC]\n"
+      "API -> Mainframe: Uses [XML/HTTPS]")
+CLASSES = ("classDiagram\nclass Animal {\n  <<abstract>>\n  -name: str\n  +speak() str\n}\ninterface Pet {\n"
+           "  +play()\n}\nclass Dog {\n  +breed: str\n  +fetch()\n}\nclass Cat\nclass Owner\nclass Collar\n"
+           "Animal <|-- Dog\nAnimal <|-- Cat\nPet <|.. Dog\nOwner \"1\" --> \"0..*\" Pet : owns\nDog *-- Collar\n"
+           "Owner o-- Cat\nOwner ..> Animal : feeds")
+USECASE = ("actor Customer\nactor Clerk\nrectangle Shop {\n  usecase (Browse)\n  usecase (Place order)\n"
+           "  usecase (Pay)\n}\nCustomer -> (Browse)\nCustomer -> (Place order)\nClerk -> (Place order)\n"
+           "(Place order) ..> (Pay) : <<include>>")
+STATES = ("stateDiagram-v2\n[*] --> Idle\nIdle --> Running : start [ready] / log\nRunning --> Paused : pause\n"
+          "Paused --> Running : resume\nRunning --> [*]")
+ACTIVITY = ("start\n|Customer|\n:Choose;\n:Order;\n|Shop|\nif (In stock?) then (yes)\n  :Pack;\nelse (no)\n"
+            "  :Buy more;\nendif\nfork\n  :Invoice;\nfork again\n  |Warehouse|\n  :Ship;\nend fork\nstop")
+DEPLOY = ("kind: component\ngroup Web server [node]\n  Shop UI [component]\n  shop.war [artifact]\nend\n"
+          "group App server [node]\n  Orders [component]\nend\nShop UI -> Orders: REST")
+SEQ2 = ("sequenceDiagram\nactor User\nUser ->> Web: Log in\nactivate Web\nWeb ->>+ API: POST /login\n"
+        "API ->> API: Check\nalt valid\n  API -->> Web: 200\nelse wrong\n  API -->> Web: 401\nend\n"
+        "deactivate API\nnote right of Web: keeps the token\nWeb -->> User: Home\ndeactivate Web")
+TYPED = {"infrastructure": INFRA, "c4": C4, "class": CLASSES, "usecase": USECASE, "state": STATES,
+         "activity": ACTIVITY, "component": DEPLOY}
+
+
+def inside(a, g, margin=0.5):
+    return (a["x"] >= g["x"] - margin and a["y"] >= g["y"] - margin and a["x"] + a["w"] <= g["x"] + g["w"] + margin
+            and a["y"] + a["h"] <= g["y"] + g["h"] + margin)
+
+
+def shapes_in(style):
+    """The stencils a draw.io style names, as (library, name)."""
+    out = [("networks", m) for m in re.findall(r"mxgraph\.networks\.(\w+)", style)]
+    out += [("aws4", m) for m in re.findall(r"mxgraph\.aws4\.(\w+)", style)]
+    out += [("azure2", m) for m in re.findall(r"img/lib/azure2/([\w/]+\.svg)", style)]
+    out += [("c4", m) for m in re.findall(r"mxgraph\.c4\.(\w+)", style)]
+    out += [("shapes", m) for m in re.findall(r"(?:^|;)shape=(\w+)(?=;|$)", style)]
+    return out
+
+
+class TypedTest(unittest.TestCase):
+    """Infrastructure, C4 and UML."""
+
+    def drawn(self, text, title=None):
+        dg, _ = dtext.parse(text)
+        return dg, lay.layout(dg, title)
+
+    def test_types_in_brackets_english_and_spanish(self):
+        dg, _ = dtext.parse("web1 [server] -> db [base de datos]: TCP 5432\nfw (cortafuegos) -> web1\n"
+                            "sw [conmutador]\nbk [copia de seguridad]\nlb [load balancer]")
+        self.assertEqual({n.label: n.type for n in dg.nodes.values()},
+                         {"web1": "server", "db": "database", "fw": "firewall", "sw": "switch", "bk": "backup",
+                          "lb": "loadbalancer"})
+        self.assertEqual(dg.guess_kind(), "infrastructure")
+        # an unknown word in brackets is no type: the words stay as they are
+        dg, _ = dtext.parse("x [foo] -> y")
+        self.assertIsNone(dg.nodes[next(iter(dg.nodes))].type)
+        # a flowchart's own shapes are not taken for types
+        dg, _ = dtext.parse("(Start) -> [Check] -> {OK?}")
+        self.assertEqual(dg.guess_kind(), "flowchart")
+
+    def test_nested_zones(self):
+        dg, d = self.drawn(NESTED)
+        self.assertEqual(dg.group_parent("VPC"), "Cloud region")
+        self.assertEqual(dg.group_parent("Public subnet"), "VPC")
+        groups = {g["name"]: g for g in d["groups"]}
+        self.assertTrue(inside(groups["VPC"], groups["Cloud region"]))
+        self.assertTrue(inside(groups["Private subnet"], groups["VPC"]))
+        self.assertFalse(inside(groups["Public subnet"], groups["Private subnet"]))
+        by = {n["label"]: n for n in d["nodes"]}
+        self.assertTrue(inside(by["api"], groups["Private subnet"]))
+        self.assertFalse(inside(by["office"], groups["Cloud region"]))
+        self.assertEqual(overlaps(d), [])
+        # the description written back keeps the nesting
+        again, _ = dtext.parse(dtext.to_text(dg))
+        self.assertEqual(again.group_parent("Private subnet"), "VPC")
+
+    def test_too_deep_groups_and_a_loop_of_parents(self):
+        dg, _ = dtext.parse("group A\n group B\n  x [server]\n end\nend")
+        dg.group_info["A"] = {"parent": "B"}      # a loop, as a hand-made file could say
+        d = lay.layout(dg)
+        self.assertEqual(len(d["nodes"]), 1)
+
+    def test_infrastructure_goes_from_the_outside_in(self):
+        dg, d = self.drawn(INFRA)
+        self.assertEqual(dg.guess_kind(), "infrastructure")
+        x = {n["label"]: n["x"] + n["w"] / 2 for n in d["nodes"]}
+        self.assertLess(x["Users"], x["Internet"])
+        self.assertLess(x["Internet"], x["fw"])
+        self.assertLess(x["fw"], x["lb"])
+        self.assertLess(x["lb"], x["web1"])
+        self.assertLess(x["web1"], x["db"])
+        self.assertEqual(overlaps(d), [])
+        groups = {g["name"]: g for g in d["groups"]}
+        by = {n["label"]: n for n in d["nodes"]}
+        for k in ("lb", "web1", "web2"):
+            self.assertTrue(inside(by[k], groups["DMZ"]))
+        # a two-way dashed line (replication, a VPN)
+        e = [e for e in d["edges"] if e["label"] == "replication"][0]
+        self.assertTrue(e["dashed"])
+        self.assertEqual(e["heads"], "both")
+        # lines meet the pictures, not the boxes round their words
+        for e in d["edges"]:
+            for p, nid in ((e["points"][0], e["src"]), (e["points"][-1], e["dst"])):
+                n = [m for m in d["nodes"] if m["id"] == nid][0]
+                iw, ih = n["icon"]
+                cx, cy = n["x"] + n["w"] / 2, n["y"] + n["h"] / 2
+                self.assertLessEqual(abs(p[0] - cx), iw / 2 + 0.6, e["label"])
+                self.assertLessEqual(abs(p[1] - cy), ih / 2 + 0.6, e["label"])
+
+    def test_every_stencil_is_one_drawio_has(self):
+        import diagrams_kinds as K
+        styles = []
+        for t in K.TYPES:
+            for cloud in (None, "aws", "azure"):
+                styles.append(K.stencil_style(t, cloud))
+        styles += list(K.C4_STYLE.values()) + list(K.UML_STYLE.values()) + [K.C4_BOUNDARY]
+        styles += list(K.GROUP_STYLE.values())
+        for name in ("VPC", "Region", "Public subnet", "AWS", "Data center", "Office"):
+            styles.append(K.group_style("zone", name, "aws"))
+        for kind, text in TYPED.items():
+            dg, d = self.drawn(text)
+            root = ET.fromstring(drawio.write(d, {"source": text, "kind": kind}))
+            styles += [c.get("style") or "" for c in root.iter("mxCell")]
+        root = ET.fromstring(drawio.write(self.drawn(NESTED + "\nx [server]")[1], {"source": "aws " + NESTED}))
+        styles += [c.get("style") or "" for c in root.iter("mxCell")]
+        seen = set()
+        for s in styles:
+            for lib, name in shapes_in(s):
+                seen.add((lib, name))
+                self.assertIn(name, K.VERIFIED[lib], f"{lib}.{name} is not one of draw.io's ({s[:80]})")
+        self.assertIn(("aws4", "group_vpc2"), seen)
+        self.assertIn(("networks", "firewall"), seen)
+        self.assertIn(("c4", "person2"), seen)
+        # a type with no stencil of its own is a box with its words
+        self.assertEqual(K.stencil_style("queue"), K.FALLBACK)
+
+    def test_aws_and_azure_only_when_named(self):
+        dg, d = self.drawn(NESTED)
+        plain = drawio.write(d, {"source": NESTED}).decode()
+        self.assertNotIn("mxgraph.aws4", plain)
+        self.assertIn("mxgraph.networks.web_server", plain)
+        aws = drawio.write(d, {"source": NESTED, "title": "Our AWS setup"}).decode()
+        self.assertIn("resIcon=mxgraph.aws4.ecs", aws)
+        self.assertIn("grIcon=mxgraph.aws4.group_vpc2", aws)
+        azure = drawio.write(d, {"source": NESTED + "\n# on Azure"}).decode()
+        self.assertIn("img/lib/azure2/databases/SQL_Database.svg", azure)
+
+    def test_c4(self):
+        dg, d = self.drawn(C4, "Banking")
+        self.assertEqual(dg.guess_kind(), "c4")
+        api = dg.nodes[dg.find_exact("API")]
+        self.assertEqual((api.type, api.extra["tech"], api.extra["desc"]), ("c4.container", "Java", "The JSON API"))
+        self.assertEqual(overlaps({"nodes": [n for n in d["nodes"] if not n.get("legend")]}), [])
+        by = {n["label"]: n for n in d["nodes"] if not n.get("legend")}
+        self.assertEqual(by["Customer"]["fill"].lower(), "#083f75")
+        self.assertEqual(by["Mainframe"]["fill"].lower(), "#8c8496")
+        self.assertIn("[Container: Java]", by["API"]["lines"])
+        self.assertTrue([n for n in d["nodes"] if n.get("legend")])
+        self.assertEqual([g["kind"] for g in d["groups"]], ["boundary"])
+        x = drawio.write(d, {"source": C4, "kind": "c4"}).decode()
+        self.assertIn('c4Type="Container"', x)
+        self.assertIn('c4Technology="Java"', x)
+        self.assertIn("SystemScopeBoundary", x)
+        self.assertIn("endArrow=blockThin", x)
+        # PlantUML's C4 calls
+        dg, _ = dtext.parse('Person(c, "Customer", "Buys")\nSystem_Ext(m, "Mail", "Sends")\n'
+                            'Container(api, "API", "Go", "Serves")\nRel(c, api, "Uses", "HTTPS")')
+        self.assertEqual(dg.guess_kind(), "c4")
+        self.assertEqual(dg.nodes["api"].extra, {"tech": "Go", "desc": "Serves"})
+        self.assertEqual(dg.edges[0].label, "Uses [HTTPS]")
+
+    def test_class_diagram(self):
+        dg, d = self.drawn(CLASSES)
+        self.assertEqual(dg.guess_kind(), "class")
+        t = {n.label: n.type for n in dg.nodes.values()}
+        self.assertEqual((t["Animal"], t["Pet"], t["Dog"]), ("uml.abstract", "uml.interface", "uml.class"))
+        rels = {(dg.nodes[e.src].label, dg.nodes[e.dst].label): e.rel for e in dg.edges}
+        self.assertEqual(rels[("Dog", "Animal")], "inherit")
+        self.assertEqual(rels[("Dog", "Pet")], "implement")
+        self.assertEqual(rels[("Collar", "Dog")], "compose")
+        self.assertEqual(rels[("Cat", "Owner")], "aggregate")
+        self.assertEqual(rels[("Owner", "Animal")], "depend")
+        owns = [e for e in dg.edges if e.label == "owns"][0]
+        self.assertEqual(owns.ends, ("1", "0..*"))
+        by = {n["label"]: n for n in d["nodes"]}
+        # the general class above, compartments as wide as their words
+        self.assertLess(by["Animal"]["y"] + by["Animal"]["h"], by["Dog"]["y"])
+        self.assertLess(by["Dog"]["y"] + by["Dog"]["h"], by["Collar"]["y"])
+        self.assertGreaterEqual(by["Animal"]["w"], dfont.text_width("+speak() str", 12))
+        self.assertEqual(len(by["Dog"]["parts"]), 3)
+        self.assertEqual(overlaps(d), [])
+        heads = {(e["src"], e["dst"]): (e.get("head_start"), e.get("head_end")) for e in d["edges"]}
+        ids = {n["label"]: n["id"] for n in d["nodes"]}
+        self.assertEqual(heads[(ids["Dog"], ids["Animal"])], (None, "triangle"))
+        self.assertEqual(heads[(ids["Collar"], ids["Dog"])], (None, "diamond_filled"))
+        self.assertEqual(heads[(ids["Cat"], ids["Owner"])], (None, "diamond"))
+        x = drawio.write(d, {"source": CLASSES, "kind": "class"}).decode()
+        self.assertIn("endArrow=block;endFill=0", x)
+        self.assertIn("endArrow=diamondThin;endFill=1", x)
+        self.assertIn("&lt;hr size=&quot;1&quot;", x)
+        # the multiplicities are drawn, and written as draw.io's labels at the ends
+        self.assertIn('value="0..*"', x)
+        marks = render.marks(d)
+        self.assertTrue(any(m[0] == "text" and m[3] == "0..*" for m in marks))
+
+    def test_use_cases(self):
+        dg, d = self.drawn(USECASE)
+        self.assertEqual(dg.guess_kind(), "usecase")
+        self.assertEqual(dg.nodes[dg.find_exact("Customer")].type, "uml.actor")
+        self.assertEqual(dg.nodes[dg.find_exact("Pay")].type, "uml.usecase")
+        groups = {g["name"]: g for g in d["groups"]}
+        by = {n["label"]: n for n in d["nodes"]}
+        self.assertTrue(inside(by["Pay"], groups["Shop"]))
+        self.assertFalse(inside(by["Customer"], groups["Shop"]))
+        inc = [e for e in d["edges"] if "include" in e["label"]][0]
+        self.assertTrue(inc["dashed"])
+        self.assertEqual(inc["head_end"], "open")
+        actor_line = [e for e in d["edges"] if e["src"] == by["Customer"]["id"]][0]
+        self.assertEqual(actor_line["heads"], "none")
+        self.assertEqual(overlaps(d), [])
+
+    def test_states(self):
+        dg, d = self.drawn(STATES)
+        self.assertEqual(dg.guess_kind(), "state")
+        types = sorted(n.type for n in dg.nodes.values())
+        self.assertEqual(types, ["uml.final", "uml.initial", "uml.state", "uml.state", "uml.state"])
+        self.assertIn("start [ready] / log", [e.label for e in dg.edges])
+        self.assertEqual(overlaps(d), [])
+        x = drawio.write(d, {"source": STATES}).decode()
+        self.assertIn("shape=endState", x)
+        self.assertIn("shape=startState", x)
+
+    def test_activity_with_swimlanes(self):
+        dg, d = self.drawn(ACTIVITY)
+        self.assertEqual(dg.guess_kind(), "activity")
+        lanes = {g["name"]: g for g in d["groups"]}
+        self.assertEqual(sorted(lanes), ["Customer", "Shop", "Warehouse"])
+        by = {n["label"]: n for n in d["nodes"]}
+        self.assertTrue(inside(by["Choose"], lanes["Customer"]))
+        self.assertTrue(inside(by["Ship"], lanes["Warehouse"]))
+        self.assertTrue(inside(by["Start"], lanes["Customer"]))   # before the first lane: in its neighbour's
+        self.assertEqual(by["fork"]["shape"], "bar")
+        self.assertEqual(by["In stock?"]["shape"], "decision")
+        self.assertEqual({e.label for e in dg.edges if e.label}, {"yes", "no"})
+        self.assertEqual(overlaps(d), [])
+        self.assertLess(by["Choose"]["y"], by["In stock?"]["y"])
+        x = drawio.write(d, {"source": ACTIVITY}).decode()
+        self.assertIn("swimlane;", x)
+        self.assertIn("shape=line", x)
+
+    def test_component_and_deployment(self):
+        dg, d = self.drawn(DEPLOY)
+        self.assertEqual({n.label: n.type for n in dg.nodes.values()},
+                         {"Shop UI": "uml.component", "shop.war": "uml.artifact", "Orders": "uml.component"})
+        self.assertEqual({g["kind"] for g in d["groups"]}, {"node"})
+        self.assertEqual(overlaps(d), [])
+        x = drawio.write(d, {"source": DEPLOY}).decode()
+        self.assertIn("shape=module", x)
+        self.assertIn("shape=cube", x)
+
+    def test_sequence_frames_notes_activations(self):
+        dg, d = self.drawn(SEQ2)
+        self.assertEqual(dg.nodes["user"].type, "uml.actor")
+        self.assertEqual([f["tag"] for f in d["frames"]], ["alt [valid]"])
+        self.assertEqual(len(d["frames"][0]["else"]), 1)
+        self.assertEqual([n["text"] for n in d["notes"]], ["keeps the token"])
+        self.assertEqual(len(d["activations"]), 2)
+        returns = [e for e in d["edges"] if e.get("message") and e["label"] in ("200", "401", "Home")]
+        self.assertTrue(all(e["dashed"] for e in returns))
+        msgs = [e for e in d["edges"] if e.get("message")]
+        self.assertTrue(all(a["points"][0][1] < b["points"][0][1] for a, b in zip(msgs, msgs[1:])))
+        f = d["frames"][0]
+        for e in msgs[3:5]:                          # the messages inside the frame are in it
+            self.assertTrue(f["y"] < e["points"][0][1] < f["y"] + f["h"])
+        self.assertTrue(msgs[2]["points"][0][1] < f["y"])
+        x = drawio.write(d, {"source": SEQ2}).decode()
+        for s in ("shape=umlFrame", "participant=umlActor", "perimeter=orthogonalPerimeter", "shape=note"):
+            self.assertIn(s, x)
+        # the description written back keeps them
+        again, _ = dtext.parse(dtext.to_text(dg))
+        self.assertEqual([i for _, i in again.events if "frame" in i], [{"frame": "alt", "label": "valid"}])
+
+    def test_descriptions_go_round(self):
+        for kind, text in list(TYPED.items()) + [("sequence", SEQ2), ("infrastructure", NESTED)]:
+            dg, _ = dtext.parse(text)
+            written = dtext.to_text(dg)
+            again, _ = dtext.parse(written)
+            self.assertEqual(dtext.to_text(again), written, kind)
+            self.assertEqual(sorted((n.label, n.type) for n in again.nodes.values()),
+                             sorted((n.label, n.type) for n in dg.nodes.values()), kind)
+
+    def test_read_back_from_drawio(self):
+        """A file written here and then read as anyone's (its cells alone) keeps its types, groups and heads."""
+        for kind, text in TYPED.items():
+            dg, d = self.drawn(text)
+            f = drawio.File(drawio.write(d, {"source": text, "kind": kind}))
+            d2, _ = drawio.drawing_of(f)
+            back = drawio.diagram_of(d2, kind)
+            want = sorted((n.label, n.type) for n in dg.nodes.values())
+            self.assertEqual(sorted((n.label, n.type) for n in back.nodes.values()), want, kind)
+            self.assertEqual(len(back.edges), len(dg.edges), kind)
+            self.assertEqual(sorted(back.group_info.items()), sorted(dg.group_info.items()), kind)
+            if kind == "class":
+                self.assertEqual(sorted(e.rel or "" for e in back.edges), sorted(e.rel or "" for e in dg.edges))
+                dog = back.nodes[back.find_exact("Dog")]
+                self.assertEqual(dog.extra, {"attrs": ["+breed: str"], "methods": ["+fetch()"]})
+            # and it is drawn as the file says, pictures and all
+            self.assertTrue(render.png(d2, 1.0).startswith(b"\x89PNG"))
+            ET.fromstring(render.svg(d2))
+
+    def test_pictures_of_every_kind(self):
+        for kind, text in list(TYPED.items()) + [("sequence", SEQ2)]:
+            dg, d = self.drawn(text, kind)
+            ET.fromstring(render.svg(d))
+            self.assertTrue(render.png(d, 1.0).startswith(b"\x89PNG"))
+            self.assertTrue(render.pdf(d).startswith(b"%PDF"))
+        import diagrams_kinds as K
+        import diagrams_typed as T
+        for t in K.TYPES:
+            if K.KIND_OF_TYPE[t] == "infrastructure":
+                self.assertTrue(T.icon_marks(t, 0, 0), t)
+
+
 class Sandbox(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -537,6 +868,30 @@ class AppTest(Sandbox):
         self.assertEqual(r.code, "CONFIRM_REQUIRED")
         self.assertTrue(host.undo("diagrams", r.confirm).ok)
         self.assertFalse(os.path.exists(self.path("Documents", "order-handling-2.png")))
+
+    def test_infrastructure_c4_and_uml_end_to_end(self):
+        r = self.good("diagrams.new", title="Web shop", description=INFRA)
+        self.assertEqual(r.data["kind"], "infrastructure")
+        r = self.good("diagrams.add", diagram="web shop", lines="backup [backup server]\ndb -> backup: nightly")
+        text = self.description("web shop")
+        self.assertIn("db -> backup [backup]: nightly", text)
+        f = drawio.File(slurp(self.path("Documents", "web-shop.drawio")))
+        self.assertIn("mxgraph.networks.tape_storage", f.bytes().decode())
+        if dfont.font() is not None:
+            r = self.good("diagrams.export", diagram="web shop", format="png")
+            self.assertTrue(slurp(r.data["path"]).startswith(b"\x89PNG"))
+            r = self.good("diagrams.export", diagram="web shop", format="pdf")
+            self.assertTrue(slurp(r.data["path"]).startswith(b"%PDF"))
+        r = self.good("diagrams.new", title="Banking", description=C4)
+        self.assertEqual(r.data["kind"], "c4")
+        r = self.good("diagrams.new", title="Animals", description=CLASSES)
+        self.assertEqual(r.data["kind"], "class")
+        r = self.good("diagrams.new", title="Machine", description="Idle -> Running: start", kind="state")
+        self.assertEqual(r.data["kind"], "state")
+        self.assertIn("Idle [state]", self.description("machine"))
+        r = self.call("diagrams.new", title="X", description="a -> b", kind="blueprint")
+        self.assertEqual(r.code, "BAD_ARGS")
+        self.assertIn("infrastructure", r.message if hasattr(r, "message") else str(host.as_dict(r)))
 
     def test_delete_asks_and_undo_brings_it_back(self):
         self.flow()

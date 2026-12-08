@@ -168,8 +168,15 @@ def layout(dg, title=None):
     kind = dg.kind or dg.guess_kind()
     direction = dg.direction
     keys = list(dg.nodes)
+    typed = any(dg.nodes[k].type for k in keys) or any(g[1] and dg.group_parent(g[0]) for g in dg.groups)
     if kind == "sequence":
         d = sequence(dg, keys)
+        import diagrams_typed
+        diagrams_typed.sequence_extras(dg, d)
+    elif kind in ("infrastructure", "c4", "class", "usecase", "state", "activity", "component") or (
+            typed and kind not in ("timeline", "mindmap")):
+        import diagrams_typed
+        d = diagrams_typed.layout(dg, keys, kind, direction)
     elif kind == "timeline":
         d = timeline(dg, keys, direction or "right")
     elif kind == "mindmap":
@@ -198,6 +205,15 @@ def finish(d, title):
             hw, hh = e["label_size"][0] / 2 + 4, e["label_size"][1] / 2 + 2
             xs += [lx - hw, lx + hw]
             ys += [ly - hh, ly + hh]
+    for x1, y1, x2, y2 in [(f["x"], f["y"], f["x"] + f["w"], f["y"] + f["h"])
+                           for f in d.get("frames", []) + d.get("notes", [])]:
+        xs += [x1, x2]
+        ys += [y1, y2]
+    for e in d["edges"]:
+        if e.get("ends"):
+            for p in e["points"][:1] + e["points"][-1:]:
+                xs += [p[0] - 30, p[0] + 30]
+                ys += [p[1] - 18, p[1] + 18]
     if not xs:
         xs, ys = [0, 200], [0, 80]
     top = MARGIN
@@ -212,6 +228,10 @@ def finish(d, title):
         n["x"], n["y"] = round(n["x"] + dx, 1), round(n["y"] + dy, 1)
     for g in d["groups"]:
         g["x"], g["y"] = round(g["x"] + dx, 1), round(g["y"] + dy, 1)
+    for f in d.get("frames", []) + d.get("notes", []) + d.get("activations", []):
+        f["x"], f["y"] = round(f["x"] + dx, 1), round(f["y"] + dy, 1)
+    for f in d.get("frames", []):
+        f["else"] = [(round(y + dy, 1), t) for y, t in f["else"]]
     for e in d["edges"]:
         e["points"] = [(round(x + dx, 1), round(y + dy, 1)) for x, y in e["points"]]
         if e.get("label_at"):
@@ -980,7 +1000,28 @@ def sequence(dg, keys):
         xs.append(xs[-1] + g)
     y = header + 34
     rows = []
-    for e in msgs:
+    # frames, notes and the else of a frame take room of their own before the message they come before
+    events = sorted(getattr(dg, "events", []) or [], key=lambda ev: ev[0]) if len(msgs) == len(dg.edges) else []
+    event_y = []
+    j = 0
+
+    def room(item):
+        if "frame" in item:
+            return 30
+        if "else" in item:
+            return 26
+        if item.get("end"):
+            return 16
+        if "note" in item:
+            return len(wrap(item["note"], 11, 160)) * 11 * LINE + 22
+        return 0
+    for i, e in enumerate(msgs + [None]):
+        while j < len(events) and events[j][0] <= i:
+            event_y.append((events[j][1], y))
+            y += room(events[j][1])
+            j += 1
+        if e is None:
+            break
         lh = label_size(e.label, EDGE_FONT)[1][1] if e.label else 0
         y += lh
         rows.append(y)
@@ -1012,7 +1053,7 @@ def sequence(dg, keys):
         edges.append({"src": None, "dst": None, "points": [(xs[-1] + right_room, rows[0]), (xs[-1] + right_room, rows[0])],
                       "label": "", "invisible": True, "heads": "none", "dashed": False, "stroke": "none", "width": 0,
                       "label_at": None, "label_size": (0, 0), "label_lines": []})
-    return {"nodes": nodes, "edges": edges, "groups": []}
+    return {"nodes": nodes, "edges": edges, "groups": [], "event_y": event_y, "rows": rows}
 
 
 # --- Timelines ---------------------------------------------------------------------------------

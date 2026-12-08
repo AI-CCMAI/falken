@@ -400,3 +400,39 @@ standard library alone).
 - **Capabilities offered:** `find`, `read`, `show`, `new`, `add`, `change`, `remove`, `export` (png, svg, pdf),
   `delete`. Every change keeps the file before it (`~/Documents/.versions/<id>.drawio/`) and undo puts it back;
   delete asks; an export is a new file and undo moves it to the trash.
+- **Infrastructure, C4 and UML** (8 Dec 2026, `diagrams_kinds.py` and `diagrams_typed.py`). A box can have a type,
+  written in brackets after its words: `web1 [server]`, `db [base de datos]`, `fw [firewall]`, `Shop [system]: what
+  it does`, `API [container: Java]`, `Pay [use case]`; English and Spanish words name twenty infrastructure types
+  (server, VM, container, database, storage, load balancer, firewall, router, switch, internet, user, PC, phone, DNS,
+  mail, web server, queue, cache, backup, VPN), the C4 elements and the UML ones. PlantUML's and Mermaid's ways are
+  read too: `classDiagram`, `class A { +name: str }`, `A <|-- B`, `A *-- B`, `A o-- B`, `A ..|> I`, `"1" --> "*"`,
+  `actor`, `usecase (Pay)`, `(A) ..> (B) : <<include>>`, `stateDiagram`, `[*] --> Idle`, the activity syntax
+  (`start`, `:action;`, `if (q) then (yes)`, `fork`, `|Lane|`, `stop`), C4-PlantUML's `Person()`, `System_Ext()`,
+  `Container()`, `Rel()`, `System_Boundary()`, and a sequence's `alt`/`opt`/`loop`/`else`/`end`, `activate`,
+  `->>+`, `note right of`. Groups nest (`group VPC [zone]` inside `group Region`), and say what they are: zone,
+  boundary, lane, node, package, system. The kind is guessed from the types when not said.
+- **Their drawings.** Infrastructure left to right from the outside in (people, internet, the edge, the DMZ,
+  applications, data, backups: the tiers are hints where the arrows say nothing), each type a picture drawn here with
+  the other marks (no outside file), its words below it, lines between groups routed square round the boxes in the
+  way. C4 with its usual colours (people and the system dark blue, external things grey, containers lighter), the
+  element's name, `[type: technology]` and description, dashed boundaries named at the bottom and a legend. Class
+  diagrams with the general class above (inheritance and a whole's diamond laid out upward) and compartments as
+  wide and tall as their words; each relation with UML's end (hollow triangle, dashed for implementation, open
+  arrow, filled or hollow diamond at the whole) and multiplicities at the ends. Use cases as ellipses in the system's
+  box with the actors outside; states with the start dot and the end bullseye; activities with decisions, merges,
+  fork and join bars and one column per swimlane; components with UML's component mark, nodes as boxes in 3D,
+  artifacts as pages. Sequences gained activation bars, frames with their else lines, notes and actors.
+- **In the file, draw.io's own shapes**, every name checked against draw.io's sidebar sources (8 Dec 2026;
+  `VERIFIED` in `diagrams_kinds.py`, and a test that no style names anything else): `mxgraph.networks.*` for
+  infrastructure, AWS's (`mxgraph.aws4.*`, groups `group_vpc2`, `group_region`...) or Azure's (`img/lib/azure2/...`)
+  only when the description or title names that cloud; C4's shapes with their data (`c4Name`, `c4Type`,
+  `c4Technology`, `c4Description`); UML's (`umlActor`, `startState`/`endState`, `module`, `cube`, `note`,
+  `swimlane`, `umlFrame`, class compartments split by `<hr>` as draw.io writes them; edges with `block`/`open`/
+  `diamondThin` ends). A type with no stencil (queue, DNS, container in the network library) is a labelled box. Each
+  typed cell also says its type (`falkenType`), so a file changed in draw.io is drawn here as it was meant; a file
+  from elsewhere is read by its stencils.
+- **Not supported:** UML object, timing, communication and interaction-overview diagrams; packages' imports;
+  qualified associations and association classes; nested states (a state inside a state) and history states;
+  sequence diagrams' `par` frames drawn apart from `alt` (they are drawn as frames, not as parallel regions),
+  lifelines created or destroyed mid-way; C4's dynamic and deployment views, and its component level as more than a
+  third kind of box; draw.io's GCP, Kubernetes and Cisco stencil libraries.
