@@ -379,7 +379,7 @@ def view_command(app_name, title):
         # (--log-level=error: foot's warnings about what the compositor lacks are no error of the window's,
         # and would fill views.err, which a problem report counts as error output)
         words = ["foot", "--log-level=error", "--app-id=falken-view", "--title", "{title}",
-                 sys.executable, "-m", "falken.view", "{app}"]
+                 sys.executable, "-s", "-m", "falken.view", "{app}"]
     else:
         return None
     return [str(w).replace("{app}", app_name).replace("{title}", title) for w in words]

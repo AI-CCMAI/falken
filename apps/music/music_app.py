@@ -505,7 +505,7 @@ def start_player(queue):
         return True
     player = os.path.join(os.path.dirname(os.path.abspath(__file__)), "music_player.py")
     env = dict(os.environ, MUSIC_STATE=state_dir())
-    argv = [sys.executable, player]
+    argv = [sys.executable, "-s", player]
     if shutil.which("systemd-run") and os.environ.get("MUSIC_NO_SYSTEMD") != "1":
         r = subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "--unit",
                             f"falken-music-{secrets.token_hex(3)}", f"--setenv=MUSIC_STATE={state_dir()}"]
