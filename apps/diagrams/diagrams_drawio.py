@@ -1,0 +1,1010 @@
+"""Diagrams: draw.io files (.drawio), written and read.
+
+A .drawio file is draw.io's own format: an <mxfile> with one <diagram> per page, each an mxGraphModel of cells
+(boxes are vertices, lines are edges, a group is a vertex the others hang from). This application writes it
+uncompressed, with every box, line and group placed, so draw.io opens it as it is and anyone can retouch it there.
+
+What it was made from goes with it, as data of the page's first cell (cell 0, what draw.io calls the diagram's own
+data: "Edit Data" with nothing selected shows it, and draw.io keeps it when it saves): the description
+(falken_source), its kind, direction and title, and a mark of every cell as written (falken_rev). When the cells are
+still the ones written (the mark matches), a change goes back to the description and the layout is made again. When
+someone changed the drawing in draw.io (a box moved, a colour, a new line), the file is changed in place instead:
+words, boxes and lines are edited where they are, and what was done in draw.io stays.
+
+Files from elsewhere are read with care: no DOCTYPE or entities, limits on size and cells, compressed pages
+(base64 of raw deflate of URL-encoded XML, draw.io's older form) inflated with a limit, HTML labels reduced to their
+words, and hidden words (cells not visible, letters too small, the same colour as the box) left out.
+"""
+import base64
+import hashlib
+import html
+import re
+import time
+import urllib.parse
+import xml.etree.ElementTree as ET
+import zlib
+
+from diagrams_layout import EDGE, TEXT, box_size, clip, colours, finish, make_edge, wrap
+from diagrams_text import Diagram, Edge, clean_label, fold
+
+AGENT = "Falken Diagrams 1"
+MAX_FILE = 10 << 20
+MAX_XML = 20 << 20
+MAX_CELLS = 3000
+
+
+class DrawioError(ValueError):
+    pass
+
+
+# --- Writing ------------------------------------------------------------------------------------
+
+SHAPE_STYLE = {
+    "box": "rounded=1;absoluteArcSize=1;arcSize=8;whiteSpace=wrap;html=1;",
+    "round": "rounded=1;arcSize=50;whiteSpace=wrap;html=1;",
+    "card": "rounded=1;absoluteArcSize=1;arcSize=20;whiteSpace=wrap;html=1;",
+    "decision": "rhombus;whiteSpace=wrap;html=1;",
+    "circle": "ellipse;whiteSpace=wrap;html=1;aspect=fixed;",
+    "dot": "ellipse;html=1;aspect=fixed;strokeWidth=2;",
+    "database": "shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=9;",
+    "data": "shape=parallelogram;perimeter=parallelogramPerimeter;whiteSpace=wrap;html=1;fixedSize=1;size=12;",
+    "hexagon": "shape=hexagon;perimeter=hexagonPerimeter2;whiteSpace=wrap;html=1;fixedSize=1;size=12;",
+    "note": "shape=note;whiteSpace=wrap;html=1;size=12;",
+    "text": "text;html=1;align=center;verticalAlign=middle;whiteSpace=wrap;",
+    "lifeline": ("shape=umlLifeline;perimeter=lifelinePerimeter;whiteSpace=wrap;html=1;container=0;dropTarget=0;"
+                 "collapsible=0;recursiveResize=0;outlineConnect=0;portConstraint=eastwest;"
+                 "newEdgeStyle={\"curved\":0,\"rounded\":0};"),
+}
+
+
+def num(v):
+    v = round(float(v), 1)
+    return str(int(v)) if v == int(v) else str(v)
+
+
+def label_html(text):
+    return "<br>".join(html.escape(t, quote=False) for t in str(text).split("\n"))
+
+
+def node_value(n):
+    if n.get("when") is not None and n.get("shape") == "card":
+        parts = [f"<b>{html.escape(n['when'], quote=False)}</b>"] if n.get("when") else []
+        if n.get("label"):
+            parts.append(label_html(n["label"]))
+        return "<br>".join(parts)
+    return label_html(n.get("label", ""))
+
+
+def node_style(n):
+    shape = n.get("shape", "box")
+    s = SHAPE_STYLE.get(shape, SHAPE_STYLE["box"])
+    if shape == "lifeline":
+        s += f"size={num(n['header'])};"
+    if shape == "database":
+        s = s.replace("size=9;", f"size={num(min(9.0, n['h'] / 6))};")
+    if shape != "text":
+        s += f"fillColor={n['fill']};strokeColor={n['stroke']};"
+    s += f"fontColor={n.get('text', TEXT)};fontSize={num(n.get('font', 13))};"
+    if n.get("bold"):
+        s += "fontStyle=1;"
+    return s
+
+
+def geometry(parent, x, y, w, h):
+    return ET.SubElement(parent, "mxGeometry", {"x": num(x), "y": num(y), "width": num(w), "height": num(h),
+                                                "as": "geometry"})
+
+
+def along(points, at):
+    """Where a point lies along a line, as draw.io places an edge's label: -1 at its start, 0 halfway, 1 at its end."""
+    total, best, where = 0.0, None, 0.0
+    lengths = []
+    for (x1, y1), (x2, y2) in zip(points, points[1:]):
+        lengths.append(abs(x2 - x1) + abs(y2 - y1))
+    total = sum(lengths) or 1.0
+    run = 0.0
+    for ((x1, y1), (x2, y2)), ln in zip(zip(points, points[1:]), lengths):
+        # the nearest point of this piece
+        dx, dy = x2 - x1, y2 - y1
+        t = 0.0 if not (dx or dy) else max(0.0, min(1.0, ((at[0] - x1) * dx + (at[1] - y1) * dy) / (dx * dx + dy * dy)))
+        px, py = x1 + dx * t, y1 + dy * t
+        d = (px - at[0]) ** 2 + (py - at[1]) ** 2
+        if best is None or d < best:
+            best, where = d, run + ln * t
+        run += ln
+    return round(2 * where / total - 1, 3)
+
+
+def write(d, meta):
+    """The .drawio file (bytes) of a drawing. meta: source, kind, direction, title (what it was made from)."""
+    mxfile = ET.Element("mxfile", {"host": "Falken", "agent": AGENT, "version": "24.7.17", "type": "device",
+                                   "modified": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())})
+    page = ET.SubElement(mxfile, "diagram", {"id": "falken-" + hashlib.sha256(
+        (meta.get("title") or "").encode()).hexdigest()[:12], "name": (meta.get("title") or "Page-1")[:80]})
+    model = ET.SubElement(page, "mxGraphModel", {
+        "dx": "0", "dy": "0", "grid": "1", "gridSize": "10", "guides": "1", "tooltips": "1", "connect": "1",
+        "arrows": "1", "fold": "1", "page": "1", "pageScale": "1", "pageWidth": str(max(850, d["width"])),
+        "pageHeight": str(max(1100, d["height"])), "math": "0", "shadow": "0"})
+    root = ET.SubElement(model, "root")
+    data = {"id": "0", "label": "", "falken": "1"}
+    for k in ("source", "kind", "direction", "title"):
+        if meta.get(k):
+            data["falken_" + k] = str(meta[k])
+    zero = ET.SubElement(root, "object", data)
+    ET.SubElement(zero, "mxCell")
+    ET.SubElement(root, "mxCell", {"id": "1", "parent": "0"})
+    groups = {g["id"]: g for g in d["groups"]}
+    for g in d["groups"]:
+        cell = ET.SubElement(root, "mxCell", {
+            "id": g["id"], "value": label_html(g["name"]), "vertex": "1", "parent": "1",
+            "style": ("rounded=1;absoluteArcSize=1;arcSize=16;whiteSpace=wrap;html=1;container=1;collapsible=0;"
+                      f"fillColor={g['fill']};strokeColor={g['stroke']};dashed=1;verticalAlign=top;align=left;"
+                      "spacingLeft=10;spacingTop=2;fontStyle=1;fontSize=12;fontColor=#333333;")})
+        geometry(cell, g["x"], g["y"], g["w"], g["h"])
+    if d.get("title"):
+        t = d["title"]
+        cell = ET.SubElement(root, "mxCell", {
+            "id": "title", "value": label_html(t["text"]), "vertex": "1", "parent": "1",
+            "style": "text;html=1;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=18;fontStyle=1;fontColor=#1a1a1a;"})
+        geometry(cell, t["x"], t["y"], t["w"] + 10, t["h"] + 4)
+    nodes = {n["id"]: n for n in d["nodes"]}
+    for e_i, e in enumerate(d["edges"]):
+        if e.get("invisible"):
+            continue
+        style = "edgeStyle=none;rounded=0;html=1;"
+        heads = e.get("heads", "end")
+        style += "endArrow=block;endFill=1;" if heads in ("end", "both") else "endArrow=none;"
+        style += "startArrow=block;startFill=1;" if heads == "both" else "startArrow=none;"
+        style += f"strokeColor={e.get('stroke', EDGE)};strokeWidth={num(e.get('width', 1.4))};fontSize=11;" \
+                 f"fontColor=#333333;"
+        if e.get("dashed"):
+            style += "dashed=1;"
+        if e.get("label_bg", True):
+            style += "labelBackgroundColor=#ffffff;"
+        else:
+            style += "labelBackgroundColor=none;verticalAlign=bottom;"
+        pts = e["points"]
+        src, dst = nodes.get(e.get("src")), nodes.get(e.get("dst"))
+        fixed = e.get("message") or len(pts) > 2 or (src and dst and on_border(src, pts[0]) and on_border(dst, pts[-1]))
+        if src and fixed:
+            style += port("exit", src, pts[0])
+        if dst and fixed:
+            style += port("entry", dst, pts[-1])
+        attrs = {"id": f"e{e_i + 1}", "value": label_html(e.get("label", "")), "edge": "1", "parent": "1",
+                 "style": style}
+        if src:
+            attrs["source"] = src["id"]
+        if dst:
+            attrs["target"] = dst["id"]
+        cell = ET.SubElement(root, "mxCell", attrs)
+        geo = ET.SubElement(cell, "mxGeometry", {"relative": "1", "as": "geometry"})
+        if e.get("label") and e.get("label_at"):
+            geo.set("x", num(along(pts, e["label_at"])))
+            if not e.get("label_bg", True):
+                geo.set("y", "-2")
+        if not src:
+            ET.SubElement(geo, "mxPoint", {"x": num(pts[0][0]), "y": num(pts[0][1]), "as": "sourcePoint"})
+        if not dst:
+            ET.SubElement(geo, "mxPoint", {"x": num(pts[-1][0]), "y": num(pts[-1][1]), "as": "targetPoint"})
+        if len(pts) > 2:
+            arr = ET.SubElement(geo, "Array", {"as": "points"})
+            for x, y in pts[1:-1]:
+                ET.SubElement(arr, "mxPoint", {"x": num(x), "y": num(y)})
+    for n in d["nodes"]:
+        g = groups.get(n.get("group"))
+        ox, oy = (g["x"], g["y"]) if g else (0, 0)
+        cell = ET.SubElement(root, "mxCell", {"id": n["id"], "value": node_value(n), "style": node_style(n),
+                                              "vertex": "1", "parent": g["id"] if g else "1"})
+        geometry(cell, n["x"] - ox, n["y"] - oy, n["w"], n["h"])
+    zero.set("falken_rev", mark(root))
+    ET.indent(mxfile, "  ")
+    return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(mxfile, encoding="utf-8")
+
+
+def on_border(n, p):
+    x, y = p
+    return (abs(x - n["x"]) < 0.6 or abs(x - n["x"] - n["w"]) < 0.6 or abs(y - n["y"]) < 0.6
+            or abs(y - n["y"] - n["h"]) < 0.6)
+
+
+def snap(v):
+    for k in (0.0, 0.5, 1.0):
+        if abs(v - k) < 0.004:
+            return k
+    return round(v, 4)
+
+
+def port(which, n, p):
+    rx = snap((p[0] - n["x"]) / n["w"]) if n["w"] else 0.5
+    ry = snap((p[1] - n["y"]) / n["h"]) if n["h"] else 0.5
+    return f"{which}X={round(rx, 4)};{which}Y={round(ry, 4)};{which}Dx=0;{which}Dy=0;{which}Perimeter=0;"
+
+
+# --- The mark of what was written ----------------------------------------------------------------
+
+def cells_of(root):
+    """[(id, element with the data or None, mxCell)] of a page's root, data wrapper (object, UserObject) included."""
+    out = []
+    for el in list(root):
+        if el.tag == "mxCell":
+            out.append((el.get("id"), None, el))
+        elif el.tag in ("object", "UserObject"):
+            inner = el.find("mxCell")
+            if inner is None:
+                inner = ET.Element("mxCell")
+            out.append((el.get("id"), el, inner))
+    return out
+
+
+def mark(root):
+    """A short mark of every cell but the first: ids, words, styles, places and lines. Unchanged while nobody
+    moves, writes or restyles anything (draw.io reorders nothing of this when it saves)."""
+    rows = []
+    for cid, data, cell in cells_of(root):
+        if cid == "0":
+            continue
+        value = data.get("label") if data is not None else cell.get("value")
+        style = ";".join(sorted(p for p in (cell.get("style") or "").split(";") if p))
+        geo = cell.find("mxGeometry")
+        g = []
+        if geo is not None:
+            g = [round(float(geo.get(k) or 0)) for k in ("x", "y", "width", "height")]
+            for p in geo.iter("mxPoint"):
+                g += [round(float(p.get("x") or 0)), round(float(p.get("y") or 0))]
+        rows.append([cid, cell.get("parent"), cell.get("vertex"), cell.get("edge"), cell.get("source"),
+                     cell.get("target"), value or "", style, g, cell.get("visible")])
+    rows.sort(key=lambda r: str(r[0]))
+    return hashlib.sha256(repr(rows).encode("utf-8")).hexdigest()[:16]
+
+
+# --- Reading -------------------------------------------------------------------------------------
+
+def parse_xml(data):
+    if len(data) > MAX_XML:
+        raise DrawioError("too big")
+    head = data[:4096].lower()
+    if b"<!doctype" in data.lower() or b"<!entity" in head:
+        raise DrawioError("a DOCTYPE or an entity")
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise DrawioError("not UTF-8")
+    try:
+        return ET.fromstring(data)
+    except ET.ParseError as e:
+        raise DrawioError(f"not XML ({e})")
+
+
+def inflate(text):
+    """A compressed page: base64 of raw deflate of URL-encoded XML."""
+    try:
+        raw = base64.b64decode("".join(text.split()), validate=True)
+        d = zlib.decompressobj(-15)
+        out = d.decompress(raw, MAX_XML)
+        if d.unconsumed_tail:
+            raise DrawioError("a page too big")
+        return urllib.parse.unquote(out.decode("utf-8")).encode("utf-8")
+    except (ValueError, zlib.error, UnicodeDecodeError) as e:
+        raise DrawioError(f"a compressed page that cannot be read ({e.__class__.__name__})")
+
+
+class File:
+    """A .drawio file as read: its tree, its first page's model, what it was made from, and whether the cells are
+    still as written (own)."""
+
+    def __init__(self, data):
+        if len(data) > MAX_FILE:
+            raise DrawioError("the file is too big")
+        self.tree = parse_xml(data)
+        self.pages = 1
+        self.page = None
+        if self.tree.tag == "mxfile":
+            pages = self.tree.findall("diagram")
+            if not pages:
+                raise DrawioError("no page")
+            self.pages = len(pages)
+            self.page = pages[0]
+            model = self.page.find("mxGraphModel")
+            if model is None:
+                model = parse_xml(inflate(self.page.text or ""))
+                if model.tag != "mxGraphModel":
+                    raise DrawioError("a page with no drawing")
+                self.page.text = None
+                self.page.append(model)
+                self.compressed = True
+            else:
+                self.compressed = False
+        elif self.tree.tag == "mxGraphModel":
+            model = self.tree
+            self.compressed = False
+        else:
+            raise DrawioError("not a draw.io file")
+        self.model = model
+        self.root = model.find("root")
+        if self.root is None:
+            raise DrawioError("a drawing with no cells")
+        if len(self.root) > MAX_CELLS:
+            raise DrawioError("too many cells")
+        zero = next((data for cid, data, _ in cells_of(self.root) if cid == "0" and data is not None), None)
+        self.meta = {}
+        if zero is not None and zero.get("falken") == "1":
+            for k in ("source", "kind", "direction", "title", "rev"):
+                if zero.get("falken_" + k) is not None:
+                    self.meta[k] = zero.get("falken_" + k)
+        self.ours = self.tree.get("agent") == AGENT or bool(self.meta)
+        self.own = bool(self.meta.get("source")) and self.meta.get("rev") == mark(self.root)
+
+    def bytes(self):
+        if self.tree.tag == "mxfile":
+            self.tree.set("modified", time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()))
+        ET.indent(self.tree, "  ")
+        return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(self.tree, encoding="utf-8")
+
+    def zero(self):
+        for cid, data, cell in cells_of(self.root):
+            if cid == "0":
+                if data is None:
+                    # cell 0 becomes an object with data, as draw.io writes it
+                    i = list(self.root).index(cell)
+                    self.root.remove(cell)
+                    data = ET.Element("object", {"id": "0", "label": ""})
+                    ET.SubElement(data, "mxCell")
+                    self.root.insert(i, data)
+                return data
+        data = ET.Element("object", {"id": "0", "label": ""})
+        ET.SubElement(data, "mxCell")
+        self.root.insert(0, data)
+        return data
+
+    def edited_here(self, kind=None, direction=None, title=None):
+        """After a change in place: the description is no longer what the cells say; the kind and title stay."""
+        z = self.zero()
+        for k in ("source", "rev"):
+            if "falken_" + k in z.attrib:
+                del z.attrib["falken_" + k]
+        z.set("falken", "1")
+        for k, v in (("kind", kind), ("direction", direction), ("title", title)):
+            if v:
+                z.set("falken_" + k, v)
+
+
+def style_of(s):
+    out = {}
+    for part in (s or "").split(";"):
+        if not part:
+            continue
+        k, eq, v = part.partition("=")
+        out[k.strip()] = v.strip() if eq else ""
+    return out
+
+
+def style_text(d):
+    return "".join(f"{k}={v};" if v != "" else f"{k};" for k, v in d.items())
+
+
+TAGS = re.compile(r"<[^>]*>")
+
+
+def words_of(value, style):
+    """The words of a label: HTML (html=1) reduced to text, line breaks kept."""
+    v = value or ""
+    if style.get("html") == "1" or "<" in v:
+        v = re.sub(r"(?i)<\s*br\s*/?\s*>|</\s*(div|p|li|tr|h\d)\s*>", "\n", v)
+        v = re.sub(r"(?is)<\s*(style|script)[^>]*>.*?<\s*/\s*\1\s*>", "", v)
+        v = TAGS.sub("", v)
+        v = html.unescape(v)
+    lines = [" ".join(t.split()) for t in v.replace("\r", "").split("\n")]
+    return "\n".join(t for t in lines if t)[:400]
+
+
+def near(a, b):
+    try:
+        ca, cb = a.lstrip("#").lower(), b.lstrip("#").lower()
+        if len(ca) == 3:
+            ca = "".join(c * 2 for c in ca)
+        if len(cb) == 3:
+            cb = "".join(c * 2 for c in cb)
+        va = [int(ca[i:i + 2], 16) for i in (0, 2, 4)]
+        vb = [int(cb[i:i + 2], 16) for i in (0, 2, 4)]
+        return sum(abs(x - y) for x, y in zip(va, vb)) < 40
+    except (ValueError, IndexError):
+        return False
+
+
+def hidden(style, cell):
+    """Words nobody sees: a cell not visible, letters under 4 points or of no opacity, the colour of the box."""
+    if cell.get("visible") == "0" or style.get("noLabel") == "1":
+        return True
+    try:
+        if float(style.get("fontSize", 12)) < 4:
+            return True
+        if float(style.get("textOpacity", 100)) < 15 or float(style.get("opacity", 100)) < 5:
+            return True
+    except ValueError:
+        pass
+    fc = style.get("fontColor", "")
+    fill = style.get("fillColor", "#ffffff")
+    if fill in ("none", "default", ""):
+        fill = "#ffffff"
+    return bool(fc.startswith("#") and fill.startswith("#") and near(fc, fill))
+
+
+def shape_of(style, w, h):
+    shape = style.get("shape", "")
+    if "umlLifeline" in shape:
+        return "lifeline"
+    if "rhombus" in style or shape == "rhombus":
+        return "decision"
+    if "ellipse" in style or shape in ("ellipse", "doubleEllipse"):
+        return "dot" if max(w, h) <= 18 else "circle"
+    if shape.startswith("cylinder") or "datastore" in shape:
+        return "database"
+    if shape == "parallelogram":
+        return "data"
+    if shape.startswith("hexagon"):
+        return "hexagon"
+    if shape == "note":
+        return "note"
+    if "text" in style or shape == "text":
+        return "text"
+    if style.get("rounded") == "1":
+        try:
+            if style.get("absoluteArcSize") != "1" and float(style.get("arcSize", 15)) >= 40:
+                return "round"
+        except ValueError:
+            pass
+        return "card" if style.get("absoluteArcSize") == "1" and style.get("arcSize") == "20" else "box"
+    return "box"
+
+
+def colour(v, default):
+    return v if v and v.startswith("#") and len(v) in (4, 7) else default
+
+
+def fnum(v, default=0.0):
+    try:
+        x = float(v)
+        return x if x == x and abs(x) < 1e7 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def drawing_of(f):
+    """A drawing from a file's cells (to show it or export it as it is in the file, draw.io's changes and all), and
+    what is hidden in it. Returns (drawing, info) with info: hidden (how many labels left out), cells."""
+    cells = cells_of(f.root)
+    by_id = {}
+    for cid, data, cell in cells:
+        if cid:
+            by_id[cid] = (data, cell)
+    layers = {cid for cid, (data, cell) in by_id.items() if cell.get("parent") in (None, "0") and cid != "0"}
+    kids = {}
+    for cid, (data, cell) in by_id.items():
+        kids.setdefault(cell.get("parent"), []).append(cid)
+
+    def offset(cid, depth=0):
+        data, cell = by_id.get(cid, (None, None))
+        if cell is None or cid in layers or cid == "0" or depth > 20:
+            return 0.0, 0.0
+        geo = cell.find("mxGeometry")
+        px, py = offset(cell.get("parent"), depth + 1)
+        if geo is None or cell.get("edge") == "1":
+            return px, py
+        return px + fnum(geo.get("x")), py + fnum(geo.get("y"))
+    nodes, groups, edges, info = [], [], [], {"hidden": 0, "cells": 0}
+    title = None
+    for cid, (data, cell) in by_id.items():
+        if cell.get("vertex") != "1" or cid in layers:
+            continue
+        info["cells"] += 1
+        style = style_of(cell.get("style"))
+        geo = cell.find("mxGeometry")
+        if geo is None:
+            continue
+        px, py = offset(cell.get("parent"))
+        x, y = px + fnum(geo.get("x")), py + fnum(geo.get("y"))
+        w, h = fnum(geo.get("width"), 80), fnum(geo.get("height"), 40)
+        parent_cell = by_id.get(cell.get("parent"), (None, None))[1]
+        if parent_cell is not None and parent_cell.get("edge") == "1":
+            continue   # a label of a line: read with the line
+        value = data.get("label") if data is not None else cell.get("value")
+        words = words_of(value, style)
+        if words and hidden(style, cell):
+            info["hidden"] += 1
+            words = ""
+        if cell.get("visible") == "0":
+            continue
+        is_group = bool(kids.get(cid)) and any(by_id[k][1].get("vertex") == "1" for k in kids[cid]) or \
+            style.get("container") == "1" or "group" in style or "swimlane" in style
+        fill_d, stroke_d = colours("blue")
+        if is_group:
+            groups.append({"id": cid, "name": words.replace("\n", " "), "x": x, "y": y, "w": w, "h": h,
+                           "fill": colour(style.get("fillColor"), "#f7f7f7"),
+                           "stroke": colour(style.get("strokeColor"), "#9e9e9e")})
+            continue
+        shape = shape_of(style, w, h)
+        size = fnum(style.get("fontSize"), 12) or 12
+        if cid == "title":
+            lines = wrap(words, 18, 700, True)
+            title = {"text": words, "lines": lines, "x": x, "y": y, "w": w, "h": h}
+            continue
+        when = None
+        bold_lines = 0
+        if shape == "card" and value and re.match(r"(?is)\s*<b>(.*?)</b>", value or ""):
+            when = words_of(re.match(r"(?is)\s*<b>(.*?)</b>", value).group(1), style)
+            bold_lines = len(wrap(when, size + 1, max(w - 16, 30), True))
+            label = words[len(when):].strip() if words.startswith(when) else words
+        else:
+            label = words
+        node = {"id": cid, "key": None, "label": label, "when": when, "x": x, "y": y, "w": w, "h": h,
+                "shape": shape, "fill": colour(style.get("fillColor"), fill_d if shape != "text" else "none"),
+                "stroke": colour(style.get("strokeColor"), stroke_d if shape != "text" else "none"),
+                "font": min(max(size, 6), 40), "bold": style.get("fontStyle") in ("1", "3", "5", "7"),
+                "text": colour(style.get("fontColor"), TEXT), "bold_lines": bold_lines}
+        if style.get("fillColor") == "none":
+            node["fill"] = "none" if shape in ("text",) else "#ffffff"
+        if style.get("strokeColor") == "none":
+            node["stroke"] = "none"
+        maxw = max(w - (20 if shape not in ("decision",) else w * 0.4), 20)
+        node["lines"] = wrap(words, node["font"], maxw, node["bold"]) if words else []
+        if shape == "lifeline":
+            node["header"] = fnum(style.get("size"), 40)
+        if shape == "dot":
+            node["decoration"] = True
+        nodes.append(node)
+    by_node = {n["id"]: n for n in nodes}
+    label_kids = {}
+    for cid, (data, cell) in by_id.items():
+        parent = by_id.get(cell.get("parent"), (None, None))[1]
+        if cell.get("vertex") == "1" and parent is not None and parent.get("edge") == "1":
+            st = style_of(cell.get("style"))
+            v = words_of(data.get("label") if data is not None else cell.get("value"), st)
+            if v and not hidden(st, cell):
+                label_kids.setdefault(cell.get("parent"), []).append(v)
+    for cid, (data, cell) in by_id.items():
+        if cell.get("edge") != "1" or cell.get("visible") == "0":
+            continue
+        info["cells"] += 1
+        style = style_of(cell.get("style"))
+        geo = cell.find("mxGeometry")
+        src, dst = by_node.get(cell.get("source")), by_node.get(cell.get("target"))
+        sp = tp = None
+        way = []
+        if geo is not None:
+            for p in geo:
+                if p.tag == "mxPoint" and p.get("as") == "sourcePoint":
+                    sp = (fnum(p.get("x")), fnum(p.get("y")))
+                elif p.tag == "mxPoint" and p.get("as") == "targetPoint":
+                    tp = (fnum(p.get("x")), fnum(p.get("y")))
+                elif p.tag == "Array" and p.get("as") == "points":
+                    way = [(fnum(q.get("x")), fnum(q.get("y"))) for q in p.findall("mxPoint")][:200]
+        if (src is None and sp is None) or (dst is None and tp is None):
+            continue
+        pts = route(src, dst, sp, tp, way, style)
+        value = data.get("label") if data is not None else cell.get("value")
+        label = words_of(value, style)
+        if label and hidden(style, cell):
+            info["hidden"] += 1
+            label = ""
+        if not label and label_kids.get(cid):
+            label = " ".join(label_kids[cid])
+        heads = "end"
+        if style.get("endArrow") == "none":
+            heads = "none"
+        if style.get("startArrow") not in (None, "", "none"):
+            heads = "both" if heads == "end" else "end"
+            if heads == "end":
+                pts = pts[::-1]
+        at = None
+        if label and geo is not None and geo.get("x") is not None:
+            at = point_along(pts, fnum(geo.get("x")))
+        e = make_edge(_E(label, style.get("dashed") == "1", heads), src["id"] if src else None,
+                      dst["id"] if dst else None, pts, at)
+        e["stroke"] = colour(style.get("strokeColor"), EDGE)
+        e["width"] = min(max(fnum(style.get("strokeWidth"), 1.4), 0.5), 8)
+        if style.get("labelBackgroundColor") == "none":
+            e["label_bg"] = False
+            if e["label_at"]:
+                e["label_at"] = (e["label_at"][0], e["label_at"][1] - e["label_size"][1] / 2 - 1)
+        edges.append(e)
+    d = {"nodes": nodes, "edges": edges, "groups": groups}
+    # (placed as they are: only moved to start at the margin)
+    d = finish(d, None)
+    if title:
+        d["title"] = None
+        t = title
+        nodes_t = {"id": "title", "key": None, "label": t["text"], "lines": t["lines"], "shape": "text", "x": 0, "y": 0,
+                   "w": t["w"], "h": t["h"], "fill": "none", "stroke": "none", "font": 18, "bold": True, "text": TEXT}
+        # the title cell is placed where it is, among the rest
+        xs = [n["x"] for n in nodes] + [g["x"] for g in groups]
+        ys = [n["y"] for n in nodes] + [g["y"] for g in groups]
+        nodes_t["x"], nodes_t["y"] = (min(xs) if xs else 24), (min(ys) - t["h"] - 12 if ys else 24)
+        d["nodes"].insert(0, nodes_t)
+        d = finish(d, None)
+        d["nodes"][0]["lines"] = t["lines"]
+        d["nodes"][0]["align"] = "left"
+    return d, info
+
+
+def point_along(points, rel):
+    """The point of a line at draw.io's label place (-1 its start, 0 halfway, 1 its end)."""
+    lengths = [abs(x2 - x1) + abs(y2 - y1) for (x1, y1), (x2, y2) in zip(points, points[1:])]
+    total = sum(lengths)
+    if not total:
+        return points[0]
+    want = (max(-1.0, min(1.0, rel)) + 1) / 2 * total
+    for ((x1, y1), (x2, y2)), ln in zip(zip(points, points[1:]), lengths):
+        if want <= ln and ln:
+            t = want / ln
+            return x1 + (x2 - x1) * t, y1 + (y2 - y1) * t
+        want -= ln
+    return points[-1]
+
+
+class _E:
+    def __init__(self, label, dashed, heads):
+        self.label, self.dashed, self.heads = label, dashed, heads
+
+
+def centre(n):
+    return n["x"] + n["w"] / 2, n["y"] + n["h"] / 2
+
+
+def route(src, dst, sp, tp, way, style):
+    """The points of a line as draw.io would draw it, near enough: from a port or the border of the box toward the
+    next point, through the points given, to the border of the other box."""
+    def port_point(n, which):
+        if n is None or f"{which}X" not in style or f"{which}Y" not in style:
+            return None
+        return (n["x"] + n["w"] * fnum(style[f"{which}X"], 0.5) + fnum(style.get(f"{which}Dx")),
+                n["y"] + n["h"] * fnum(style[f"{which}Y"], 0.5) + fnum(style.get(f"{which}Dy")))
+    a = port_point(src, "exit") or sp
+    b = port_point(dst, "entry") or tp
+    elbow = style.get("edgeStyle") in ("orthogonalEdgeStyle", "elbowEdgeStyle", "entityRelationEdgeStyle")
+    if elbow and not way and src is not None and dst is not None:
+        (sx, sy), (tx, ty) = centre(src), centre(dst)
+        if abs(ty - sy) >= abs(tx - sx):
+            down = ty > sy
+            a = a or (sx, src["y"] + (src["h"] if down else 0))
+            b = b or (tx, dst["y"] + (0 if down else dst["h"]))
+            mid = (a[1] + b[1]) / 2
+            return simplify_pts([a, (a[0], mid), (b[0], mid), b])
+        right = tx > sx
+        a = a or (src["x"] + (src["w"] if right else 0), sy)
+        b = b or (dst["x"] + (0 if right else dst["w"]), ty)
+        mid = (a[0] + b[0]) / 2
+        return simplify_pts([a, (mid, a[1]), (mid, b[1]), b])
+    if a is None:
+        a = clip(src, way[0] if way else (b or centre(dst)))
+    if b is None:
+        b = clip(dst, way[-1] if way else a)
+    return simplify_pts([a] + way + [b])
+
+
+def simplify_pts(pts):
+    out = []
+    for p in pts:
+        if not out or abs(out[-1][0] - p[0]) > 0.01 or abs(out[-1][1] - p[1]) > 0.01:
+            out.append(p)
+    return out if len(out) > 1 else out + out
+
+
+def diagram_of(d, kind=None):
+    """A Diagram (what a description says) from a drawing read from a file: its boxes, lines and groups."""
+    dg = Diagram(kind)
+    key_of = {}
+    lifelines = [n for n in d["nodes"] if n["shape"] == "lifeline"]
+    for n in d["nodes"]:
+        if n.get("decoration") or n["id"] == "title" or (not n["label"] and not n.get("when")):
+            continue
+        label = n["label"] or n.get("when") or ""
+        key = dg.add_node(label or n["id"], None if n["shape"] in ("box", "lifeline", "card") else n["shape"],
+                          when=n.get("when"))
+        dg.nodes[key].label = clean_label(n["label"]) if n["label"] else ""
+        key_of[n["id"]] = key
+    group_name = {g["id"]: g["name"] or g["id"] for g in d["groups"]}
+    for n in d["nodes"]:
+        if n["id"] in key_of:
+            gid = n.get("group")
+            if gid is None:
+                for g in d["groups"]:
+                    if g["x"] <= n["x"] and g["y"] <= n["y"] and n["x"] + n["w"] <= g["x"] + g["w"] and \
+                            n["y"] + n["h"] <= g["y"] + g["h"]:
+                        gid = g["id"]
+                        break
+            if gid in group_name:
+                dg.set_group(key_of[n["id"]], group_name[gid])
+    if lifelines and not kind:
+        dg.kind = "sequence"
+    for e in d["edges"]:
+        a, b = key_of.get(e.get("src")), key_of.get(e.get("dst"))
+        if dg.kind == "sequence" and (a is None or b is None) and len(e["points"]) >= 2:
+            # a message drawn between lifelines without being joined to them
+            def at(x):
+                best = min(lifelines, key=lambda n: abs(n["x"] + n["w"] / 2 - x), default=None)
+                return key_of.get(best["id"]) if best and abs(best["x"] + best["w"] / 2 - x) < 12 else None
+            a = a or at(e["points"][0][0])
+            b = b or at(e["points"][-1][0])
+        if a and b:
+            dg.edges.append(Edge(a, b, e.get("label") or "", bool(e.get("dashed")), e.get("heads", "end")))
+    return dg
+
+
+# --- Changes in place (a drawing changed in draw.io) ---------------------------------------------
+
+def find_cell(f, said, kinds=("vertex",)):
+    """The ids of the cells whose words are the ones said (whole words first, then a part)."""
+    want = fold(said)
+    whole, part = [], []
+    for cid, data, cell in cells_of(f.root):
+        if not any(cell.get(k) == "1" for k in kinds):
+            continue
+        style = style_of(cell.get("style"))
+        words = fold(words_of(data.get("label") if data is not None else cell.get("value"), style).replace("\n", " "))
+        if not words:
+            continue
+        if words == want:
+            whole.append(cid)
+        elif want and want in words:
+            part.append(cid)
+    return whole or part
+
+
+def set_words(f, cid, text):
+    """New words for a cell; a box grows (about its middle) when they no longer fit."""
+    for c, data, cell in cells_of(f.root):
+        if c == cid:
+            style = style_of(cell.get("style"))
+            value = label_html(text) if style.get("html") == "1" else text
+            if data is not None:
+                data.set("label", value)
+            else:
+                cell.set("value", value)
+            geo = cell.find("mxGeometry")
+            if cell.get("vertex") == "1" and geo is not None and geo.get("width"):
+                size = fnum(style.get("fontSize"), 12) or 12
+                bold = style.get("fontStyle") in ("1", "3", "5", "7")
+                w, h = fnum(geo.get("width")), fnum(geo.get("height"))
+                shape = shape_of(style, w, h)
+                need_w, need_h = box_size(wrap(text, size, max(170.0, w - 28), bold), shape, size, bold)
+                if need_w > w + 0.5:
+                    geo.set("x", num(fnum(geo.get("x")) - (need_w - w) / 2))
+                    geo.set("width", num(need_w))
+                if need_h > h + 0.5:
+                    geo.set("y", num(fnum(geo.get("y")) - (need_h - h) / 2))
+                    geo.set("height", num(need_h))
+            return True
+    return False
+
+
+def cell_by_id(f, cid):
+    for c, data, cell in cells_of(f.root):
+        if c == cid:
+            return data, cell
+    return None, None
+
+
+def element_of(f, cid):
+    for el in list(f.root):
+        if el.get("id") == cid:
+            return el
+    return None
+
+
+def remove_cell(f, cid, bridge=True):
+    """Takes a box out with its lines (joining what came before it to what came after), or a line, or a group (its
+    boxes stay where they are)."""
+    data, cell = cell_by_id(f, cid)
+    if cell is None:
+        return False
+    if cell.get("edge") == "1":
+        f.root.remove(element_of(f, cid))
+        return True
+    ins = [(c, cl) for c, _, cl in cells_of(f.root) if cl.get("edge") == "1" and cl.get("target") == cid
+           and cl.get("source") != cid]
+    outs = [(c, cl) for c, _, cl in cells_of(f.root) if cl.get("edge") == "1" and cl.get("source") == cid
+            and cl.get("target") != cid]
+    children = [(c, cl) for c, _, cl in cells_of(f.root) if cl.get("parent") == cid]
+    geo = cell.find("mxGeometry")
+    gx, gy = (fnum(geo.get("x")), fnum(geo.get("y"))) if geo is not None else (0, 0)
+    for c, cl in children:
+        if cl.get("vertex") == "1":
+            cg = cl.find("mxGeometry")
+            if cg is not None:
+                cg.set("x", num(fnum(cg.get("x")) + gx))
+                cg.set("y", num(fnum(cg.get("y")) + gy))
+            cl.set("parent", cell.get("parent") or "1")
+        else:
+            f.root.remove(element_of(f, c))
+    for c, cl in ins + outs:
+        el = element_of(f, c)
+        if el is not None:
+            f.root.remove(el)
+    if bridge:
+        n = 0
+        for _, i in ins:
+            for _, o in outs:
+                n += 1
+                style = style_of(o.get("style"))
+                for k in list(style):
+                    if k.startswith(("exit", "entry")):
+                        del style[k]
+                e = ET.SubElement(f.root, "mxCell", {"id": new_id(f, "e"), "value": o.get("value") or "",
+                                                     "style": style_text(style), "edge": "1",
+                                                     "parent": o.get("parent") or "1", "source": i.get("source"),
+                                                     "target": o.get("target")})
+                ET.SubElement(e, "mxGeometry", {"relative": "1", "as": "geometry"})
+    el = element_of(f, cid)
+    if el is not None:
+        f.root.remove(el)
+    return True
+
+
+def new_id(f, prefix):
+    used = {c for c, _, _ in cells_of(f.root)}
+    i = 1
+    while f"{prefix}{i}" in used:
+        i += 1
+    return f"{prefix}{i}"
+
+
+def absolute(f, cid):
+    data, cell = cell_by_id(f, cid)
+    x = y = 0.0
+    depth = 0
+    while cell is not None and depth < 20:
+        geo = cell.find("mxGeometry")
+        if geo is not None and cell.get("vertex") == "1":
+            x += fnum(geo.get("x"))
+            y += fnum(geo.get("y"))
+        parent = cell.get("parent")
+        if parent in (None, "0", "1"):
+            break
+        data, cell = cell_by_id(f, parent)
+        depth += 1
+    return x, y
+
+
+def boxes(f):
+    out = []
+    for cid, data, cell in cells_of(f.root):
+        if cell.get("vertex") == "1" and cell.get("parent") in ("1", None):
+            geo = cell.find("mxGeometry")
+            if geo is not None:
+                out.append((cid, fnum(geo.get("x")), fnum(geo.get("y")), fnum(geo.get("width")),
+                            fnum(geo.get("height"))))
+    return out
+
+
+def add_after(f, after_id, label, shape=None, tree=False):
+    """A new box after another: in a flow, put between it and what came after it (everything below or to the right
+    of it moves to make room); in a tree, a new child beside the others. Returns the new box's id."""
+    data, cell = cell_by_id(f, after_id)
+    geo = cell.find("mxGeometry")
+    ax, ay = absolute(f, after_id)
+    aw, ah = fnum(geo.get("width"), 120), fnum(geo.get("height"), 40)
+    style = style_of(cell.get("style"))
+    if shape:
+        style = style_of(SHAPE_STYLE.get(shape, SHAPE_STYLE["box"]) + "".join(
+            f"{k}={style[k]};" for k in ("fillColor", "strokeColor", "fontColor", "fontSize") if k in style))
+    style.pop("fontStyle", None) if tree else None
+    lines = wrap(label, fnum(style.get("fontSize"), 13), 170)
+    w, h = box_size(lines, shape or "box", fnum(style.get("fontSize"), 13))
+    w, h = max(w, aw if not tree else w), max(h, ah if not tree else h)
+    outs = [(c, cl) for c, _, cl in cells_of(f.root) if cl.get("edge") == "1" and cl.get("source") == after_id
+            and cl.get("target") != after_id]
+    targets = [cl.get("target") for _, cl in outs if cl.get("target")]
+    tpos = [absolute(f, t) for t in targets if cell_by_id(f, t)[1] is not None]
+    acx, acy = ax + aw / 2, ay + ah / 2
+    sideways = bool(tpos) and all(abs(tx - ax) > abs(ty - ay) for tx, ty in tpos)
+    nid = new_id(f, "n")
+    if tree:
+        # a child: beside the last child, or under the parent
+        kids = [absolute(f, t) + (cell_by_id(f, t)[1].find("mxGeometry"),) for t in targets
+                if cell_by_id(f, t)[1] is not None]
+        if kids:
+            kx, ky, kg = max(kids, key=lambda k: (k[1], k[0]))
+            x, y = kx + fnum(kg.get("width")) + 30, ky
+        else:
+            x, y = acx - w / 2, ay + ah + 60
+        x, y = free_place(f, x, y, w, h)
+        edge_style = style_of(outs[0][1].get("style")) if outs else style_of(
+            "edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=none;")
+        for k in list(edge_style):
+            if k.startswith(("exit", "entry")):
+                del edge_style[k]
+        add_vertex(f, nid, label, style, x, y, w, h)
+        add_edge(f, after_id, nid, edge_style)
+        return nid
+    gap = 60
+    if sideways:
+        shift_from(f, ax + aw, w + gap, axis="x", skip={after_id})
+        x, y = ax + aw + gap, acy - h / 2
+    else:
+        shift_from(f, ay + ah, h + gap, axis="y", skip={after_id})
+        x, y = acx - w / 2, ay + ah + gap
+    add_vertex(f, nid, label, style, x, y, w, h)
+    edge_style = style_of(outs[0][1].get("style")) if outs else style_of(
+        "edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;")
+    for k in list(edge_style):
+        if k.startswith(("exit", "entry")):
+            del edge_style[k]
+    for c, cl in outs:   # what came after it now comes after the new one
+        cl.set("source", nid)
+        st = style_of(cl.get("style"))
+        for k in list(st):
+            if k.startswith("exit"):
+                del st[k]
+        cl.set("style", style_text(st))
+        geo_e = cl.find("mxGeometry")
+        if geo_e is not None:
+            for arr in geo_e.findall("Array"):
+                geo_e.remove(arr)
+    add_edge(f, after_id, nid, edge_style)
+    return nid
+
+
+def add_vertex(f, nid, label, style, x, y, w, h):
+    cell = ET.SubElement(f.root, "mxCell", {"id": nid, "value": label_html(label) if style.get("html") == "1" else label,
+                                            "style": style_text(style), "vertex": "1", "parent": "1"})
+    geometry(cell, x, y, w, h)
+    return cell
+
+
+def add_edge(f, a, b, style, label=""):
+    e = ET.SubElement(f.root, "mxCell", {"id": new_id(f, "e"), "value": label, "style": style_text(style),
+                                         "edge": "1", "parent": "1", "source": a, "target": b})
+    ET.SubElement(e, "mxGeometry", {"relative": "1", "as": "geometry"})
+    return e
+
+
+def shift_from(f, at, by, axis="y", skip=()):
+    """Moves every box (and every bend of a line) past a line across the drawing, to make room."""
+    k = "y" if axis == "y" else "x"
+    for cid, data, cell in cells_of(f.root):
+        if cid in skip or cell.get("parent") not in ("1", None):
+            continue
+        geo = cell.find("mxGeometry")
+        if geo is None:
+            continue
+        if cell.get("vertex") == "1" and fnum(geo.get(k)) >= at - 1:
+            geo.set(k, num(fnum(geo.get(k)) + by))
+        if cell.get("edge") == "1":
+            for p in geo.iter("mxPoint"):
+                if fnum(p.get(k)) >= at - 1:
+                    p.set(k, num(fnum(p.get(k)) + by))
+
+
+def free_place(f, x, y, w, h):
+    taken = boxes(f)
+    for _ in range(200):
+        if not any(x < bx + bw + 12 and bx < x + w + 12 and y < by + bh + 12 and by < y + h + 12
+                   for _, bx, by, bw, bh in taken):
+            return x, y
+        x += 30
+    return x, y
+
+
+def add_free(f, label, shape=None):
+    """A new box with no place given: right of everything, below the last one put there."""
+    taken = boxes(f)
+    right = max((bx + bw for _, bx, by, bw, bh in taken), default=0) + 60
+    style = style_of(SHAPE_STYLE.get(shape or "box", SHAPE_STYLE["box"]) + "fillColor=#dae8fc;strokeColor=#6c8ebf;")
+    lines = wrap(label, 13, 170)
+    w, h = box_size(lines, shape or "box")
+    x, y = free_place(f, right, min((by for _, bx, by, bw, bh in taken), default=40), w, h)
+    nid = new_id(f, "n")
+    add_vertex(f, nid, label, style, x, y, w, h)
+    return nid
+
+
+def restyle(f, cid, shape=None, fill=None, stroke=None):
+    data, cell = cell_by_id(f, cid)
+    style = style_of(cell.get("style"))
+    if shape:
+        keep = {k: style[k] for k in ("fillColor", "strokeColor", "fontColor", "fontSize", "fontStyle") if k in style}
+        style = style_of(SHAPE_STYLE.get(shape, SHAPE_STYLE["box"]))
+        style.update(keep)
+    if fill:
+        style["fillColor"], style["strokeColor"] = fill, stroke
+    cell.set("style", style_text(style))

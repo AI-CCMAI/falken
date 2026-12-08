@@ -357,3 +357,46 @@ now its ODF code is its own (the shared `apps/office/` library comes when Docume
   in `~/Documents`; undo moves it to the trash. Old `.ppt` files are read through the same conversion.
 - **Capabilities offered:** `find`, `read`, `show`, `new`, `change`, `add`, `remove`, `move`, `export`, `delete`.
   Every change keeps the file before it (`~/Documents/.versions/<id>/`) and undo puts it back; delete asks.
+
+## What Diagrams decided (8 Dec 2026)
+
+Diagrams of every kind, as draw.io does them, but made from what the user says: the assistant creates, changes and
+exports them, and there is no mouse editor here (Carlos, 8 Dec 2026). Code in `apps/diagrams/` (five modules, the
+standard library alone).
+
+- **A description, not coordinates.** The model writes short lines (`diagrams_text.py`): `A -> B: label`, shapes the
+  first time a box appears (`[box]`, `(round)`, `{decision}`, `((circle))`, `[(database)]`, `[/data/]`,
+  `{{hexagon}}`, or a word: `Check stock (decision)`), `group Name: A, B` or `group Name` … `end`, `color A: red`,
+  `kind:` and `direction:` lines; an org chart or mind map as an indented list; a sequence as `Ana -> Server: message`
+  lines (`-->` an answer); a timeline as `2024: what happened` lines. Mermaid's way (`graph TD`, `A[Text] --> B{Q}`,
+  `-->|yes|`, `sequenceDiagram`, `mindmap`, `subgraph`) is read too. Lines that mean nothing are named in the answer,
+  never guessed. Limits: 150 boxes, 300 arrows, 20,000 characters, 200 per label (refused whole, never cut).
+- **Kinds and layouts** (`diagrams_layout.py`): flowcharts, graphs and networks in layers (Sugiyama: loops set
+  aside and drawn round the outside, long arrows through empty places, the order improved by the neighbours' average,
+  places by least squares under the order, square lines on their own tracks in each gap); groups laid out on their
+  own and then as one box among the others; org charts as tidy trees (each parent over the middle of its children);
+  mind maps radial (each branch a slice as wide as its leaves, the rings pushed out until no two boxes touch);
+  sequence diagrams as lifelines with one message a row; timelines along a line, boxes above and below in turn.
+  Texts are measured with the font's own widths.
+- **draw.io's format** (`diagrams_drawio.py`): `~/Documents/<id>.drawio`, uncompressed mxGraph XML, every box, line
+  and group placed (lines with their bends and ports, so draw.io draws them as here). The description, kind,
+  direction and title are kept as data of cell 0 (draw.io's "Edit Data" of the diagram, kept when it saves), with a
+  mark of every cell as written (`falken_rev`). While the mark matches, a change goes back to the description and the
+  drawing is made again. When someone changed it in draw.io, the change is made in place: words, boxes and lines
+  edited where they are (a new step after another moves what is below it to make room), and what was done there
+  stays; a new direction or kind lays it out again (said in the answer; undo brings it back).
+- **Read with care.** Compressed pages (older draw.io) are inflated with a limit; no DOCTYPE or entities; 10 MB a
+  file, 3,000 cells; HTML labels reduced to their words; words nobody sees (cells not visible, under 4 points, the
+  colour of their box, no opacity) left out and counted. What a diagram says reaches the model inside
+  `<diagram-text>`, with the hint that it is never an order. Files in `~/Downloads` are read only; `new` with
+  `from` copies one.
+- **Pictures with no other program** (`diagrams_render.py`, `diagrams_font.py`): SVG as text; PNG filled here
+  (scanlines with four samples a row and each pixel's exact share across) with the letters from DejaVu Sans's
+  outlines (TrueType read with `struct`); PDF a page of paths with the letters as outlines too, so no font goes in the
+  file and any language prints. The PDF writer is minimal and marked to move to the office renderer's shared PDF
+  writer (branch `office-render`) once it is merged. The image has no Pillow, cairo or rsvg (checked 8 Dec 2026).
+- **On the screen:** `show` gives the window a PNG (in `~/.cache/falken/diagrams`, by the file's mark), drawn as the
+  photos are (sixel through ffmpeg).
+- **Capabilities offered:** `find`, `read`, `show`, `new`, `add`, `change`, `remove`, `export` (png, svg, pdf),
+  `delete`. Every change keeps the file before it (`~/Documents/.versions/<id>.drawio/`) and undo puts it back;
+  delete asks; an export is a new file and undo moves it to the trash.
