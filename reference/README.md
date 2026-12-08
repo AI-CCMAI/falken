@@ -393,6 +393,86 @@ now its ODF code is its own (the shared `apps/office/` library comes when Docume
 - **Capabilities offered:** `find`, `read`, `show`, `new`, `change`, `add`, `remove`, `move`, `export`, `delete`.
   Every change keeps the file before it (`~/Documents/.versions/<id>/`) and undo puts it back; delete asks.
 
+## What Diagrams decided (8 Dec 2026)
+
+Diagrams of every kind, as draw.io does them, but made from what the user says: the assistant creates, changes and
+exports them, and there is no mouse editor here (Carlos, 8 Dec 2026). Code in `apps/diagrams/` (seven modules, the
+standard library and Falken's own `draw`, `ttf` and `pdf`).
+
+- **A description, not coordinates.** The model writes short lines (`diagrams_text.py`): `A -> B: label`, shapes the
+  first time a box appears (`[box]`, `(round)`, `{decision}`, `((circle))`, `[(database)]`, `[/data/]`,
+  `{{hexagon}}`, or a word: `Check stock (decision)`), `group Name: A, B` or `group Name` … `end`, `color A: red`,
+  `kind:` and `direction:` lines; an org chart or mind map as an indented list; a sequence as `Ana -> Server: message`
+  lines (`-->` an answer); a timeline as `2024: what happened` lines. Mermaid's way (`graph TD`, `A[Text] --> B{Q}`,
+  `-->|yes|`, `sequenceDiagram`, `mindmap`, `subgraph`) is read too. Lines that mean nothing are named in the answer,
+  never guessed. Limits: 150 boxes, 300 arrows, 20,000 characters, 200 per label (refused whole, never cut).
+- **Kinds and layouts** (`diagrams_layout.py`): flowcharts, graphs and networks in layers (Sugiyama: loops set
+  aside and drawn round the outside, long arrows through empty places, the order improved by the neighbours' average,
+  places by least squares under the order, square lines on their own tracks in each gap); groups laid out on their
+  own and then as one box among the others; org charts as tidy trees (each parent over the middle of its children);
+  mind maps radial (each branch a slice as wide as its leaves, the rings pushed out until no two boxes touch);
+  sequence diagrams as lifelines with one message a row; timelines along a line, boxes above and below in turn.
+  Texts are measured with the font's own widths.
+- **draw.io's format** (`diagrams_drawio.py`): `~/Documents/<id>.drawio`, uncompressed mxGraph XML, every box, line
+  and group placed (lines with their bends and ports, so draw.io draws them as here). The description, kind,
+  direction and title are kept as data of cell 0 (draw.io's "Edit Data" of the diagram, kept when it saves), with a
+  mark of every cell as written (`falken_rev`). While the mark matches, a change goes back to the description and the
+  drawing is made again. When someone changed it in draw.io, the change is made in place: words, boxes and lines
+  edited where they are (a new step after another moves what is below it to make room), and what was done there
+  stays; a new direction or kind lays it out again (said in the answer; undo brings it back).
+- **Read with care.** Compressed pages (older draw.io) are inflated with a limit; no DOCTYPE or entities; 10 MB a
+  file, 3,000 cells; HTML labels reduced to their words; words nobody sees (cells not visible, under 4 points, the
+  colour of their box, no opacity) left out and counted. What a diagram says reaches the model inside
+  `<diagram-text>`, with the hint that it is never an order. Files in `~/Downloads` are read only; `new` with
+  `from` copies one.
+- **Pictures with no other program** (`diagrams_render.py`): SVG as text; PNG filled here (scanlines with four
+  samples a row and each pixel's exact share across) with the letters from DejaVu Sans's outlines; PDF through the
+  office's shared writer (`falken.pdf`, from a `falken.draw` canvas), the words as text in the embedded font subset,
+  so they can be searched and copied. Letters are measured and drawn with `falken.ttf` (since 8 Dec 2026: the
+  application's own font reader and PDF writer were dropped). The image has no Pillow, cairo or rsvg (checked 8 Dec
+  2026).
+- **On the screen:** `show` gives the window a PNG (in `~/.cache/falken/diagrams`, by the file's mark), drawn as the
+  photos are (sixel through ffmpeg).
+- **Capabilities offered:** `find`, `read`, `show`, `new`, `add`, `change`, `remove`, `export` (png, svg, pdf),
+  `delete`. Every change keeps the file before it (`~/Documents/.versions/<id>.drawio/`) and undo puts it back;
+  delete asks; an export is a new file and undo moves it to the trash.
+- **Infrastructure, C4 and UML** (8 Dec 2026, `diagrams_kinds.py` and `diagrams_typed.py`). A box can have a type,
+  written in brackets after its words: `web1 [server]`, `db [base de datos]`, `fw [firewall]`, `Shop [system]: what
+  it does`, `API [container: Java]`, `Pay [use case]`; English and Spanish words name twenty infrastructure types
+  (server, VM, container, database, storage, load balancer, firewall, router, switch, internet, user, PC, phone, DNS,
+  mail, web server, queue, cache, backup, VPN), the C4 elements and the UML ones. PlantUML's and Mermaid's ways are
+  read too: `classDiagram`, `class A { +name: str }`, `A <|-- B`, `A *-- B`, `A o-- B`, `A ..|> I`, `"1" --> "*"`,
+  `actor`, `usecase (Pay)`, `(A) ..> (B) : <<include>>`, `stateDiagram`, `[*] --> Idle`, the activity syntax
+  (`start`, `:action;`, `if (q) then (yes)`, `fork`, `|Lane|`, `stop`), C4-PlantUML's `Person()`, `System_Ext()`,
+  `Container()`, `Rel()`, `System_Boundary()`, and a sequence's `alt`/`opt`/`loop`/`else`/`end`, `activate`,
+  `->>+`, `note right of`. Groups nest (`group VPC [zone]` inside `group Region`), and say what they are: zone,
+  boundary, lane, node, package, system. The kind is guessed from the types when not said.
+- **Their drawings.** Infrastructure left to right from the outside in (people, internet, the edge, the DMZ,
+  applications, data, backups: the tiers are hints where the arrows say nothing), each type a picture drawn here with
+  the other marks (no outside file), its words below it, lines between groups routed square round the boxes in the
+  way. C4 with its usual colours (people and the system dark blue, external things grey, containers lighter), the
+  element's name, `[type: technology]` and description, dashed boundaries named at the bottom and a legend. Class
+  diagrams with the general class above (inheritance and a whole's diamond laid out upward) and compartments as
+  wide and tall as their words; each relation with UML's end (hollow triangle, dashed for implementation, open
+  arrow, filled or hollow diamond at the whole) and multiplicities at the ends. Use cases as ellipses in the system's
+  box with the actors outside; states with the start dot and the end bullseye; activities with decisions, merges,
+  fork and join bars and one column per swimlane; components with UML's component mark, nodes as boxes in 3D,
+  artifacts as pages. Sequences gained activation bars, frames with their else lines, notes and actors.
+- **In the file, draw.io's own shapes**, every name checked against draw.io's sidebar sources (8 Dec 2026;
+  `VERIFIED` in `diagrams_kinds.py`, and a test that no style names anything else): `mxgraph.networks.*` for
+  infrastructure, AWS's (`mxgraph.aws4.*`, groups `group_vpc2`, `group_region`...) or Azure's (`img/lib/azure2/...`)
+  only when the description or title names that cloud; C4's shapes with their data (`c4Name`, `c4Type`,
+  `c4Technology`, `c4Description`); UML's (`umlActor`, `startState`/`endState`, `module`, `cube`, `note`,
+  `swimlane`, `umlFrame`, class compartments split by `<hr>` as draw.io writes them; edges with `block`/`open`/
+  `diamondThin` ends). A type with no stencil (queue, DNS, container in the network library) is a labelled box. Each
+  typed cell also says its type (`falkenType`), so a file changed in draw.io is drawn here as it was meant; a file
+  from elsewhere is read by its stencils.
+- **Not supported:** UML object, timing, communication and interaction-overview diagrams; packages' imports;
+  qualified associations and association classes; nested states (a state inside a state) and history states;
+  sequence diagrams' `par` frames drawn apart from `alt` (they are drawn as frames, not as parallel regions),
+  lifelines created or destroyed mid-way; C4's dynamic and deployment views, and its component level as more than a
+  third kind of box; draw.io's GCP, Kubernetes and Cisco stencil libraries.
+
 ## The office draws for itself (8 Dec 2026)
 
 Chosen by OSYR's owner: the office shows its own presentations and charts and makes their PDFs without LibreOffice,
