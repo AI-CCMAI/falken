@@ -1,5 +1,5 @@
 {
   "name": "diagrams",
-  "description": "the user's diagrams: flowcharts, org charts, mind maps, sequence diagrams, networks and timelines (draw.io files). For drawing one from what the user says, adding, renaming or taking out boxes, making it vertical or horizontal, showing it, and saving it as PNG, SVG or PDF",
+  "description": "the user's diagrams: flowcharts, org charts, mind maps, sequence diagrams, networks, infrastructure, C4, UML (class, use case, state, activity) and timelines (draw.io files). For drawing one from what the user says, adding, renaming or taking out boxes, making it vertical or horizontal, showing it, and saving it as PNG, SVG or PDF",
   "command": ["python3", "{dir}/diagrams/diagrams_app.py"]
 }

@@ -431,9 +431,13 @@ DESCRIPTION = {"type": "string",
                               "'end' "
                               "(groups inside groups). A box's type in brackets: 'web1 [server]', 'db [database]', "
                               "'fw [firewall]' (also router, switch, load balancer, internet, user, pc, vm, "
-                              "container, storage, dns, mail, queue, cache, backup, vpn); C4: 'Shop [system]: what "
-                              "it does', '[person]', '[external system]', 'API [container: Java]'. UML: 'class A { "
-                              "+name: str }', 'A <|-- B' (B inherits), 'A *-- B', 'A ..|> I', 'actor Ana', "
+                              "container, storage, dns, mail, queue, cache, backup, vpn). C4: one line per element, "
+                              "its name, its type in brackets and what it does: 'Customer [person]: books a table', "
+                              "'Bookings [system]: takes the bookings', 'Payments [external system]: charges the "
+                              "card', 'API [container: Java]: serves the app', 'Orders [database container: "
+                              "PostgreSQL]'; then the arrows by name: 'Customer -> Bookings: books'. UML class: "
+                              "'class Order { +id: int; +total: float; +pay() }' (one line, or a member per line "
+                              "before '}'), 'A <|-- B' (B inherits), 'A *-- B', 'A ..|> I'; 'actor Ana', "
                               "'Ana -> (Pay)', '[*] --> Idle', ':Action;' lines."}
 KIND = {"type": "string", "description": "flowchart, orgchart, mindmap, sequence, network (boxes in groups), "
                                          "timeline, graph, infrastructure, c4, class, usecase, state, activity or "
@@ -677,11 +681,29 @@ def new(title, description="", kind=None, direction=None, **kw):
     write_file(path_of(pid), data)
     o = Opened({"id": pid, "path": path_of(pid)})
     boxes, arrows = o.counts()
+    # (not on the screen: a person who asked for a diagram is asked before a window opens, as Slides and Sheets
+    # do; demo of 8 Dec 2026: the model said "it is on the screen" when nothing was shown, so the answer says so)
     return ok({"id": pid, "title": o.name, "kind": o.kind, "rev": o.rev, "boxes": boxes, "arrows": arrows,
-               "file": f"{os.path.basename(os.path.normpath(documents_dir()))}/{pid}{EXT}"},
-              say=f"{KIND_NAMES.get(o.kind, 'diagram').capitalize()} '{o.name}' made: {boxes} "
-                  f"box{'' if boxes == 1 else 'es'}, {arrows} arrow{'' if arrows == 1 else 's'}.",
-              hint=hint, undo={"call": "delete", "args": {"diagram": pid}})
+               "file": f"{os.path.basename(os.path.normpath(documents_dir()))}/{pid}{EXT}", "on_screen": False},
+              say=f"{upper_first(KIND_NAMES.get(o.kind, 'diagram'))} '{o.name}' made: {boxes} "
+                  f"box{'' if boxes == 1 else 'es'}, {arrows} arrow{'' if arrows == 1 else 's'}. It is not on the "
+                  "screen: diagrams.show puts it there.",
+              hint=" ".join(h for h in (hint, untyped_hint(o.dg, k)) if h) or None,
+              undo={"call": "delete", "args": {"diagram": pid}})
+
+
+def upper_first(words):
+    return words[:1].upper() + words[1:]   # ('UML class diagram', not 'Uml class diagram')
+
+
+def untyped_hint(dg, kind):
+    """A C4 or class diagram asked for whose boxes came out with no type of that kind: how to write them."""
+    if kind == "c4" and not any((n.type or "").startswith("c4.") for n in dg.nodes.values()):
+        return ("None of its boxes is a C4 element. Write each as 'Name [person]: what it does', 'Name [system]: "
+                "...' or 'Name [external system]: ...' (diagrams.change can redo it).")
+    if kind == "class" and not any((n.type or "").startswith("uml.") for n in dg.nodes.values()):
+        return "None of its boxes is a class. Write each as 'class Name { +attribute: type; +method() }'."
+    return None
 
 
 def no_box(o, said):

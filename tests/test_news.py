@@ -335,6 +335,32 @@ class Briefing(Sandbox):
         r = self.call("brief", {"topic": "tecnología e IA"})
         self.assertEqual(len(r.data["sections"][0]["items"]), 2)
 
+    def test_a_loose_source_brings_only_its_topic(self):
+        # Demo of 8 Dec 2026: Hacker News' front page put a comic artist's death and a dinosaur study under
+        # Technology and AI. An aggregator gives a story its topic only when the title has words of it
+        self.feeds()
+        self.chosen("El País, Hacker News")
+        self.srv.feed("https://news.ycombinator.com/rss", [
+            {"title": "Frank Miller, Comic Book Titan, Dies at 69", "link": "https://nyt.example/miller", "hours_ago": 1},
+            {"title": "Only the asteroid that killed the dinosaurs wrecked the biosphere faster than us",
+             "link": "https://science.example/asteroid", "hours_ago": 1},
+            {"title": "Unprivileged users can hijack TCP ports on Linux kernels since 4.11",
+             "link": "https://lwn.example/tcp", "hours_ago": 2},
+            {"title": "Show HN: Minimail, a mail client for several accounts", "link": "https://mini.example",
+             "hours_ago": 2}])
+        for topic in (None, "tecnología e IA"):
+            r = self.call("brief", {"topic": topic} if topic else {})
+            told = json.dumps(r.data)
+            self.assertNotIn("Frank Miller", told)
+            self.assertNotIn("dinosaurs", told)
+            self.assertIn("TCP ports", told)
+            self.assertIn("Minimail", told)
+        # 'IA' is a word, never part of one ('Asturias', 'media'); 'datos' alone no longer makes a story tech
+        self.srv.feed(ELPAIS, [{"title": "Los datos del paro en Asturias mejoran en la media", "link":
+                                "https://elpais.com/paro.html", "hours_ago": 1}])
+        r = self.call("brief", {"topic": "tecnología e IA"})
+        self.assertNotIn("paro", json.dumps(r.data))
+
     def test_a_source_that_fails_is_said(self):
         self.feeds()
         self.chosen("El País, BBC News")   # (BBC is not served: 404)

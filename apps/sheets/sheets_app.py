@@ -777,7 +777,9 @@ def new(title, columns="", rows="", source=""):
         hint = "Tell the user what the copy left out (data.left_out)."
     elif nrows:
         data["cells"] = fenced(cells_text(sh, 1, min(nrows, 12), 1, ncols))
-    return ok(data, say=f"Sheet '{stem(path)}' created ({data['size']}).", hint=hint,
+    data["on_screen"] = False   # (said: a model told the user a new diagram was on the screen, 8 Dec 2026)
+    return ok(data, say=f"Sheet '{stem(path)}' created ({data['size']}). It is not on the screen: sheets.show puts "
+                        "it there.", hint=hint,
               undo={"call": "delete", "args": {"sheet": stem(path)}})
 
 

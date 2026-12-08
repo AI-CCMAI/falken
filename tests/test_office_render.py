@@ -338,6 +338,28 @@ class SlidesWithChartsTest(unittest.TestCase):
         self.assertIsNone(slides.unescaped("sheets://Monthly%ffsales/chart"))
         self.assertIsNone(slides.unescaped("Monthly sales"))
 
+    def test_a_chart_written_as_a_point(self):
+        # Demo of 8 Dec 2026: slides.add got '- ![](sheets://Ventas/chart)', and slide 6 showed those words as a
+        # point. A picture written as a point, or inside one, is the slide's picture
+        self.good("sheets.new", title="Ventas", columns="Mes, Ventas", rows="Enero | 1024\nFebrero | 2456")
+        self.good("sheets.chart", sheet="Ventas", kind="bar")
+        self.good("slides.new", title="Solar", slides="## Paneles\n- Ahorro")
+        r = self.good("slides.add", presentation="solar", slides="## Ventas por mes\n- ![](sheets://Ventas/chart)")
+        s = slides.load(self.path("Documents", "solar.odp"))["slides"][r.data["added"][0] - 1]
+        self.assertEqual((s["picture"]["chart"]["sheet"], s["points"]), ("Ventas", []))
+        r = self.good("slides.add", presentation="solar",
+                      slides="## Mes a mes\n- Así fueron ![](sheets://ventas/chart) las ventas\n* ![x](sheets://Ventas/chart)")
+        s = slides.load(self.path("Documents", "solar.odp"))["slides"][r.data["added"][0] - 1]
+        self.assertEqual(s["points"], [(1, "Así fueron las ventas")])
+        self.assertEqual(s["picture"]["chart"]["sheet"], "Ventas")
+        self.assertNotIn("![", json.dumps([s["points"] for s in slides.load(self.path("Documents", "solar.odp"))["slides"]]))
+        # a new presentation is not on the screen, and its answer says so
+        r = self.good("slides.new", title="Otra", slides="## A\n- b")
+        self.assertIn("not on the screen", r.say)
+        # slides.add tells the model not to pick a presentation on a guess
+        add = next(t for t in host.describe_app("slides")["tools"] if t["name"] == "add")
+        self.assertIn("never add to another presentation on a guess", add["description"])
+
     def test_what_is_said_when_there_is_no_chart(self):
         self.sheet(chart=None)
         r = self.call("slides.new", title="Budget", slides="## A\n![](sheets://Expenses/chart)")

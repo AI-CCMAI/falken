@@ -163,6 +163,7 @@ def catalogue():
         c["by_key"] = {s["key"]: s for s in c["sources"]}
         for t in c["topics"].values():
             t["folded"] = [" ".join(tokens(w)) for w in t["words"]]
+            t["loose_folded"] = t["folded"] + [" ".join(tokens(w)) for w in t.get("loose_words", [])]
         _cat.update(c)
     return _cat
 
@@ -467,11 +468,22 @@ def gather(sources, results):
                     continue
             else:
                 pub = None
-            items.append({"key": key_of(it["link"]), "title": it["title"], "link": it["link"], "published": pub,
-                          "summary": it.get("summary") or "", "source": src["name"], "source_key": src["key"],
-                          "topics": list(src.get("topics") or ["general"]), "site": list(src.get("site") or []),
-                          "less_reliable": src.get("kind") == "page"})
+            item = {"key": key_of(it["link"]), "title": it["title"], "link": it["link"], "published": pub,
+                    "summary": it.get("summary") or "", "source": src["name"], "source_key": src["key"],
+                    "topics": list(src.get("topics") or ["general"]), "site": list(src.get("site") or []),
+                    "less_reliable": src.get("kind") == "page"}
+            if src.get("loose"):
+                item["topics"] = loose_topics(item, item["topics"])
+            items.append(item)
     return items
+
+
+def loose_topics(item, topics):
+    """The topics a story of a loose source (an aggregator: Hacker News) really carries: its source's, each only when
+    the title has words of it. Its front page also brings a comic artist's death or a dinosaur study (demo of 8 Dec
+    2026: both came out under Technology and AI); a story with none is left out of the sections."""
+    cat = catalogue()["topics"]
+    return [t for t in topics if t in cat and has_words(item, cat[t]["loose_folded"])]
 
 
 def same_story(a, b):
@@ -545,6 +557,12 @@ def arrange(items, s, topic=None):
     placed = {x["key"]: [] for x in sections}
     placed.setdefault("general", [])
     for it in sorted(items, key=score, reverse=True):
+        if not it["topics"]:
+            # (a loose source's story about none of its topics: only in a section of the person's whose words it has)
+            home = next((sec["key"] for sec in others if has_words(it, sec["words"])), None)
+            if home:
+                placed[home].append(it)
+            continue
         home = None
         for sec in others:
             if sec["key"] in it["topics"]:

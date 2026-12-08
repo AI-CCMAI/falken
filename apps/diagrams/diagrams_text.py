@@ -556,6 +556,8 @@ def settle_types(dg):
             kind = "usecase"
     default = {"class": "uml.class", "state": "uml.state", "activity": "uml.action"}.get(kind)
     for n in dg.nodes.values():
+        if kind == "c4" and not n.type and n.shape in (None, "box", "round"):
+            n.shape = "@" + c4_guess(n)
         if kind == "usecase" and n.shape == "round":
             n.shape = "@uml.usecase"
         elif kind == "activity" and n.shape == "decision":
@@ -570,6 +572,19 @@ def settle_types(dg):
         t = REMAP.get(kind, {}).get(n.type)
         if t:
             n.shape = "@" + t
+
+
+def c4_guess(n):
+    """The C4 type of an element written with no type: a person when its name or what it does names people, an
+    external system when what it does says external, else a software system."""
+    name = set(re.findall(r"\w+", fold(n.label)))
+    desc = fold(n.extra.get("desc", ""))
+    first = re.findall(r"\w+", desc)[:1]
+    if name & C4_PERSON_WORDS or (first and first[0] in C4_PERSON_WORDS):
+        return "c4.person"
+    if any(w in fold(n.label) or w in desc for w in C4_EXTERNAL_WORDS):
+        return "c4.external_system"
+    return "c4.system"
 
 
 def type_shape(word, kind=None):
@@ -745,6 +760,41 @@ PARTICIPANT = re.compile(r"^\s*(?P<word>participant|participante|actor)\s+(?P<re
 USECASE = re.compile(r"^\s*(?:usecase|use case|caso de uso)\s+(?P<ref>.+?)(?:\s+as\s+(?P<alias>.+?))?\s*$", re.I)
 CLASS = re.compile(r"^\s*(?P<word>abstract\s+class|abstract|class|clase\s+abstracta|clase|interface|interfaz|enum)\s+"
                    r"(?P<name>[^{}:]+?)\s*(?:<<\s*(?P<stereo>\w+)\s*>>)?\s*(?P<open>\{)?\s*(?:\}\s*)?$", re.I)
+# A class with its members between braces on the same line, 'Customer { +id: int, +name: str }' or 'class A { a; b }',
+# or a bare 'Customer {' opening a block in a class diagram (demo of 8 Dec 2026: the 35B wrote each class on one line
+# with no 'class' word, and each became a box named with the whole line)
+CLASS_WORDS = ("abstract class", "clase abstracta", "abstract", "class", "clase", "interface", "interfaz", "enum")
+NOT_IN_NAME = set("{}:;,()[]<>|")
+
+
+def class_line(s):
+    """(word, name, stereotype, members or None) of 'Customer { +id: int, +name: str }', 'class A { a; b }',
+    'class A <<interface>> {' or 'Customer {', else None. Read by finding the braces, not with a pattern that
+    backtracks: linear in the line."""
+    t = s.strip()
+    i = t.find("{")
+    if i <= 0 or t.count("{") != 1 or t.count("}") > 1 or (t.count("}") == 1 and not t.endswith("}")) or (
+            t.count("}") == 0 and not t.endswith("{")):
+        return None
+    body = t[i + 1:-1] if t.endswith("}") else None
+    head, stereo = t[:i].strip(), None
+    if head.endswith(">>") and "<<" in head:
+        j = head.rfind("<<")
+        stereo, head = head[j + 2:-2].strip(), head[:j].strip()
+        if not re.fullmatch(r"\w{1,30}", stereo):
+            return None
+    word = None
+    low = " ".join(head.lower().split())
+    for w in CLASS_WORDS:
+        if low.startswith(w + " "):
+            word, head = w, " ".join(head.split())[len(w):].strip()
+            break
+    if not head or any(c in NOT_IN_NAME for c in head):
+        return None
+    return word, head, stereo, body
+
+
+MEMBERISH = re.compile(r"(?:^|[,;]\s*)[+\-#~]\s*\w|\w\s*:\s*\w|\w\(")
 STEREO = re.compile(r"^\s*<<\s*(interface|abstract|enumeration|enum)\s*>>\s*(.+?)\s*$", re.I)
 MEMBER = re.compile(r"^\s*(?P<cls>[\w.-]+)\s*:\s*(?P<member>[+\-#~].+|.+\(.*\).*)\s*$")
 STATE = re.compile(r"^\s*(?:state|estado)\s+(?:\"(?P<long>[^\"]+)\"\s+as\s+)?(?P<name>[^{}]+?)\s*\{?\s*$", re.I)
@@ -799,6 +849,18 @@ C4_FN = {"person": "c4.person", "person_ext": "c4.external_person", "system": "c
          "componentdb_ext": "c4.component", "componentqueue": "c4.component", "componentqueue_ext": "c4.component"}
 BOUNDARY_LEVEL = {"system_boundary": "system", "container_boundary": "container", "enterprise_boundary": "enterprise"}
 C4_REL = re.compile(r"(?i)(bi)?rel(?:_(\w+))?")
+# A C4 element with what it does and no type: '[Customer]: books tables', '- Customer: books tables'
+C4_LINE = re.compile(r"^\s*(?:[-*+•]\s*)?(?:\[(?P<bname>[^\[\]]{1,80})\]|(?P<pname>[^:\[\]{}()|]{1,60}?))\s*:\s*"
+                     r"(?P<desc>\S.*?)\s*$")
+C4_PERSON_WORDS = set("""person persona personas people gente user users usuario usuarios usuaria usuarias customer
+customers cliente clientes client clients staff personal empleado empleados empleada empleadas employee employees
+administrador administradora administradores admin admins administrator operator operador operadores manager
+gerente gerentes encargado encargados member members socio socios patient patients paciente pacientes student
+students estudiante estudiantes alumno alumnos visitor visitors visitante visitantes buyer buyers comprador
+compradores seller sellers vendedor vendedores waiter waiters camarero camareros doctor doctores medico medicos
+teacher teachers profesor profesores driver drivers conductor conductores repartidor repartidores agent agents
+agente agentes guest guests huesped huespedes invitado invitados actor actores""".split())
+C4_EXTERNAL_WORDS = ("extern", "third party", "third-party", "terceros", "de fuera", "outside")
 
 
 def c4_args(text):
@@ -815,6 +877,24 @@ def c4_args(text):
         cur.append(c)
     out.append("".join(cur).strip())
     return [a for a in out if not a.startswith("$")]   # ($tags="x", $link=...: options, not words)
+
+
+def split_members(body):
+    """The members of a class written on one line, between ';' or ',' (a comma inside a method's brackets or a
+    generic's <> stays): '+id: int, +pay(a, b)' -> ['+id: int', '+pay(a, b)']."""
+    out, cur, depth = [], [], 0
+    for c in body:
+        if c in "(<[":
+            depth += 1
+        elif c in ")>]" and depth:
+            depth -= 1
+        if c in ",;" and depth == 0:
+            out.append("".join(cur))
+            cur = []
+            continue
+        cur.append(c)
+    out.append("".join(cur))
+    return [m.strip() for m in out if m.strip()]
 
 
 def members_of(lines):
@@ -869,7 +949,8 @@ def parse(text, into=None, kind=None, direction=None):
     before = set(dg.nodes)
     lines = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ").split("\n")
     # (a description written on one line with ';' between statements, as Mermaid allows)
-    if len([ln for ln in lines if ln.strip()]) == 1 and ";" in lines[0] and not PLANT_ACTION.match(lines[0]):
+    if len([ln for ln in lines if ln.strip()]) == 1 and ";" in lines[0] and not PLANT_ACTION.match(lines[0]) \
+            and not class_line(lines[0]):
         lines = [p for p in lines[0].split(";")]
     if any(PLANT_ACTION.match(ln) for ln in lines):
         parse_activity(lines, dg)
@@ -1054,6 +1135,20 @@ def parse(text, into=None, kind=None, direction=None):
             if m.group("open") and not s.rstrip().endswith("}"):
                 class_open = [k, []]
             continue
+        cl = class_line(s) if len(split_arrows(s)) == 1 and not GROUP.match(s) and not STATE.match(s) else None
+        if cl and (cl[0] or dg.kind == "class" or MEMBERISH.search(cl[3] or "")) and len(cl[1]) <= 80:
+            name = re.sub(r"~(\w+)~", r"<\1>", cl[1].strip('"'))
+            k = dg.find_exact(name) or dg.add_node(name)
+            n = dg.nodes[k]
+            n.shape = class_type(cl[0] or "", cl[2])
+            if group_stack:
+                dg.set_group(k, group_stack[-1])
+            if cl[3] is None:
+                class_open = [k, []]
+            else:
+                attrs, methods = members_of(split_members(cl[3]))
+                add_members(n, attrs, methods)
+            continue
         m = STEREO.match(s)
         if m:
             k = dg.find_exact(m.group(2)) or dg.add_node(m.group(2))
@@ -1061,7 +1156,7 @@ def parse(text, into=None, kind=None, direction=None):
             continue
         m = MEMBER.match(s)
         if m and len(split_arrows(s)) == 1 and (dg.kind == "class" or dg.find_exact(m.group("cls"))) \
-                and dg.kind not in ("timeline", "state"):
+                and dg.kind not in ("timeline", "state", "c4"):
             k = dg.find_exact(m.group("cls")) or dg.add_node(m.group("cls"))
             n = dg.nodes[k]
             if not n.type:
@@ -1208,6 +1303,19 @@ def parse(text, into=None, kind=None, direction=None):
             continue
         # A line with no arrow: an element with its type, a box on its own, a moment of a timeline, or a line of
         # an indented list
+        m = C4_LINE.match(s) if dg.kind == "c4" else None
+        if m and not element_parts(s):
+            # '[Customer]: books tables' or 'Customer: books tables' in a C4 diagram: an element and what it does,
+            # its type guessed from its words when it has none (settle_types; demo of 8 Dec 2026)
+            try:
+                k = dg.node(f"[{(m.group('bname') or m.group('pname')).strip()}]", group)
+            except DescriptionError:
+                dg.ignored.append(s)
+                continue
+            dg.nodes[k].extra["desc"] = clean_label(m.group("desc"))
+            if group and not dg.nodes[k].group:
+                dg.set_group(k, group)
+            continue
         el = element_parts(s)
         if el and type_shape(el[1], dg.kind):
             k = dg.node(f"{el[0]} [{el[1]}]", group)

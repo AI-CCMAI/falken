@@ -895,6 +895,52 @@ class AppTest(Sandbox):
         self.assertEqual(r.code, "BAD_ARGS")
         self.assertIn("infrastructure", r.message if hasattr(r, "message") else str(host.as_dict(r)))
 
+    def test_demo_of_8_dec(self):
+        # 1. a class with its members on one line, no 'class' word: four classes, not eight boxes
+        uml = ("Cliente { +id: int, +nombre: str, +email: str }\nPedido { +id: int, +fecha: date, +total: float }\n"
+               "Producto { +id: int; +precio: float; +reservar(n, quien) }\nPago { +id: int, +monto: float }\n"
+               "Cliente -> Pedido: realiza\nPedido -> Producto: contiene\nPedido -> Pago: tiene")
+        for kind in ("class", None):
+            dg, _ = dtext.parse(uml, kind=kind)
+            dtext.settle_types(dg)
+            self.assertEqual([n.label for n in dg.nodes.values()], ["Cliente", "Pedido", "Producto", "Pago"])
+            self.assertTrue(all(n.type == "uml.class" for n in dg.nodes.values()))
+            self.assertEqual(dg.nodes["producto"].extra, {"attrs": ["+id: int", "+precio: float"],
+                                                          "methods": ["+reservar(n, quien)"]})
+            self.assertEqual(len(dg.edges), 3)
+        dg, _ = dtext.parse("class Pago { +id: int; +pagar() }")   # (one line with ';' is not split into lines)
+        self.assertEqual(dg.nodes["pago"].extra, {"attrs": ["+id: int"], "methods": ["+pagar()"]})
+        dg, _ = dtext.parse("Check {In stock?} -> [Ship]")         # a flowchart's braces are still a box's words
+        self.assertFalse(any(n.type for n in dg.nodes.values()))
+        r = self.good("diagrams.new", title="Tienda", description=uml, kind="class")
+        self.assertEqual((r.data["kind"], r.data["boxes"]), ("class", 4))
+        # 2. '[Name]: what it does' in a C4 diagram: elements, their types guessed from their words
+        c4 = ("[Cliente]: Persona que realiza reservas\n[Personal del Restaurante]: Empleados que gestionan "
+              "las reservas\n[App de Reservas]: Sistema principal de reservas\n[Pasarela de Pago]: Servicio externo "
+              "para cobrar\n[Servicio de SMS]: Servicio externo para avisar\n\nCliente -> App de Reservas: reserva\n"
+              "App de Reservas -> Pasarela de Pago: cobra\nPersonal del Restaurante -> App de Reservas: gestiona\n"
+              "App de Reservas -> Servicio de SMS: avisa")
+        dg, _ = dtext.parse(c4, kind="c4")
+        dtext.settle_types(dg)
+        self.assertEqual({n.label: n.type for n in dg.nodes.values()}, {
+            "Cliente": "c4.person", "Personal del Restaurante": "c4.person", "App de Reservas": "c4.system",
+            "Pasarela de Pago": "c4.external_system", "Servicio de SMS": "c4.external_system"})
+        self.assertEqual(dg.nodes["cliente"].extra["desc"], "Persona que realiza reservas")
+        r = self.good("diagrams.new", title="Reservas", description=c4, kind="c4")
+        self.assertEqual((r.data["kind"], r.data["boxes"]), ("c4", 5))
+        self.assertIsNone(r.hint)
+        dg, _ = dtext.parse("[Cliente]: Persona que reserva\nCliente -> App")   # (not C4: as before, one box)
+        self.assertIn("[Cliente]: Persona que reserva", [n.label for n in dg.nodes.values()])
+        # 3. a new diagram is not on the screen, and its answer says so
+        self.assertFalse(r.data["on_screen"])
+        self.assertIn("not on the screen", r.say)
+        # the description the model reads teaches one C4 syntax, with an example; the manifest names C4 and UML
+        new = next(t for t in host.describe_app("diagrams")["tools"] if t["name"] == "new")
+        desc = new["inputSchema"]["properties"]["description"]["description"]
+        self.assertIn("'Customer [person]: books a table'", desc)
+        self.assertIn("class Order { +id: int; +total: float; +pay() }", desc)
+        self.assertIn("C4", host.describe_app("diagrams")["description"])
+
     def test_delete_asks_and_undo_brings_it_back(self):
         self.flow()
         r = self.call("diagrams.delete", diagram="order")

@@ -1951,8 +1951,10 @@ def compare(photo=None):
         return fail("NOT_FOUND", "The photo is not where it was (moved or deleted); its edited copy is "
                                  f"{edit_rel(h['output'])}.")
     edits = all_edits(h)
-    parts = [{"ref": "before", "text": f"Before · {edit_rel(original)}", "image": original},
-             {"ref": "after", "text": f"After · {edit_rel(h['output'])} · {', '.join(edits) or 'as it is'}",
+    # (numbered: the view's margin holds four characters, and 'before' came out as 'fore'; demo of 8 Dec 2026. The
+    # captions say which is which)
+    parts = [{"ref": "1", "text": f"Before · {edit_rel(original)}", "image": original},
+             {"ref": "2", "text": f"After · {edit_rel(h['output'])} · {', '.join(edits) or 'as it is'}",
               "image": h["output"]}]
     name = shown(os.path.basename(original), 60)
     return ok({"photo": edit_rel(original), "edited": edit_rel(h["output"]), "edits": edits},

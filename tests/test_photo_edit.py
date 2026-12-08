@@ -430,7 +430,11 @@ class EditTest(unittest.TestCase):
         self.assertEqual(self.call("photos.compare", photo="lighthouse").code, "NOT_EDITED")
         self.good("photos.edit", photo="lighthouse", look="sepia")
         r = self.good("photos.compare")
-        self.assertEqual([p["ref"] for p in r.view["parts"]], ["before", "after"])
+        self.assertEqual([p["ref"] for p in r.view["parts"]], ["1", "2"])
+        # every ref fits the view's margin whole (the demo of 8 Dec 2026 showed 'fore' and 'fter')
+        from falken import view as fview
+        self.assertTrue(all(len(p["ref"]) <= fview.GUTTER for p in r.view["parts"]))
+        self.assertTrue(r.view["parts"][0]["text"].startswith("Before") and r.view["parts"][1]["text"].startswith("After"))
         self.assertEqual(r.view["parts"][0]["image"], self.photo)
         self.assertEqual(r.view["parts"][1]["image"], self.copy())
         self.assertIn("sepia", r.view["parts"][1]["text"])
