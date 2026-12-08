@@ -1,5 +1,5 @@
 {
   "name": "photos",
-  "description": "the user's photos and photo albums. For finding photos by place, event or date, showing them on the screen, and making albums of them",
+  "description": "the user's photos and photo albums. For finding photos by place, event or date, showing them on the screen, making albums of them, and editing them (crop, turn, light, black and white, smaller to send, remove the location)",
   "command": ["python3", "{dir}/photos/photos_app.py"]
 }
