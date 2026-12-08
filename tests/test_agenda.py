@@ -101,9 +101,10 @@ class ProfileTest(Sandbox):
             tools = {t["name"]: t for t in client.list_tools()}
         finally:
             client.close()
-        self.assertEqual(set(tools), {"list", "find", "state", "show", "add", "change", "delete", "revert"})
+        self.assertEqual(set(tools), {"list", "find", "state", "show", "add", "birthdays", "change", "delete",
+                                      "revert"})
         listed = {n for n, t in tools.items() if t["_meta"].get("falken/listed", True)}
-        self.assertEqual(listed, {"list", "find", "show", "add", "change", "delete"})
+        self.assertEqual(listed, {"list", "find", "show", "add", "birthdays", "change", "delete"})
         self.assertEqual(tools["delete"]["_meta"]["falken/risk"], "delete")
         self.assertTrue(tools["delete"]["_meta"]["falken/preview"])
         self.assertTrue(tools["show"]["_meta"]["falken/view"])
@@ -408,6 +409,72 @@ class AgendaTest(Sandbox):
         raw.decode("utf-8")  # no character cut in two
         self.assertEqual(self.whens("tuesday")[0][0], agenda.shown(title))
         self.assertTrue(re.search(r"SUMMARY:Reunión ñ+\r\n ñ+", self.ics()))
+
+
+class BirthdaysTest(Sandbox):
+    """The birthdays of the contacts (the vCard file Contacts keeps) as events that repeat every year."""
+
+    CARDS = ("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u-ana\r\nFN:Ana García\r\nBDAY:1985-12-14\r\nEND:VCARD\r\n"
+             "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u-luis\r\nFN:Luis Gómez\r\nBDAY:--03-02\r\nEND:VCARD\r\n"
+             "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u-pepe\r\nFN:Pepe Gil\r\nEND:VCARD\r\n"
+             "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u-ana2\r\nFN:Ana Pérez\r\nBDAY:1990-06-01\r\nEND:VCARD\r\n")
+
+    def setUp(self):
+        super().setUp()
+        self.contacts = os.path.join(self.tmp.name, "Contacts")
+        os.makedirs(self.contacts)
+        with open(os.path.join(self.contacts, "contacts.vcf"), "w", encoding="utf-8", newline="") as fh:
+            fh.write(self.CARDS)
+        self.old_contacts = os.environ.get("CONTACTS_DIR")
+        os.environ["CONTACTS_DIR"] = self.contacts
+
+    def tearDown(self):
+        if self.old_contacts is None:
+            os.environ.pop("CONTACTS_DIR", None)
+        else:
+            os.environ["CONTACTS_DIR"] = self.old_contacts
+        super().tearDown()
+
+    def test_everyone_with_a_birthday_once_a_year(self):
+        r = self.good("agenda.birthdays", label="Cumpleaños")
+        self.assertEqual((r.data["added"], r.data["already"]), (3, 0))
+        text = self.ics()
+        self.assertEqual(text.count("RRULE:FREQ=YEARLY"), 3)
+        self.assertIn("SUMMARY:Cumpleaños: Ana García", text)
+        self.assertIn("DTSTART;VALUE=DATE:20261214", text)  # this year's, still to come (the 6th)
+        self.assertIn("DTSTART;VALUE=DATE:20270302", text)  # next year's: this one has passed
+        self.assertNotIn("Pepe", text)
+
+    def test_asking_again_changes_nothing_and_a_moved_birthday_moves(self):
+        self.good("agenda.birthdays")
+        before = self.ics()
+        r = self.good("agenda.birthdays")
+        self.assertEqual((r.data["added"], r.data["moved"], r.data["already"]), (0, 0, 3))
+        self.assertEqual(self.ics(), before)
+        with open(os.path.join(self.contacts, "contacts.vcf"), "w", encoding="utf-8", newline="") as fh:
+            fh.write(self.CARDS.replace("1985-12-14", "1985-12-20"))
+        r = self.good("agenda.birthdays")
+        self.assertEqual((r.data["added"], r.data["moved"]), (0, 1))
+        self.assertEqual(self.ics().count("RRULE:FREQ=YEARLY"), 3)
+        self.assertIn("DTSTART;VALUE=DATE:20261220", self.ics())
+
+    def test_one_person_with_a_reminder_and_undo(self):
+        r = self.good("agenda.birthdays", contact="luis", notice="1 day")
+        self.assertEqual(r.data["added"], 1)
+        self.assertIn("2027-03-02", r.data["when"])
+        self.assertIn("TRIGGER", self.ics())
+        self.good("agenda.revert", **r.undo["args"])
+        self.assertNotIn("Luis", self.ics())
+
+    def test_two_anas_are_not_guessed(self):
+        r = self.call("agenda.birthdays", contact="Ana")
+        self.assertEqual(r.code, "AMBIGUOUS")
+        self.assertFalse(os.path.exists(os.path.join(self.env["AGENDA_DIR"], "agenda.ics")))
+        self.assertEqual(self.call("agenda.birthdays", contact="Pepe").code, "NOT_FOUND")
+
+    def test_no_contacts(self):
+        os.remove(os.path.join(self.contacts, "contacts.vcf"))
+        self.assertEqual(self.call("agenda.birthdays").code, "NO_CONTACTS")
 
 
 class LockTest(Sandbox):

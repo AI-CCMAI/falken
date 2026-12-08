@@ -1651,6 +1651,139 @@ def add(title, when, end=None, notice=None, repeat=None, until=None, place=None,
               undo={"call": "revert", "args": {"version": version}})
 
 
+# --- Birthdays of the contacts ---------------------------------------------------------------
+# The contacts are one vCard file (~/Contacts/contacts.vcf, or $CONTACTS_DIR/contacts.vcf), which the Contacts
+# application keeps. Agenda only reads it: it writes a yearly all-day event for a birthday in it, with an id made
+# from the contact's UID, so asking again changes nothing and a birthday that moved moves its event.
+
+MAX_BIRTHDAYS = 300
+
+
+def contact_birthdays():
+    """[(uid, name, month, day, year or None)] of the cards that have a birthday: ([], reason) if the file is not
+    there or cannot be read."""
+    path = os.path.join(os.environ.get("CONTACTS_DIR") or os.path.expanduser("~/Contacts"), "contacts.vcf")
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > (16 << 20):
+            return [], "the contacts file is not a file of its own"
+        text = read_file(path)
+    except FileNotFoundError:
+        return [], "there are no contacts"
+    except (OSError, UnicodeDecodeError):
+        return [], "the contacts file could not be read"
+    out, card = [], None
+    for line in unfold(text):
+        head, _, value = line.partition(":")
+        key = head.split(";")[0].upper().split(".")[-1]
+        if key == "BEGIN":
+            card = {}
+        elif card is None:
+            continue
+        elif key in ("FN", "UID", "BDAY") and key not in card:
+            card[key] = unescape(value).strip()
+        elif key == "END":
+            m = re.fullmatch(r"(\d{4})-?(\d{2})-?(\d{2})(?:T.*)?|()-{2}(\d{2})-?(\d{2})", card.get("BDAY", ""))
+            if m and card.get("FN"):
+                mo, d = int(m.group(2) or m.group(5)), int(m.group(3) or m.group(6))
+                y = int(m.group(1)) if m.group(1) and m.group(1) not in ("1604", "0000") else None
+                if 1 <= mo <= 12 and 1 <= d <= 31:
+                    out.append((card.get("UID") or "fn:" + fold(card["FN"]), clean(card["FN"]), mo, d, y))
+            card = None
+    return out, None
+
+
+def birthday_uid(contact_uid):
+    return "birthday-" + hashlib.sha1(contact_uid.encode("utf-8")).hexdigest()[:20] + "@falken"
+
+
+def next_birthday(mo, d, t0):
+    for year in (t0.year, t0.year + 1, t0.year + 2, t0.year + 3, t0.year + 4):
+        try:
+            day = date(year, mo, d)
+        except ValueError:
+            continue  # (29 February, in a year that has none)
+        if day >= t0.date():
+            return day
+    return None
+
+
+@app.capability(
+    risk="create", name="birthdays",
+    description="put the birthdays of the user's contacts in the agenda as events that repeat every year: of one "
+                "person, or of everyone who has a birthday saved. Asking again does not repeat them",
+    params={"contact": {"type": "string", "title": "contact",
+                        "description": "only this person's birthday (a name or a few words); without it, everyone's"},
+            "label": {"type": "string", "title": "label",
+                      "description": "the word for birthday in the user's language (Birthday, Cumpleaños): the "
+                                     "title is that word and the name"},
+            "notice": NOTICE},
+    postcondition=None, undo=True)
+@locked
+def birthdays(contact=None, label=None, notice=None):
+    people, why = contact_birthdays()
+    if why:
+        return fail("NO_CONTACTS", f"No birthdays: {why}. They come from the Contacts application: contacts.add "
+                                   "with a birthday saves one.")
+    if contact and str(contact).strip():
+        words = [w for w in re.findall(r"[a-z0-9]+", fold(contact)) if w not in STOP] or \
+            re.findall(r"[a-z0-9]+", fold(contact))
+        people = [p for p in people
+                  if all(any(t.startswith(w) for t in re.findall(r"[a-z0-9]+", fold(p[1]))) for w in words)]
+        if not people:
+            return fail("NOT_FOUND", f"No one called {shown(contact, 40)} has a birthday saved in the contacts. "
+                                     "contacts.change with their birthday saves it.")
+        if len({p[0] for p in people}) > 1:
+            return fail("AMBIGUOUS", "More than one person fits. Ask the user which one, then give their full name.",
+                        {"people": [shown(p[1], 60) for p in people[:8]]})
+    if not people:
+        return fail("NO_BIRTHDAYS", "No contact has a birthday saved. contacts.change with a birthday saves one.")
+    people = people[:MAX_BIRTHDAYS]
+    t0 = now()
+    try:
+        alarm = notice_of(notice)
+    except ValueError as e:
+        return fail("BAD_WHEN", str(e))
+    word = clean(label or "") or "Birthday"
+    cal, err = load()
+    if err:
+        return err
+    uids = [birthday_uid(p[0]) for p in people]
+    version = keep_version(cal, uids)  # the ones not there yet: undo takes them out
+    made = moved = same = 0
+    for (cuid, name, mo, d, y), uid in zip(people, uids):
+        start = next_birthday(mo, d, t0)
+        if start is None:
+            continue
+        title = f"{word}: {name}"
+        begin = datetime.combine(start, datetime.min.time())
+        old = [e for e in all_events(cal) if e["uid"] == uid and e.get("rid") is None]
+        if old:
+            ev = old[0]
+            if (ev["start"].month, ev["start"].day) == (mo, d) and ev["title"] == title:
+                same += 1
+                continue
+            moved += 1
+        else:
+            made += 1
+        cal.replace(uid, [new_event(uid, title, begin, True, DAY, alarm, REPEATS["yearly"], "", "")])
+    if made or moved:
+        save(cal)
+    say = f"{made} birthday{'' if made == 1 else 's'} added, every year"
+    if moved:
+        say += f", {moved} moved"
+    if same:
+        say += f", {same} already there"
+    result = {"added": made, "moved": moved, "already": same}
+    if len(people) == 1:
+        ev = next((e for e in all_events(cal) if e["uid"] == uids[0] and e.get("rid") is None), None)
+        if ev:
+            result["id"] = ev["id"]
+            result["when"] = when_text(ev, ev["start"])
+            say += f": {shown(ev['title'], 60)}, {result['when']}"
+    return ok(result, say=say + ".", undo=({"call": "revert", "args": {"version": version}} if made or moved else None))
+
+
 @app.capability(
     risk="modify", name="change",
     description="change an appointment already in the agenda: set its reminder (remind me an hour before the "

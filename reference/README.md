@@ -525,3 +525,34 @@ Limits, after the review of 8 Dec 2026 (each with its test in `tests/test_office
   more than 50,000 filled cells or 300 pages (`TOO_BIG`: a CSV or Excel copy carries it all). Chart pictures in
   the cache: the newest 64.
 
+
+## What Contacts decided (8 Dec 2026)
+
+- **One standard file.** `~/Contacts/contacts.vcf` (vCard 3.0; `$CONTACTS_DIR` moves it): a phone, Thunderbird and
+  any address book read it, and Mail already read that path, so Mail needed no new link. What the application does
+  not use (a photo, an employer's title, other programs' `X-` fields, another version of the card) stays on the
+  card as it was; only a card that is imported is rewritten as 3.0 (vCard 2.1's quoted-printable and bare types, 4.0's
+  `tel:` numbers).
+- **An id that outlives edits.** A card with no UID gets the one it has in effect (a hash of what it says) written the
+  first time the file is saved, so its id (`ana-garcia-lopez-fe6a`: the name, then four letters of the UID's hash) is
+  the same before and after. A rename changes the slug, and the answer says the new id.
+- **Never choosing for the user.** A name that fits two people answers `AMBIGUOUS` with both (their emails and
+  numbers tell them apart) from `get`, `change`, `delete`, `merge` and `show`; the whole name or the id settles it.
+  Mail does the same on its own side, and since 8 Dec asks "which address" for one person with two. Agenda's
+  `birthdays` also refuses two Anas.
+- **Search.** Accent- and capital-insensitive; a word has to start a word of the name ("ana" is not in "Susana");
+  an email, a number (digits only, the last nine count), a company, a group, a place or a note are found too and
+  come after the name matches (`matched`).
+- **No fixed shapes for the many.** Emails, numbers and groups are strings separated by commas (the command line and the
+  small models' tools take strings); `change` adds them, and `remove` (an email, a number, a group, or the word
+  `birthday`, `address`, `notes`, `company`) takes out first, so removing the old number and giving the new one is
+  one call. A note is appended, not replaced. Dates in any of the usual ways (14 March 1985, 14/03/1985, "14 de marzo").
+- **Duplicates.** `duplicates` lists people who share an email, a number or the whole name; `merge` (asks first) puts
+  everything of the second onto the first and takes the second out; one undo brings both back. An import joins by UID
+  or email, and tells how many new people have the name of someone there but another email.
+- **Everything is undoable the same way:** each change keeps the whole file in `.versions` and `revert` puts it back.
+  No separate trash: a deleted card is in the version before.
+- **Agenda reads, never writes, the file.** `agenda.birthdays` makes a yearly all-day event per person, with an id
+  from the contact's UID, so repeating it changes nothing and a moved birthday moves its event.
+- **Trace.** `contacts.log` in Falken's state folder (0600, rotated at 256 KB): event, code, seconds and counts
+  (people found, added, updated, skipped, the vCard version of an import). Never a name, an address or a number.

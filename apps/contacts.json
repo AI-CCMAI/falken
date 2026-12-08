@@ -1,0 +1,5 @@
+{
+  "name": "contacts",
+  "description": "the user's contacts: the people they know, with their emails, phone numbers, birthday, address and groups. For what they ask to save a person, to find someone's email or number or birthday, to change or delete a person, to join duplicates, and to import or export a .vcf file (contacts from a phone)",
+  "command": ["python3", "{dir}/contacts/contacts_app.py"]
+}

@@ -712,7 +712,13 @@ def resolve(spec, idx, answering=None, answering_name=""):
         if not found:
             return None, fail("UNKNOWN_ADDRESS", f"There is no one called {tx.shown(p, 40)} among the people the "
                                                  "user has written to or in their contacts. Ask the user for the "
-                                                 "address. Nothing was sent.", {"name": tx.shown(p, 40)})
+                                                 "address (contacts.add keeps it for next time). Nothing "
+                                                 "was sent.", {"name": tx.shown(p, 40)})
+        if len(found) > 1 and len({tx.fold(n) for n in found.values()}) == 1 and next(iter(found.values())):
+            # one person with several addresses (their card in Contacts has more than one email): which?
+            return None, fail("AMBIGUOUS", f"{tx.shown(next(iter(found.values())), 40)} has more than one address: "
+                                           "ask the user which one to use. Nothing was sent.",
+                              {"name": tx.shown(p, 40), "people": [who(n, a) for a, n in list(found.items())[:8]]})
         if len(found) > 1:
             return None, fail("AMBIGUOUS", f"More than one {tx.shown(p, 40)}: ask the user which one.",
                               {"name": tx.shown(p, 40),
