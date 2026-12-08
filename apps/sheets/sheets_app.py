@@ -12,8 +12,9 @@ wrote) are read, never changed in place: making a sheet from one is a copy, and 
 the copy left out. Nothing in a file is ever run or fetched: no macros, no WEBSERVICE.
 
 Nothing is destroyed: every change keeps the file before it in ~/Documents/.versions/<file>/, and
-deleting moves the sheet to ~/Documents/.trash. Each answer says how to undo it. PDF and Excel copies
-are made by LibreOffice in a one-off box (`osyr box convert`), never by this application.
+deleting moves the sheet to ~/Documents/.trash. Each answer says how to undo it. A PDF copy (the tables and their
+charts) and the pictures of the charts on the screen are drawn here (sheets_render.py, the standard library only);
+Excel copies are made by LibreOffice in a one-off box (`osyr box convert`), never by this application.
 """
 import hashlib
 import json
@@ -32,6 +33,8 @@ from falken.result import fail, ok  # noqa: E402
 
 import sheets_formula as F  # noqa: E402
 import sheets_odf as O  # noqa: E402
+import sheets_render as R  # noqa: E402
+from falken import draw  # noqa: E402
 
 builtins_range = range  # (read has a parameter called range)
 
@@ -397,6 +400,10 @@ def chart_points(sheet, ch):
     return pts
 
 
+def numeric(cell):
+    return cell.kind in ("number", "money")
+
+
 def chart_text(sheet, ch):
     pts = chart_points(sheet, ch)
     top = max((abs(v) for _, v in pts), default=0) or 1
@@ -626,9 +633,14 @@ def show(sheet="", tab=""):
         head = f"## {s.name}\n" if len(book.sheets) > 1 else ""
         parts.append({"ref": str(len(parts) + 1), "text": head + "```\n" + grid(s) + "\n```"})
         for ch in s.charts:
-            parts.append({"ref": str(len(parts) + 1),
-                          "text": f"**{ch['kind'].capitalize()} chart: {chart_title(s, ch)}**\n```\n"
-                                  + chart_text(s, ch) + "\n```"})
+            part = {"ref": str(len(parts) + 1),
+                    "text": f"**{ch['kind'].capitalize()} chart: {chart_title(s, ch)}**\n```\n"
+                            + chart_text(s, ch) + "\n```"}
+            try:
+                part["image"] = R.chart_png(ch["kind"], chart_title(s, ch), chart_points(s, ch))
+            except (OSError, ValueError, ArithmeticError, IndexError, KeyError) as e:
+                draw.trace("fail", "chart_png", app="sheets", error=e)  # (the chart stays as text)
+            parts.append(part)
         for kind in s.foreign_charts:
             parts.append({"ref": str(len(parts) + 1), "text": f"({kind} chart, drawn by the program that made it)"})
     note = outside_note(path, own, book)
@@ -1211,7 +1223,8 @@ def load_exports():
 
 @app.capability(
     risk="create",
-    description="a copy of a spreadsheet as PDF, Excel (.xlsx) or CSV, beside it in Documents (to send it, Mail)",
+    description="a copy of a spreadsheet as PDF (its tables and charts), Excel (.xlsx) or CSV, beside it in "
+                "Documents (to send it, Mail)",
     params={"sheet": SHEET, "format": {"type": "string", "enum": ["pdf", "xlsx", "csv"]}},
     required=["sheet", "format"],
     postcondition={"call": "state", "args": {"file": "$result.data.file"},
@@ -1222,21 +1235,38 @@ def export(sheet, format):
         return err
     name = free_name(docs_dir(), stem(path) + "." + format)
     target = os.path.join(docs_dir(), name)
+    made_by = "libreoffice" if format == "xlsx" else "falken"
     if format == "csv":
         data = O.to_csv(book.sheets[0]).encode("utf-8")
+        write_file(target, data)
+    elif format == "pdf":
+        try:
+            data = R.sheet_pdf(book, stem(path), O.shown, numeric, chart_points, chart_title)
+        except R.TooBig as e:
+            return fail("TOO_BIG", f"No PDF was made: '{stem(path)}' is too big for a PDF made here ({e.what}). A CSV "
+                                   "or Excel copy carries it all; or a PDF of a smaller sheet (part of its rows). The "
+                                   "sheet itself is as it was.", {"sheet": stem(path)})
+        except (ValueError, ArithmeticError, IndexError, KeyError) as e:
+            draw.trace("fail", "export", engine="python", format="pdf", app="sheets", error=e)
+            return fail("PDF_FAILED", f"The PDF could not be made ({type(e).__name__}). The sheet itself is as it was.",
+                        {"sheet": stem(path)})
         write_file(target, data)
     else:
         try:
             box_convert(path, format, target)  # (the box reads a copy of the sheet; the sheet is never changed)
         except ConvertError as e:
-            return fail("NOT_CONVERTED", f"No {format.upper()} was made: {e}. The sheet itself is as it was.",
-                        {"sheet": stem(path)})
+            draw.trace("fail", "libreoffice", format=format, app="sheets", error="ConvertError")
+            return fail("NOT_CONVERTED", f"No {format.upper()} was made: an Excel copy is made by LibreOffice, in the "
+                                         f"box, and that did not work: {e}. The sheet itself is as it was; a PDF or "
+                                         "CSV copy needs nothing else.", {"sheet": stem(path)})
         data = O.read_bytes(target)
+    draw.trace("ok", "export", engine="python" if made_by == "falken" else "libreoffice", format=format, app="sheets",
+               bytes=len(data))
     real_dir(versions_dir())
     exports = load_exports()
     exports[name] = sha(data)
     write_file(exports_file(), json.dumps(exports))
-    return ok({"sheet": stem(path), "file": name, "path": rel(target)},
+    return ok({"sheet": stem(path), "file": name, "path": rel(target), "made_by": made_by},
               say=f"'{stem(path)}' saved as {format.upper()}: {rel(target)}.",
               undo={"call": "unexport", "args": {"file": name}})
 

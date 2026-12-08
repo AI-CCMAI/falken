@@ -129,7 +129,7 @@ class Sandbox(unittest.TestCase):
         self.env = {"HOME": self.home, "SHEETS_DIR": "", "SHEETS_TODAY": "2026-04-10",
                     "FALKEN_APPS": os.path.join(ROOT, "apps"), "FALKEN_AUDIT": os.path.join(t, "audit.jsonl"),
                     "FALKEN_STATE": os.path.join(t, "state"), "FALKEN_RUNTIME": os.path.join(t, "run"),
-                    "FALKEN_VIEW_CMD": "none", "FALKEN_CONVERT": ""}
+                    "FALKEN_VIEW_CMD": "none", "FALKEN_CONVERT": "", "XDG_CACHE_HOME": os.path.join(t, "cache")}
         self.old = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
         os.environ.pop("SHEETS_DIR")
@@ -460,8 +460,9 @@ class UndoTest(Sandbox):
             fh.write("changed\n")
         self.assertEqual(S.unexport("Expenses (2).csv").code, "NOT_AN_EXPORT")
 
-    def test_export_pdf_and_xlsx_go_through_the_box(self):
+    def test_export_pdf_is_drawn_here_and_xlsx_goes_through_the_box(self):
         self.expenses()
+        self.good(S.chart("expenses", "bar"))
         log = os.path.join(self.tmp.name, "convert.log")
         fake = os.path.join(self.tmp.name, "fake_convert.py")
         with open(fake, "w") as fh:
@@ -472,25 +473,42 @@ class UndoTest(Sandbox):
                      "print(json.dumps({'ok': True, 'code': 'OK', 'data': {'file': out}}))\n")
         os.environ["FALKEN_CONVERT"] = json.dumps([sys.executable, fake])
         r = self.good(S.export("expenses", "pdf"))
-        self.assertEqual(r.data["file"], "Expenses.pdf")
+        self.assertEqual((r.data["file"], r.data["made_by"]), ("Expenses.pdf", "falken"))
         with open(self.path("Expenses.pdf"), "rb") as fh:
-            self.assertTrue(fh.read().startswith(b"%PDF"))
+            data = fh.read()
+        self.assertTrue(data.startswith(b"%PDF-1.7") and data.rstrip().endswith(b"%%EOF"))
+        self.assertIn(b"/FontFile2", data)  # the letters travel with it
+        self.assertFalse(os.path.exists(log))  # LibreOffice was not asked
+        r = self.good(S.export("expenses", "xlsx"))
+        self.assertEqual(r.data["made_by"], "libreoffice")
+        self.assertTrue(os.path.exists(self.path("Expenses.xlsx")))
         with open(log) as fh:
             argv = json.loads(fh.readline())
         # the sheet and the new file, both in the home outside hidden places (what osyr box convert accepts)
-        self.assertEqual(argv, [self.path(), "--to", "pdf", "--out", self.path("Expenses.pdf"), "--json"])
-        self.good(S.export("expenses", "xlsx"))
-        self.assertTrue(os.path.exists(self.path("Expenses.xlsx")))
-        # without the box (or offline): said, and the sheet stays as it was
+        self.assertEqual(argv, [self.path(), "--to", "xlsx", "--out", self.path("Expenses.xlsx"), "--json"])
+        # without the box (or offline): said, and the sheet stays as it was; the PDF still works
         os.environ["FALKEN_CONVERT"] = json.dumps([sys.executable, "-c",
                                                        "import json; print(json.dumps({'ok': False, 'code': "
                                                        "'NO_LIBREOFFICE', 'hint': 'LibreOffice is not in the box "
                                                        "yet'})); raise SystemExit(1)"])
-        r = S.export("expenses", "pdf")
+        r = S.export("expenses", "xlsx")
         self.assertEqual(r.code, "NOT_CONVERTED")
         self.assertIn("LibreOffice is not in the box yet", r.hint)
+        self.assertIn("a PDF or CSV copy needs nothing else", r.hint)
         os.environ["FALKEN_CONVERT"] = json.dumps(["/nonexistent/osyr"])
-        self.assertEqual(S.export("expenses", "pdf").code, "NOT_CONVERTED")
+        self.assertEqual(S.export("expenses", "xlsx").code, "NOT_CONVERTED")
+        self.good(S.export("expenses", "pdf"))
+        self.assertTrue(os.path.exists(self.path("Expenses (2).pdf")))
+
+    def test_show_draws_the_charts(self):
+        self.expenses()
+        self.good(S.chart("expenses", "pie", labels="What"))
+        r = self.good(S.show("expenses"))
+        images = [p["image"] for p in r.view["parts"] if p.get("image")]
+        self.assertEqual(len(images), 1)
+        with open(images[0], "rb") as fh:
+            self.assertEqual(fh.read(8), b"\x89PNG\r\n\x1a\n")
+        self.assertIn("Pie chart", [p for p in r.view["parts"] if p.get("image")][0]["text"])
 
 
 class ElsewhereTest(Sandbox):
