@@ -267,7 +267,7 @@ class Maps(Sandbox):
 
     def test_find_and_policy_headers(self):
         self.json(NOMI, json.dumps(self.SOL).encode())
-        r = self.call("maps", "find", {"query": "Puerta del Sol, Madrid"})
+        r = self.call("maps", "lookup", {"query": "Puerta del Sol, Madrid"})
         self.assertTrue(r.ok, host.as_dict(r))
         self.assertEqual(r.data["places"][0]["n"], 1)
         self.assertIn("Puerta del Sol", r.data["places"][0]["where"])
@@ -287,23 +287,23 @@ class Maps(Sandbox):
         http.server.BaseHTTPRequestHandler.parse_request = spy
         try:
             self.json(NOMI, json.dumps(self.SOL).encode())
-            self.call("maps", "find", {"query": "Sol"})
+            self.call("maps", "lookup", {"query": "Sol"})
         finally:
             http.server.BaseHTTPRequestHandler.parse_request = orig
         self.assertEqual(seen, ["OSYR/1"])
 
     def test_cached_for_a_day(self):
         self.json(NOMI, json.dumps(self.SOL).encode())
-        self.call("maps", "find", {"query": "Sol"})
-        self.call("maps", "find", {"query": "sol"})
+        self.call("maps", "lookup", {"query": "Sol"})
+        self.call("maps", "lookup", {"query": "sol"})
         self.assertEqual(len(self.hits(NOMI)), 1)
         os.environ["NEWS_NOW"] = str(MORNING + 25 * 3600)
-        self.call("maps", "find", {"query": "Sol"})
+        self.call("maps", "lookup", {"query": "Sol"})
         self.assertEqual(len(self.hits(NOMI)), 2)
 
     def test_not_found(self):
         self.json(NOMI, b"[]")
-        self.assertEqual(self.call("maps", "find", {"query": "asdfgh"}).code, "NOT_FOUND")
+        self.assertEqual(self.call("maps", "lookup", {"query": "asdfgh"}).code, "NOT_FOUND")
 
     def test_one_request_a_second(self):
         path = os.path.join(self.tmp.name, "gap")
@@ -324,8 +324,8 @@ class Maps(Sandbox):
         maps_app.MIN_GAP = 1.0
         self.json(NOMI, json.dumps(self.SOL).encode())
         t0 = time.time()
-        self.call("maps", "find", {"query": "Sol"})
-        self.call("maps", "find", {"query": "Atocha"})
+        self.call("maps", "lookup", {"query": "Sol"})
+        self.call("maps", "lookup", {"query": "Atocha"})
         self.assertGreaterEqual(time.time() - t0, 1.0)
 
     def test_route_by_mode_with_link(self):
@@ -361,7 +361,7 @@ class Maps(Sandbox):
         self.assertEqual(self.hits(NOMI), [])               # keeping it sends nothing
         self.json("routing.openstreetmap.de/routed-foot/route/v1/driving/-3.703876,40.416863;-3.703876,40.416863",
                   self.route_answer())
-        self.call("maps", "find", {"query": "Sol"})
+        self.call("maps", "lookup", {"query": "Sol"})
         self.call("maps", "route", {"origin": "Sol", "destination": "Sol"})
         self.assertFalse(any("Secreta" in h for h in self.srv.hits))
         r = self.call("maps", "route", {"from_home": True, "destination": "Sol"})
@@ -374,25 +374,25 @@ class Maps(Sandbox):
 
     def test_show_opens_on_openstreetmap(self):
         self.json(NOMI, json.dumps(self.SOL + self.ATOCHA).encode())
-        self.call("maps", "find", {"query": "Sol"})
-        p = maps_app.preview_show(number=2)
+        self.call("maps", "lookup", {"query": "Sol"})
+        p = maps_app.preview_open(number=2)
         self.assertTrue(p.ok)
         self.assertTrue(p.data["url"].startswith("https://www.openstreetmap.org/?mlat=40.40650"))
         self.assertTrue(p.data["same_site"])
-        self.assertEqual(maps_app.preview_show(number=9).code, "NO_SUCH_PLACE")
-        self.assertEqual(maps_app.preview_show(route=True).code, "NO_ROUTE")
-        self.assertTrue(maps_app.preview_show(query="Sol").ok)
-        r = self.call("maps", "show", {"number": 1})       # (no screen here: the browser says so)
+        self.assertEqual(maps_app.preview_open(number=9).code, "NO_SUCH_PLACE")
+        self.assertEqual(maps_app.preview_open(route=True).code, "NO_ROUTE")
+        self.assertTrue(maps_app.preview_open(query="Sol").ok)
+        r = self.call("maps", "open", {"number": 1})       # (no screen here: the browser says so)
         self.assertFalse(r.ok)
         self.assertIn("openstreetmap.org", r.data["url"])
-        tool = next(t for t in host.describe_app("maps")["tools"] if t["name"] == "show")
+        tool = next(t for t in host.describe_app("maps")["tools"] if t["name"] == "open")
         self.assertTrue(tool["_meta"]["falken/address"])
 
     def test_trace_never_has_places_or_coordinates(self):
         self.json(NOMI, json.dumps(self.SOL).encode())
         self.json("routing.openstreetmap.de/routed-foot/route/v1/driving/-3.703876,40.416863;-3.703876,40.416863",
                   self.route_answer())
-        self.call("maps", "find", {"query": "Puerta del Sol"})
+        self.call("maps", "lookup", {"query": "Puerta del Sol"})
         self.call("maps", "route", {"origin": "Puerta del Sol", "destination": "Atocha"})
         log = self.log("maps")
         self.assertIn('"step": "route"', log)
