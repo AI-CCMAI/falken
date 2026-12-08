@@ -4,6 +4,7 @@
 - `falken.host`: the operating system's side, which starts the applications, applies
   permissions and confirmations by risk, verifies, audits, undoes and shows views.
 - `falken.view`: the host's window for views, drawn in a terminal.
+- `falken.draw`, `falken.pdf`, `falken.ttf`: the office's own drawing (charts, slides, PDF) in SVG, PNG and PDF.
 
 Nothing outside Python's standard library, so that it fits in a Buildroot image.
 """

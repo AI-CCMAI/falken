@@ -178,6 +178,39 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
   (`jpeg_pipe`, `png_pipe`...): never the name on a command line, never a format that opens other files. Every other
   view is drawn as before.
 
+## What photo editing decided (8 Dec 2026)
+
+- **Asked, never drawn.** There is no editor to click in: the user says "crop it square", "more light", "black and
+  white", "smaller for WhatsApp", "take the location out", and the agent calls `edit` with those words. One
+  capability takes them all (`crop`, `rotate`, `straighten`, `flip`, `light`, `contrast`, `saturation`, `auto`,
+  `look`, `blur`, `text`, `size`, `format`, `remove_location`, `start_over`), so that the prompt grows by one tool,
+  not fourteen; several can be asked at once. `compare` puts the photo and its copy side by side in the window
+  Photos already has (a document of two parts with pictures). An edit is `modify`, not a view: the host lets only a
+  `read` capability open the window, so the answer's hint names `compare`.
+- **The photo is never written.** An edit is a copy beside it, `<name>-edited.<ext>` (in `Pictures/Edited` when the
+  photo's folder cannot be written: a USB stick). The steps are kept in the host's state folder
+  (`photos/edits/<id>.json`, the id a mark of the photo's path), and the copy is made again from the photo with all
+  of them each time: a JPEG is compressed once however many edits it had, and undo is the list as it was before the
+  edit (one edit at a time, back to no copy). A copy someone else changed is never overwritten or deleted: the next
+  edit takes a new name. Editing a copy edits its photo again.
+- **Words, read here.** Parts: halves, thirds, corners, the centre, "a bit tighter", "without the bottom", a
+  percent, a shape (square, 16:9, with a side); "around the face" is refused (no face finder: cropping or
+  red-eye by guessing would be wrong too often; red-eye is not offered). Amounts: more, less, a bit, much, a percent;
+  "less dark" is more light. Turns: right, left, upside down, degrees; a small angle straightens and trims. Sizes:
+  for mail (1600 px, 500 KB), for WhatsApp (1600 px, 300 KB), pixels, KB or MB, half. English and Spanish first, the
+  common French and German words.
+- **What the photo says about itself is kept.** The Exif block is copied (date, camera, GPS) and its orientation is
+  applied to the pixels (the tag set to 1), so the copy is upright everywhere. GPS goes only when asked
+  (`remove_location`); a copy made smaller or converted to be sent says it still carries the place and offers to
+  remove it. The Exif thumbnail and the maker's notes are never copied (they could show what was cropped or
+  blurred); XMP is not copied either.
+- **Pillow does the pixels** (`photos_edit.py`). A JPEG decoded in pure Python takes far too long for a phone's photo;
+  ffmpeg, which the window uses, would need a process per edit and Exif by hand. Without Pillow, `edit` answers
+  `NO_ENGINE` and the rest of Photos works. A KB target lowers the quality first (not under 45), then the pixels.
+- **A trace of every call**, `photos.log` in the host's state folder (moved to `.old` past 256 KB): the event (edit,
+  revert, compare), its code, seconds, which kinds of edit, sizes and formats, whether the location was kept; a
+  crash's kind and file:line. Never a name, a caption or a place. The window's own repeated calls are not traced.
+
 ## What Browser decided (7 Dec 2026)
 
 - **A plain browser, not a driven one.** cog (WPE WebKit) is started without `--automation`, so nothing tells a site
@@ -321,9 +354,10 @@ Built to OSYR's office plan (`docs/OFFICE-PLAN.md` there). Proposed, not yet con
 - **Charts are real ODF charts** (bar, line, pie): an embedded chart object that LibreOffice draws and keeps live. By
   month when the labels are dates, by label when labels repeat: the sums go in a tab of their own (`By month`), made
   again from the data at every change. The view draws them as bars of blocks.
-- **PDF and Excel come from the box.** `export` runs `osyr box convert <sheet> --to <pdf|xlsx> --out <new file>
-  --json` (`$FALKEN_CONVERT` replaces it; the box gets a copy, no network, macros off) for a new file beside the
-  sheet; CSV is written here.
+- **Excel comes from the box; PDF and CSV are written here** (8 Dec 2026, see "The office draws for itself").
+  `export` to xlsx runs `osyr box convert <sheet> --to xlsx --out <new file> --json` (`$FALKEN_CONVERT` replaces it;
+  the box gets a copy, no network, macros off) for a new file beside the sheet. The view shows each chart as a
+  picture drawn here.
   Undo moves the copy to the trash, and only a copy it made, unchanged.
 - **What comes from elsewhere** is fenced (`<sheet-cells>`), without control or invisible characters, comments or
   hidden rows, columns and sheets; macros are never run (`Basic/`, `Scripts/`, `vbaProject.bin` are only said),
@@ -351,7 +385,8 @@ now its ODF code is its own (the shared `apps/office/` library comes when Docume
   XML with a DOCTYPE is refused; a presentation is a regular file, never followed through a link.
 - **Text that does not fit is refused**, with how much to cut: lines are counted, not pixels (8 lines of 60
   characters, half as wide beside a picture; the title 2 lines of 45).
-- **PDF and PowerPoint through the box.** `export` (and `show` with `pictures`) call `osyr box convert <file> --to
+- **PowerPoint through the box** (and the PDF and pictures of a presentation from elsewhere; the office's own are drawn
+  here since 8 Dec 2026, see below). `export` (and `show` with `pictures`) call `osyr box convert <file> --to
   pdf|pptx --out <folder> --json` (`$FALKEN_CONVERT` replaces it, as for Documents and Sheets), LibreOffice in a one-off container with no
   network; the pictures of the slides are that PDF through `pdftoppm` (`SLIDES_PDFTOPPM`). An export is a new file
   in `~/Documents`; undo moves it to the trash. Old `.ppt` files are read through the same conversion.
@@ -436,3 +471,56 @@ standard library alone).
   sequence diagrams' `par` frames drawn apart from `alt` (they are drawn as frames, not as parallel regions),
   lifelines created or destroyed mid-way; C4's dynamic and deployment views, and its component level as more than a
   third kind of box; draw.io's GCP, Kubernetes and Cisco stencil libraries.
+
+## The office draws for itself (8 Dec 2026)
+
+Chosen by OSYR's owner: the office shows its own presentations and charts and makes their PDFs without LibreOffice,
+which stays for PowerPoint and Excel copies and for files from elsewhere. Three modules of the library, standard
+library only, about 1,500 lines:
+
+- `falken.ttf` reads the TrueType font the system has (DejaVu Sans): its character map, widths and outlines, and
+  writes a subset (only the letters used, same glyph numbers) for a PDF. No shaping and no kerning: one character,
+  one glyph, after NFC.
+- `falken.draw`: a page is a `Canvas` of rectangles, lines, polygons, text and pictures, in points; written as SVG,
+  or drawn as PNG here (scanlines with four samples a row, coverage from the exact crossings; glyph masks kept). A
+  PNG picture is decoded here; a JPEG is drawn as a framed box with its name (decoding JPEG here would be slow). The
+  charts (`chart_canvas`: bar, line, pie) use one categorical order of eight colours, never cycled: a pie folds the
+  rest into "Other". `office.log` in Falken's state folder gets a line per step (`trace`): fixed words, numbers and
+  an error's class, never a title, a text, a name or a value.
+- `falken.pdf`: one page per canvas, vector marks, text in the embedded font subset (Identity-H, with a ToUnicode
+  map, so a reader can copy and search it), JPEG as it is, PNG through its own compression or decoded with its
+  mask. Without a TrueType font the text is Helvetica with Latin-1.
+
+What uses them:
+
+- **Slides.** The PDF of a presentation made here is always drawn here: the same every time, with or without
+  LibreOffice, and in a fraction of a second (the box takes seconds to start). `show` puts the slides as they look
+  on the screen by default (each one as big as the window, `"paged": true`: PgDn/PgUp, Space, arrows): their PDF
+  through poppler's `pdftoppm` when there is one (photos as they are), else every slide drawn here. A presentation
+  from elsewhere stays with LibreOffice, and when the box cannot, the answer says that it was not made here.
+- **A sheet's chart on a slide**: a picture named `sheets://<sheet>/chart` (`/chart/2` the second, `<sheet>/<tab>/chart`
+  a tab; "chart of <sheet>" in words). The numbers are taken from the Sheets application when it is put there (a
+  copy, as a pasted chart); the `.odp` carries an SVG, a PNG after it (for programs that do not read SVG; LibreOffice
+  writes the same pair) and the numbers in `Charts/<key>.json`, so it reads back as the application's own and its
+  PDF draws it again as vectors.
+- **Sheets.** `export pdf` draws each tab as a table (smaller letters, then cut cells, when it is wide) and its
+  charts after it; `show` shows each chart as a picture.
+
+Limits, after the review of 8 Dec 2026 (each with its test in `tests/test_office_render.py`):
+
+- **Linear text.** Lines break and labels are cut with a running width (each character measured once): a point of
+  100,000 characters lays out in milliseconds. A slide read from a file is drawn with at most 360 characters of
+  title, 600 of a point, 24 points and 2,400 characters in all (five times what `new` lets in); past that, '…'
+  (`trace` "trim").
+- **PNG read with a ceiling.** The pixels are unpacked to at most the size the header says (a small file that would
+  unpack to more is refused: no decompression bomb). Read here: 8 and 16 bits (the top byte), interlaced, every
+  colour type but those under 8 bits with transparency. In a PDF a PNG without transparency goes as it is (any
+  bit depth); one with transparency is read row by row into its colour and its mask, up to 16 million pixels
+  (a 4K screenshot in about 2 s). A picture the PDF still cannot carry is a framed box with its name: Slides then
+  asks LibreOffice for that PDF, and without it says which picture it was.
+- **Charts** draw at most 200 bars or points: more are averaged in runs (`draw.thin`). A chart put on a slide keeps
+  those 200 and the answer says so.
+- **A sheet's PDF** lays out only the cells that have something (the grid is lines), measures each once, and refuses
+  more than 50,000 filled cells or 300 pages (`TOO_BIG`: a CSV or Excel copy carries it all). Chart pictures in
+  the cache: the newest 64.
+

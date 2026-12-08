@@ -170,6 +170,16 @@ class Sandbox(unittest.TestCase):
         with zipfile.ZipFile(self.path("Documents", pid + ".odp")) as z:
             return z.read("content.xml").decode()
 
+    def from_libreoffice(self, ours, name):
+        """A copy of one of ours in Downloads, as if LibreOffice had saved it (its generator says so)."""
+        with zipfile.ZipFile(self.path("Documents", ours)) as z, \
+                zipfile.ZipFile(self.path("Downloads", name), "w") as out:
+            for n in z.namelist():
+                data = z.read(n)
+                if n == "meta.xml":
+                    data = data.replace(slides.GENERATOR.encode(), b"LibreOffice/25.8")
+                out.writestr(n, data)
+
     def check_libreoffice(self, path):
         cmd = os.environ.get("LIBREOFFICE_CHECK")
         if cmd:
@@ -359,7 +369,7 @@ class ChangeTest(Sandbox):
 class ViewAndExportTest(Sandbox):
     def test_show_as_text(self):
         self.water()
-        r = host.call("slides.show", {"presentation": "water"}, request="test", views=False)
+        r = host.call("slides.show", {"presentation": "water", "pictures": False}, request="test", views=False)
         self.assertTrue(r.ok)
         self.assertEqual(r.view["kind"], "document")
         self.assertEqual([p["ref"] for p in r.view["parts"]], ["1", "2", "3", "4", "5"])
@@ -369,31 +379,81 @@ class ViewAndExportTest(Sandbox):
         r = host.call("slides.show", {}, request="test", views=False)
         self.assertEqual(r.view["kind"], "list")
 
-    def test_show_as_pictures_through_the_box(self):
+    def test_show_draws_its_own_slides(self):
         self.water()
-        r = host.call("slides.show", {"presentation": "water", "pictures": True}, request="test", views=False)
+        r = host.call("slides.show", {"presentation": "water"}, request="test", views=False)
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertTrue(r.view["paged"])
+        self.assertTrue(all(p["image"].endswith(f"slide-{i}.png") for i, p in enumerate(r.view["parts"], 1)))
+        self.assertFalse(os.path.exists(self.env["FAKE_CONVERT_LOG"]))  # LibreOffice was not asked
+        # pdftoppm drew the PDF made here: it got a real PDF
+        self.assertTrue(r.view["parts"][0]["image"].startswith(self.path("cache")))
+        pdf = os.path.join(os.path.dirname(r.view["parts"][0]["image"]), "slides.pdf")
+        with open(pdf, "rb") as fh:
+            self.assertTrue(fh.read().startswith(b"%PDF-1.7"))
+        # without pdftoppm every slide is drawn here, pixel by pixel
+        os.environ["SLIDES_PDFTOPPM"] = "none"
+        self.good("slides.change", presentation="water", slide=2, title="Heat")
+        r = host.call("slides.show", {"presentation": "water"}, request="test", views=False)
+        self.assertTrue(r.ok)
+        with open(r.view["parts"][1]["image"], "rb") as fh:
+            png = fh.read()
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(slides.image_size(png), (1058, 595))
+        with open(os.path.join(self.env["FALKEN_STATE"], "office.log")) as fh:
+            steps = [json.loads(line) for line in fh]
+        self.assertIn(("show", "pdftoppm"), [(e["step"], e.get("engine")) for e in steps])
+        self.assertIn(("show", "python"), [(e["step"], e.get("engine")) for e in steps])
+        # a pdftoppm that fails: drawn here too, and the trace says so
+        bad = self.path("badtoppm")
+        with open(bad, "w") as fh:
+            fh.write("#!/bin/sh\nexit 3\n")
+        os.chmod(bad, 0o755)
+        os.environ["SLIDES_PDFTOPPM"] = bad
+        self.good("slides.change", presentation="water", slide=2, title="Warmth")
+        r = host.call("slides.show", {"presentation": "water"}, request="test", views=False)
+        self.assertTrue(r.ok and r.view["parts"][0]["image"].endswith("slide-1.png"))
+        with open(os.path.join(self.env["FALKEN_STATE"], "office.log")) as fh:
+            self.assertIn('"why": "exit_3"', fh.read())
+
+    def test_show_one_from_elsewhere_through_the_box(self):
+        self.water()
+        self.from_libreoffice("the-water-cycle.odp", "talk.odp")
+        os.remove(self.path("Documents", "the-water-cycle.odp"))
+        r = host.call("slides.show", {"presentation": "Downloads/talk.odp"}, request="test", views=False)
+        self.assertTrue(r.ok)
+        self.assertNotIn("image", r.view["parts"][0])  # from elsewhere: text, unless pictures is asked for
+        r = host.call("slides.show", {"presentation": "Downloads/talk.odp", "pictures": True}, request="test",
+                      views=False)
         self.assertTrue(r.ok, host.as_dict(r))
         self.assertTrue(all(p["image"].endswith(f"slide-{i}.png") for i, p in enumerate(r.view["parts"], 1)))
         with open(self.env["FAKE_CONVERT_LOG"]) as fh:
             args = json.loads(fh.readline())
-        self.assertEqual(args[0], self.path("Documents", "the-water-cycle.odp"))
+        self.assertEqual(args[0], self.path("Downloads", "talk.odp"))
         self.assertEqual(args[1:3], ["--to", "pdf"])
         self.assertEqual(args[-1], "--json")
         # Without the box: the text, and why
         os.environ["FAKE_CONVERT_FAIL"] = "1"
-        self.good("slides.change", presentation="water", slide=2, title="Heat")
-        r = host.call("slides.show", {"presentation": "water", "pictures": True}, request="test", views=False)
+        with open(self.path("Downloads", "talk.odp"), "ab") as fh:
+            fh.write(b"")
+        shutil.rmtree(self.path("cache"))
+        r = host.call("slides.show", {"presentation": "Downloads/talk.odp", "pictures": True}, request="test",
+                      views=False)
         self.assertTrue(r.ok)
         self.assertNotIn("image", r.view["parts"][0])
         self.assertIn("not in the box", r.hint)
+        self.assertIn("was not made here, so LibreOffice draws its slides", r.hint)
 
     def test_export_pdf_and_pptx_then_undo(self):
         self.water()
         r = self.good("slides.export", presentation="water", format="pdf")
         self.assertTrue(r.verified)
-        self.assertEqual(r.data["file"], "Documents/the-water-cycle.pdf")
+        self.assertEqual((r.data["file"], r.data["made_by"]), ("Documents/the-water-cycle.pdf", "falken"))
         with open(self.path("Documents", "the-water-cycle.pdf"), "rb") as fh:
-            self.assertEqual(fh.read(4), b"%PDF")
+            data = fh.read()
+        self.assertTrue(data.startswith(b"%PDF-1.7"))
+        self.assertEqual(data.count(b"/Type /Page "), 5)
+        self.assertFalse(os.path.exists(self.env["FAKE_CONVERT_LOG"]))  # drawn here, not by LibreOffice
         r = self.good("slides.export", presentation="water", format="pdf")
         self.assertEqual(r.data["file"], "Documents/the-water-cycle-2.pdf")
         self.good("slides.export", presentation="water", format="pptx")
@@ -433,12 +493,20 @@ class ViewAndExportTest(Sandbox):
     def test_export_without_the_box_keeps_the_odp(self):
         self.water()
         os.environ["FAKE_CONVERT_FAIL"] = "1"
-        r = self.call("slides.export", presentation="water")
+        r = self.call("slides.export", presentation="water", format="pptx")
         self.assertEqual(r.code, "NOT_INSTALLED")
+        self.assertIn("A PowerPoint copy is made by LibreOffice", r.hint)
+        self.assertIn("A PDF needs nothing else", r.hint)
         self.assertEqual(sorted(f for f in os.listdir(self.path("Documents")) if not f.startswith(".")),
                          ["the-water-cycle.odp"])
         os.environ["FALKEN_CONVERT"] = json.dumps(["/nonexistent/osyr"])
-        self.assertEqual(self.call("slides.export", presentation="water").code, "NO_CONVERTER")
+        self.assertEqual(self.call("slides.export", presentation="water", format="pptx").code, "NO_CONVERTER")
+        self.good("slides.export", presentation="water", format="pdf")  # the PDF needs no box
+        # a presentation from elsewhere: its PDF is LibreOffice's, and the answer says why it did not work
+        self.from_libreoffice("the-water-cycle.odp", "talk.odp")
+        r = self.call("slides.export", presentation="Downloads/talk.odp", format="pdf")
+        self.assertEqual(r.code, "NO_CONVERTER")
+        self.assertIn("was not made here, so its PDF is made by LibreOffice", r.hint)
 
     def test_a_converter_that_lies_is_not_believed(self):
         self.water()
@@ -446,7 +514,7 @@ class ViewAndExportTest(Sandbox):
         with open(bad, "w") as fh:
             fh.write("import json, sys\nprint(json.dumps({'ok': True, 'data': {'output': '/etc/passwd'}}))\n")
         os.environ["FALKEN_CONVERT"] = json.dumps([sys.executable, bad])
-        self.assertEqual(self.call("slides.export", presentation="water").code, "CONVERT_FAILED")
+        self.assertEqual(self.call("slides.export", presentation="water", format="pptx").code, "CONVERT_FAILED")
 
 
 class ElsewhereTest(Sandbox):
