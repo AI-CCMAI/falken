@@ -228,9 +228,7 @@ def public_addresses(host, port):
     out = []
     for family, _, _, _, sa in infos:
         ip = ipaddress.ip_address(sa[0].split("%")[0])
-        if getattr(ip, "ipv4_mapped", None):
-            ip = ip.ipv4_mapped
-        if not ip.is_global or ip.is_multicast:
+        if not public_ip(ip):
             raise NewsError("NOT_PUBLIC", "That address is inside this computer or its local network: News reads "
                                           "only public sites.")
         if (family, sa[0]) not in out:
@@ -240,13 +238,32 @@ def public_addresses(host, port):
     return out
 
 
+# IPv6 ranges that carry an IPv4 address inside (NAT64, the old IPv4-compatible form) or were local once (site-local):
+# the IPv4 inside is checked instead, and site-local is never public
+CARRIES_V4 = [ipaddress.ip_network(n) for n in ("64:ff9b::/96", "64:ff9b:1::/48", "::/96")]
+SITE_LOCAL = ipaddress.ip_network("fec0::/10")
+
+
+def public_ip(ip):
+    """Is this address on the public Internet (an IPv4 carried inside an IPv6 one judged as itself)?"""
+    if ip.version == 6:
+        if ip.ipv4_mapped:
+            return public_ip(ip.ipv4_mapped)
+        if ip in SITE_LOCAL:
+            return False
+        for net in CARRIES_V4:
+            if ip in net:
+                return public_ip(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    return ip.is_global and not ip.is_multicast
+
+
 class _HTTP(http.client.HTTPConnection):
     def __init__(self, host, port, ip, timeout):
         super().__init__(host, port, timeout=timeout)
         self._ip = ip
 
     def connect(self):
-        self.sock = socket.create_connection((self._ip, self.port), self.timeout)
+        self.sock = self._raw = socket.create_connection((self._ip, self.port), self.timeout)
 
 
 class _HTTPS(http.client.HTTPSConnection):
@@ -256,7 +273,7 @@ class _HTTPS(http.client.HTTPSConnection):
         self._ctx = context
 
     def connect(self):
-        sock = socket.create_connection((self._ip, self.port), self.timeout)
+        sock = self._raw = socket.create_connection((self._ip, self.port), self.timeout)
         try:
             self.sock = self._ctx.wrap_socket(sock, server_hostname=self.host)
         except BaseException:
@@ -270,6 +287,29 @@ def _context():
     if ca:
         ctx.load_verify_locations(ca)
     return ctx
+
+
+class _Watchdog:
+    """Shuts a connection's socket down when the request's time is up: a site that sends a byte now and then (each
+    within the socket's timeout) cannot keep the request open past its deadline."""
+
+    def __init__(self, conn, seconds):
+        self.conn, self.fired = conn, False
+        self.timer = threading.Timer(max(0.0, seconds), self.fire)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def fire(self):
+        self.fired = True
+        sock = getattr(self.conn, "_raw", None) or self.conn.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def stop(self):
+        self.timer.cancel()
 
 
 def fetch(url, deadline=None, timeout=FEED_TIMEOUT):
@@ -288,12 +328,13 @@ def fetch(url, deadline=None, timeout=FEED_TIMEOUT):
             raise NewsError("TIMEOUT", "The site took too long to answer.")
         try:
             if fake:
-                conn = http.client.HTTPConnection(fake[0], fake[1], timeout=left)
+                conn = _HTTP(fake[0], fake[1], fake[0], left)
                 target = "/" + host + (f":{port}" if port not in (80, 443) else "") + path
             else:
                 family, ip = public_addresses(host, port)[0]
                 conn = _HTTPS(host, port, ip, left, _context()) if scheme == "https" else _HTTP(host, port, ip, left)
                 target = path
+            dog = _Watchdog(conn, left)
             try:
                 conn.putrequest("GET", target, skip_host=True, skip_accept_encoding=True)
                 conn.putheader("Host", host if port in (80, 443) else f"{host}:{port}")
@@ -325,7 +366,10 @@ def fetch(url, deadline=None, timeout=FEED_TIMEOUT):
                 return {"data": data, "url": url, "type": (resp.getheader("Content-Type") or "").lower(),
                         "redirects": redirects}
             finally:
+                dog.stop()
                 conn.close()
+                if dog.fired:
+                    raise NewsError("TIMEOUT", "The site took too long to answer.")
         except NewsError:
             raise
         except (socket.timeout, TimeoutError):
@@ -428,6 +472,10 @@ def plain(text, most=MAX_SUMMARY):
 # --- Feeds ----------------------------------------------------------------------------------------------------
 
 EXPAT_ENCODINGS = {"utf-8", "utf8", "us-ascii", "ascii", "iso-8859-1", "latin-1", "latin1", "utf-16"}
+# The encodings a feed may declare: text ones only (a codec such as punycode or a compression one can cost minutes)
+TEXT_ENCODING = re.compile(r"(utf-?8|utf-?16(-?[lb]e)?|us-ascii|ascii|latin-?1|windows-125[0-8]|cp125[0-8]"
+                           r"|iso-?8859-([1-9]|1[0-6])|koi8-[rut]|gb18030|gbk|gb2312|shift_jis|sjis|euc-(jp|kr|cn)"
+                           r"|big5(-hkscs)?)")
 
 
 def _to_utf8(data):
@@ -442,6 +490,8 @@ def _to_utf8(data):
     enc = m.group(1).decode().lower() if m else "utf-8"
     if enc in EXPAT_ENCODINGS and enc != "utf-16":
         return body
+    if not TEXT_ENCODING.fullmatch(enc):
+        raise NewsError("NOT_A_FEED", "The feed is written in an encoding News does not read.")
     try:
         text = body.decode(enc, "replace")
     except LookupError:
@@ -488,6 +538,7 @@ def parse_feed(data):
         raise NewsError("NOT_A_FEED", "That is a web page, not a news feed.")
     out = {"kind": None, "title": "", "link": "", "items": []}
     stack, item, text = [], None, []
+    size = 0  # characters in text, kept as they come (summing the pieces again each time is quadratic)
 
     def refuse(*_):
         raise NewsError("UNSAFE_FEED", "The feed declares a DOCTYPE or entities: News does not read it.")
@@ -509,13 +560,16 @@ def parse_feed(data):
             target = item if item is not None else out
             if rel == "alternate" and not target["link"]:
                 target["link"] = attrs["href"]
+        nonlocal size
         text.clear()
+        size = 0
 
     def end(name):
-        nonlocal item
+        nonlocal item, size
         tag = _local(name)
         value = "".join(text)[:MAX_FIELD]
         text.clear()
+        size = 0
         parent = stack[-2] if len(stack) > 1 else ""
         if item is not None:
             if tag in ("item", "entry"):
@@ -543,10 +597,13 @@ def parse_feed(data):
         stack.pop()
 
     def chars(data):
-        if sum(map(len, text)) < MAX_FIELD:
+        nonlocal size
+        if size < MAX_FIELD:
             text.append(data)
+            size += len(data)
 
     p = pyexpat.ParserCreate(namespace_separator=" ")
+    p.buffer_text = True  # (one call per run of text, not one per character reference)
     p.StartDoctypeDeclHandler = refuse
     p.EntityDeclHandler = refuse
     p.UnparsedEntityDeclHandler = refuse

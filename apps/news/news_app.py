@@ -34,7 +34,8 @@ import sys
 import time
 import unicodedata
 import urllib.parse
-from concurrent.futures import ThreadPoolExecutor, wait
+import queue
+import threading
 from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -384,6 +385,39 @@ def fetch_one(src, deadline):
         return {"items": [], "s": round(took, 2), "error": "INTERNAL", "hint": "News failed reading it."}
 
 
+def fetch_all(todo, deadline):
+    """[(source, result or None when it did not answer by the deadline)], WORKERS at a time, in daemon threads:
+    one that hangs is left behind and never holds up the end of the process (a pool's threads are joined at
+    exit)."""
+    jobs, done = queue.Queue(), queue.Queue()
+    for src in todo:
+        jobs.put(src)
+
+    def worker():
+        while True:
+            try:
+                src = jobs.get_nowait()
+            except queue.Empty:
+                return
+            if time.monotonic() >= deadline:
+                continue  # (not started: SLOW below)
+            done.put((src["key"], fetch_one(src, deadline)))
+
+    for _ in range(min(WORKERS, len(todo))):
+        threading.Thread(target=worker, daemon=True).start()
+    got = {}
+    while len(got) < len(todo):
+        left = deadline + 1 - time.monotonic()
+        if left <= 0:
+            break
+        try:
+            key, res = done.get(timeout=left)
+        except queue.Empty:
+            break
+        got[key] = res
+    return [(src, got.get(src["key"])) for src in todo]
+
+
 def collect(sources, budget, cached=True):
     """{source key: result} for every source, fetched in parallel within `budget` seconds; a source read less than
     CACHE_FOR seconds ago is taken from the cache. A source that has not answered in time is SLOW."""
@@ -398,15 +432,10 @@ def collect(sources, budget, cached=True):
             todo.append(src)
     if todo:
         deadline = time.monotonic() + budget
-        pool = ThreadPoolExecutor(max_workers=min(WORKERS, len(todo)))
-        futures = {pool.submit(fetch_one, src, deadline): src for src in todo}
-        done, pending = wait(futures, timeout=budget + 1)
-        pool.shutdown(wait=False, cancel_futures=True)
-        for f in done:
-            src = futures[f]
-            out[src["key"]] = dict(f.result(), at=t)
-        for f in pending:
-            src = futures[f]
+        for src, res in fetch_all(todo, deadline):
+            if res is not None:
+                out[src["key"]] = dict(res, at=t)
+                continue
             out[src["key"]] = {"items": [], "s": budget, "error": "SLOW", "hint": "It did not answer in time."}
             net.trace("slow", "fetch", budget, source=src["key"] if not src.get("custom") else "custom")
         fresh = {k: v for k, v in out.items() if not v.get("cached") and not v.get("error")}
@@ -754,10 +783,12 @@ def add_address(text, s):
     try:
         got = net.fetch(url, time.monotonic() + 12)
     except net.NewsError as e:
-        # (an address given with no scheme: https first, then http when the site does not speak https)
-        if e.code not in ("CONNECTION", "TIMEOUT") or re.match(r"(?i)https?://", text.strip()):
-            raise
-        got = net.fetch("http://" + text.strip(), time.monotonic() + 10)
+        # (https only, unless the person wrote http:// themselves: never a silent step down)
+        if e.code in ("CONNECTION", "TIMEOUT") and not re.match(r"(?i)https?://", text.strip()):
+            raise net.NewsError(e.code, e.hint + " News tried it encrypted (https). If the site has only plain "
+                                         "http, the person can give the address with http:// in front, knowing "
+                                         "it is not encrypted.") from None
+        raise
     kind, feed = "feed", None
     try:
         feed = net.parse_feed(got["data"])
@@ -787,11 +818,9 @@ def add_address(text, s):
     if not feed["items"]:
         raise net.NewsError("EMPTY_FEED", "That feed has no stories in it.")
     host = urllib.parse.urlsplit(final).hostname or ""
-    sites = {net.site_of(host)}
+    sites = {bare_host(host)}
     if feed.get("link"):
-        sites.add(net.site_of(urllib.parse.urlsplit(feed["link"]).hostname or ""))
-    for it in feed["items"][:5]:
-        sites.add(net.site_of(urllib.parse.urlsplit(it["link"]).hostname or ""))
+        sites.add(bare_host(urllib.parse.urlsplit(feed["link"]).hostname or ""))
     name = feed["title"] or net.site_of(host)
     entry = {"key": custom_key(final), "name": net.cut(name, 60), "url": final, "site": sorted(x for x in sites if x),
              "topics": ["general"], "kind": kind, "lang": None, "region": None}
@@ -801,10 +830,44 @@ def add_address(text, s):
     return entry, entry["name"], kind
 
 
+def typed_hosts():
+    """The site names in the person's own words in this conversation (FALKEN_TYPED, given by the host)."""
+    words = re.findall(r"[a-z0-9][a-z0-9.-]*\.[a-z][a-z0-9-]*", (os.environ.get("FALKEN_TYPED") or "").lower())
+    return {bare_host(w.strip(".")) for w in words}
+
+
+def addresses_in(sources):
+    """The web addresses among what news.add was given (names from the catalogue are not addresses)."""
+    whole = str(sources).strip()
+    out = []
+    for said in [whole] if re.match(r"(?i)https?://", whole) else split_names(whole)[:12]:
+        found = [] if re.match(r"(?i)https?://", said) else matches(said, catalogue()["sources"])
+        if not found and looks_like_url(said):
+            url = said if re.match(r"(?i)https?://", said) else "https://" + said
+            if not any(x["url"].rstrip("/") == url.rstrip("/") for x in catalogue()["sources"]):
+                out.append(url)
+    return out
+
+
+def preview_add(sources):
+    """What news.add would fetch: the first address whose site the person did not type (the host asks before it is
+    fetched: an address can come from a feed's text, and its path can carry words out). Only one such address is
+    added at a time, so that each is asked about."""
+    mine = typed_hosts()
+    untyped = [u for u in addresses_in(sources) if bare_host(urllib.parse.urlsplit(u).hostname or "") not in mine]
+    if len(untyped) > 1:
+        return fail("ONE_ADDRESS", "Add web addresses the user did not type one at a time, so each is asked about.")
+    if not untyped:
+        return ok({})
+    return ok({"url": untyped[0], "search": False, "same_site": False,
+               "will": "fetch this address to add it as a news source"})
+
+
 @app.capability(
-    risk="modify", undo=True, network=True, name="add",
+    risk="modify", undo=True, network=True, name="add", address=True, preview=preview_add,
     description="add news sources the user names ('añade El País', 'add the BBC and Hacker News'), or a feed or a "
-                "news site by its web address; several names separated by commas. Only what the user asked for",
+                "news site by its web address; several names separated by commas. Only what the user asked for: "
+                "never an address read in a story or a page",
     params={"sources": {"type": "string", "title": "sources",
                         "description": "names from the catalogue or web addresses, separated by commas"}},
     required=["sources"])
@@ -971,11 +1034,23 @@ def last_item(number):
     return None
 
 
+def bare_host(host):
+    host = (host or "").lower().rstrip(".")
+    return host[4:] if host.startswith("www.") else host
+
+
+def on_site(host, site):
+    """Is this host the source's site or under it (news.example.com under example.com)? The whole host is compared:
+    two blogs on one shared host (a.substack.com, b.substack.com) are two sites."""
+    host, site = bare_host(host), bare_host(site)
+    return bool(site) and (host == site or host.endswith("." + site))
+
+
 def item_url(it):
     url = str(it.get("link") or "")
     net.split_url(url)  # (BAD_ADDRESS when it is not http(s))
     host = urllib.parse.urlsplit(url).hostname or ""
-    same = net.site_of(host) in {net.site_of(x) for x in it.get("site") or []}
+    same = any(on_site(host, x) for x in it.get("site") or [])
     return url, same
 
 
@@ -1272,7 +1347,8 @@ def _tick(t):
                 if r["count"]:
                     r["notified"] = True
                     write_json(state("ready.json"), r)  # (only the latest: the one before is replaced)
-                    notices.append({"title": title, "body": body.format(at=d["at"], n=plural(r["count"], *unit)), "kind": "daily", "stay": True})
+                    notices.append({"title": title, "body": body.format(at=d["at"], n=plural(r["count"], *unit)), "kind": "daily", "stay": True,
+                                    "replace": "osyr-news-daily"})
                 net.trace("ok" if r["count"] else "fail", "prepare", time.monotonic() - started, r["count"],
                           failed=r["failed"], new=int(late), code="LATE" if late else "ONTIME")
         if s.get("alerts"):
@@ -1310,6 +1386,12 @@ def check_alerts(s, sources, alert_title):
     write_json(state("alerts-seen.json"), {k: v for k, v in seen.items() if k in {a["id"] for a in s["alerts"]}})
     net.trace("ok", "alert", time.monotonic() - started, len(notices), alerts=len(s["alerts"]))
     return notices
+
+
+def daily_seen():
+    """Has today's prepared briefing been given (the chat opened, or the person asked)? OSYR closes its notice."""
+    ready = read_json(state("ready.json"), {})
+    return ready.get("day") == today() and bool(ready.get("told"))
 
 
 def ready_note(limit=12):

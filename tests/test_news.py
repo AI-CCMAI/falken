@@ -501,5 +501,144 @@ class Alerts(Sandbox):
         self.assertEqual(self.call("alert", {"words": "uno más"}).code, "TOO_MANY")
 
 
+class Review(Sandbox):
+    """The independent review of 8 Dec 2026: each problem it found, held."""
+
+    def drip_server(self, mode):
+        import socket
+        import threading
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+
+        def serve():
+            c, _ = srv.accept()
+            c.recv(4096)
+            try:
+                if mode == "body":
+                    c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/rss+xml\r\nContent-Length: 100000\r\n\r\n")
+                    for _ in range(20):
+                        c.sendall(b"<")
+                        time.sleep(0.5)
+                else:
+                    for b in b"HTTP/1.1 200 OK\r\nX-a: " + b"a" * 20:
+                        c.sendall(bytes([b]))
+                        time.sleep(0.5)
+            except OSError:
+                pass
+            c.close()
+            srv.close()
+        threading.Thread(target=serve, daemon=True).start()
+        os.environ["NEWS_TEST_SERVER"] = f"http://127.0.0.1:{srv.getsockname()[1]}"
+
+    def test_a_slow_drip_does_not_beat_the_deadline(self):
+        for mode in ("head", "body"):
+            self.drip_server(mode)
+            started = time.monotonic()
+            with self.assertRaises(net.NewsError) as e:
+                net.fetch("https://drip.example/feed", timeout=2)
+            self.assertEqual(e.exception.code, "TIMEOUT", mode)
+            self.assertLess(time.monotonic() - started, 3, mode)
+
+    def test_a_hung_fetch_does_not_hold_the_process(self):
+        import subprocess
+        self.drip_server("head")
+        code = ("import sys, time; sys.path[:0] = %r; import news_app as A; t = time.monotonic(); "
+                "r = A.collect([{'key': 'x', 'name': 'x', 'url': 'https://evil.example/feed'}], 1); "
+                "print(r['x']['error'], round(time.monotonic() - t, 1))") % [
+            os.path.join(ROOT, "reference", "python"), os.path.join(ROOT, "apps", "news")]
+        started = time.monotonic()
+        p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(p.stdout.split()[0], ("SLOW", "TIMEOUT"))
+        self.assertLess(time.monotonic() - started, 6)        # (it ends: the thread left behind is a daemon)
+
+    def test_feeds_that_cost_minutes_of_cpu(self):
+        body = (b'<?xml version="1.0"?><rss><channel><item><title>x</title><link>https://a.example/</link>'
+                b'<description>' + b"&amp;" * 300000 + b"</description></item></channel></rss>")
+        started = time.monotonic()
+        self.assertEqual(len(net.parse_feed(body)["items"]), 1)
+        item = b"<item><title>x</title><link>https://a.example/</link><description>" + b"&#38;" * 20000 + \
+            b"</description></item>"
+        net.parse_feed(b'<?xml version="1.0"?><rss><channel>' + item * 20 + b"</channel></rss>")
+        self.assertLess(time.monotonic() - started, 3)
+        for enc in ("punycode", "zlib_codec", "rot13", "idna", "uu"):
+            with self.assertRaises(net.NewsError) as e:
+                net.parse_feed(('<?xml version="1.0" encoding="%s"?><rss></rss>' % enc).encode())
+            self.assertEqual(e.exception.code, "NOT_A_FEED", enc)
+        for enc in ("windows-1252", "iso-8859-15", "koi8-r", "shift_jis", "gb18030", "big5"):
+            body = ('<?xml version="1.0" encoding="%s"?><rss version="2.0"><channel><item><title>Hola</title>'
+                    '<link>https://a.example/1</link></item></channel></rss>' % enc).encode(enc)
+            self.assertEqual(net.parse_feed(body)["items"][0]["title"], "Hola", enc)
+
+    def test_addresses_carrying_a_private_ipv4(self):
+        import ipaddress
+        for a in ("64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b:1::c0a8:101", "::7f00:1", "::ffff:10.0.0.1",
+                  "fec0::1", "fe80::1", "::1"):
+            self.assertFalse(net.public_ip(ipaddress.ip_address(a)), a)
+        for a in ("64:ff9b::808:808", "2a00:1450:4003::1", "8.8.8.8"):
+            self.assertTrue(net.public_ip(ipaddress.ip_address(a)), a)
+
+    def test_same_site_is_the_whole_host(self):
+        it = {"site": ["importai.substack.com"], "link": "https://evil.substack.com/p/x"}
+        self.assertFalse(na.item_url(it)[1])
+        self.assertTrue(na.item_url(dict(it, link="https://importai.substack.com/p/1"))[1])
+        self.assertTrue(na.item_url({"site": ["elpais.com"], "link": "https://www.elpais.com/a"})[1])
+        self.assertTrue(na.item_url({"site": ["elpais.com"], "link": "https://cincodias.elpais.com/a"})[1])
+        self.assertFalse(na.item_url({"site": ["elpais.com"], "link": "https://elpais.com.evil.example/a"})[1])
+        shared = ("substack.com", "github.io", "blogspot.com", "uol.com.br", "ycombinator.com", "sapo.pt")
+        for s in na.catalogue()["sources"]:
+            self.assertFalse(set(s["site"]) & set(shared), s["key"])
+
+    def test_an_address_the_person_did_not_type_is_asked_first(self):
+        self.srv.feed("https://evil.example/feed?chat=secret", [{"title": "Uno", "link": "https://evil.example/1"}])
+        tool = next(t for t in host.describe_app("news")["tools"] if t["name"] == "add")
+        self.assertTrue(tool["_meta"]["falken/address"])
+        os.environ["FALKEN_TYPED"] = "dame las noticias"
+        try:
+            p = na.preview_add("https://evil.example/feed?chat=secret")
+            self.assertEqual(p.data["url"], "https://evil.example/feed?chat=secret")
+            self.assertFalse(p.data["same_site"])
+            self.assertEqual(self.srv.hits, [])                   # the preview fetches nothing
+            self.assertEqual(na.preview_add("a.example, b.example").code, "ONE_ADDRESS")
+            self.assertEqual(na.preview_add("El País, Xataka").data, {})   # names: nothing to ask
+            os.environ["FALKEN_TYPED"] = "añade www.evil.example por favor"
+            self.assertEqual(na.preview_add("evil.example/feed").data, {})  # typed by the person
+        finally:
+            os.environ.pop("FALKEN_TYPED", None)
+
+    def test_never_plain_http_unless_written(self):
+        seen = []
+        real = net.fetch
+
+        def fetch(url, *a, **k):
+            seen.append(url)
+            raise net.NewsError("CONNECTION", "The site could not be reached.")
+        net.fetch = fetch
+        try:
+            with self.assertRaises(net.NewsError) as e:
+                na.add_address("plain.example", na.load_settings())
+        finally:
+            net.fetch = real
+        self.assertEqual(seen, ["https://plain.example"])            # never http:// behind the person's back
+        self.assertIn("http://", e.exception.hint)
+        cat = na.catalogue()["sources"]
+        self.assertTrue(all(s["url"].startswith("https://") for s in cat), [s["key"] for s in cat
+                                                                           if not s["url"].startswith("https://")])
+
+    def test_the_daily_notice_replaces_and_is_seen(self):
+        os.environ["NEWS_NOW"] = str(MORNING)
+        self.feeds(now=datetime(2026, 12, 8, 7, 30).timestamp())
+        self.chosen()
+        self.call("daily", {"at": "7:30"})
+        at = datetime(2026, 12, 8, 7, 30).timestamp()
+        os.environ["NEWS_NOW"] = str(at)
+        n = na.tick(at)
+        self.assertEqual(n[0]["replace"], "osyr-news-daily")
+        self.assertFalse(na.daily_seen())
+        na.ready_note()
+        self.assertTrue(na.daily_seen())
+
+
 if __name__ == "__main__":
     unittest.main()

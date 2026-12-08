@@ -2,7 +2,7 @@
  "about": "News' catalogue of feeds (plain data: add a source as one more entry). Each entry was fetched with a plain HTTP GET from the OSYR server on its 'checked' date and gave a feed with items; keep only entries that do. topics: general, tech (technology and AI), economy, sport, science. region: an ISO 3166 country code, or INT for international.",
  "not_available": {
   "checked": "2026-12-08",
-  "why": "no working public feed on that date (404, 403, a server error or no items)",
+  "why": "no working public feed on that date (404, 403, a server error or no items); CNN's feeds answer only over plain http",
   "sites": [
    "Reuters",
    "AP",
@@ -25,7 +25,8 @@
    "Jornal de Notícias",
    "Politico",
    "ESPN",
-   "Bloomberg"
+   "Bloomberg",
+   "CNN"
   ]
  },
  "regions": {
@@ -1168,21 +1169,6 @@
    "checked": "2026-12-08"
   },
   {
-   "key": "cnn",
-   "name": "CNN",
-   "url": "http://rss.cnn.com/rss/edition.rss",
-   "lang": "en",
-   "region": "US",
-   "topics": [
-    "general"
-   ],
-   "site": [
-    "cnn.com"
-   ],
-   "aliases": [],
-   "checked": "2026-12-08"
-  },
-  {
    "key": "cnbc",
    "name": "CNBC",
    "url": "https://www.cnbc.com/id/100003114/device/rss/rss.html",
@@ -1825,8 +1811,7 @@
     "economy"
    ],
    "site": [
-    "eco.sapo.pt",
-    "sapo.pt"
+    "eco.sapo.pt"
    ],
    "aliases": [],
    "checked": "2026-12-08"
@@ -1856,8 +1841,7 @@
     "general"
    ],
    "site": [
-    "folha.uol.com.br",
-    "uol.com.br"
+    "folha.uol.com.br"
    ],
    "aliases": [
     "folha"
