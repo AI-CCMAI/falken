@@ -41,7 +41,7 @@ import tempfile
 import time
 import unicodedata
 import zipfile
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 try:
     import xml.etree.ElementTree as ET  # needs pyexpat (BR2_PACKAGE_PYTHON3_PYEXPAT)
@@ -805,9 +805,33 @@ def chart_of_frame(z, names, hrefs, name):
             "data": png, "svg": svg, "chart": spec, "w": size[0], "h": size[1]}
 
 
+PERCENT = re.compile(r"%[0-9A-Fa-f]{2}")
+
+
+def unescaped(said):
+    """What a picture's name says with its %-escapes read, as a link in Markdown writes them ('Monthly%20sales'):
+    the model writes 'sheets://Monthly%20sales/chart' for a sheet named 'Monthly sales'. None when it has none."""
+    s = str(said)
+    if not PERCENT.search(s):
+        return None
+    out = unquote(s)  # (bytes that are not UTF-8 come out as U+FFFD: then it is not read that way)
+    return out if out != s and not any(c in out for c in "\x00\ufffd") else None
+
+
 def find_any_picture(said, look, alone):
     """A slide's picture: a sheet's chart ('sheets://<sheet>/chart', 'chart of <sheet>') or a photo from Pictures.
+    A name written with %-escapes, as in a link, is read without them when it names nothing as it is.
     (picture, None) or (None, failure)."""
+    pic, err = find_any_picture_as_said(said, look, alone)
+    plain = unescaped(said) if err is not None and err.code == "NOT_FOUND" else None
+    if plain:
+        pic2, err2 = find_any_picture_as_said(plain, look, alone)
+        if err2 is None or err2.code != "NOT_FOUND":
+            return pic2, err2
+    return pic, err
+
+
+def find_any_picture_as_said(said, look, alone):
     ref = chart_ref(said)
     if ref:
         words, number, explicit = ref

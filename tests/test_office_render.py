@@ -314,6 +314,30 @@ class SlidesWithChartsTest(unittest.TestCase):
         self.good("slides.add", presentation="budget", slides="## In words\n![](the chart of Expenses)")
         self.assertEqual(slides.load(odp)["slides"][3]["picture"]["chart"]["kind"], "pie")
 
+    def test_a_name_written_as_in_a_link(self):
+        # 8 Dec 2026 report: the model put a two-word sheet's chart as '![](sheets://Monthly%20sales/chart)', as a
+        # Markdown link writes a space, and slides.new answered NOT_FOUND (the sheet 'Monthly%20sales')
+        self.good("sheets.new", title="Monthly sales", columns="Month, Value", rows="Jan | 1024\nFeb | 2456\nMar | 2938")
+        self.good("sheets.chart", sheet="Monthly sales", kind="bar")
+        self.good("slides.new", title="Report", slides="## Sales\n![](sheets://Monthly%20sales/chart)\n- Up in March")
+        deck = slides.load(self.path("Documents", "report.odp"))
+        self.assertEqual(deck["slides"][1]["picture"]["chart"]["sheet"], "Monthly sales")
+        self.assertEqual(self.call("slides.change", presentation="Report", slide=2,
+                                   picture="sheets://Monthly%20sales/chart/1").code, "NO_CHANGE")  # the same chart
+        # a photo too
+        with open(self.path("Pictures", "my cat.png"), "wb") as f:
+            f.write(draw.to_png(draw.Canvas(8, 8, bg="#336699"), 1))
+        self.good("slides.add", presentation="Report", slides="## Cat\n![](my%20cat.png)")
+        self.assertEqual(slides.load(self.path("Documents", "report.odp"))["slides"][2]["picture"]["name"], "my cat.png")
+        # what names nothing either way is still not found, with the name as it was written
+        r = self.call("slides.add", presentation="Report", slides="## Dog\n![](my%20dog.png)")
+        self.assertEqual((r.code, r.data["picture"]), ("NOT_FOUND", "my%20dog.png"))
+        r = self.call("slides.add", presentation="Report", slides="## X\n![](sheets://Weekly%20sales/chart)")
+        self.assertEqual(r.code, "NOT_FOUND")
+        # an escape that is not UTF-8 is not read as one
+        self.assertIsNone(slides.unescaped("sheets://Monthly%ffsales/chart"))
+        self.assertIsNone(slides.unescaped("Monthly sales"))
+
     def test_what_is_said_when_there_is_no_chart(self):
         self.sheet(chart=None)
         r = self.call("slides.new", title="Budget", slides="## A\n![](sheets://Expenses/chart)")
