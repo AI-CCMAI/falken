@@ -931,6 +931,23 @@ class AppTest(Sandbox):
         self.assertIsNone(r.hint)
         dg, _ = dtext.parse("[Cliente]: Persona que reserva\nCliente -> App")   # (not C4: as before, one box)
         self.assertIn("[Cliente]: Persona que reserva", [n.label for n in dg.nodes.values()])
+        # (review of the demo fixes) a heading line is no element; a bare 'Name: text' is one when an arrow names it
+        dg, _ = dtext.parse("Note: drawn for the meeting\nNivel 1: contexto\nLegend: blue is ours\nObjetivo: reservar\n"
+                            "https://example.com: the site\nCustomer: books tables\nBookings: takes them\n"
+                            "Customer -> Bookings: books", kind="c4")
+        dtext.settle_types(dg)
+        self.assertEqual({n.label: n.shape for n in dg.nodes.values()}, {
+            "Note: drawn for the meeting": "note", "Customer": "@c4.person", "Bookings": "@c4.system"})
+        self.assertEqual(len(dg.ignored), 4)
+        # a system's word wins over a person's; 'external' is a whole word, and not after 'no'
+        for label, desc, want in (("Customer DB", "", "c4.system"), ("User service", "", "c4.system"),
+                                  ("Admin panel", "", "c4.system"), ("Portal de clientes", "", "c4.system"),
+                                  ("Agent API", "", "c4.system"), ("Cliente", "", "c4.person"),
+                                  ("Pagos", "no es externo", "c4.system"), ("Pagos", "servicio externo",
+                                                                            "c4.external_system"),
+                                  ("Internal tool", "", "c4.system"), ("Mail", "a third-party service",
+                                                                       "c4.external_system")):
+            self.assertEqual(dtext.c4_guess(dtext.Node("k", label, extra={"desc": desc})), want, label)
         # 3. a new diagram is not on the screen, and its answer says so
         self.assertFalse(r.data["on_screen"])
         self.assertIn("not on the screen", r.say)

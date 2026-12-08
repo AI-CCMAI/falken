@@ -353,6 +353,13 @@ class SlidesWithChartsTest(unittest.TestCase):
         self.assertEqual(s["points"], [(1, "Así fueron las ventas")])
         self.assertEqual(s["picture"]["chart"]["sheet"], "Ventas")
         self.assertNotIn("![", json.dumps([s["points"] for s in slides.load(self.path("Documents", "solar.odp"))["slides"]]))
+        # (review) any other picture inside a point, or one in backticks, stays the point's words
+        r = self.good("slides.add", presentation="solar", slides="## Markdown\n- An image is written ![alt](image.png) "
+                      "in Markdown\n- A chart: `![](sheets://Ventas/chart)`")
+        s = slides.load(self.path("Documents", "solar.odp"))["slides"][r.data["added"][0] - 1]
+        self.assertNotIn("picture", s)
+        self.assertEqual(s["points"], [(1, "An image is written ![alt](image.png) in Markdown"),
+                                       (1, "A chart: ![](sheets://Ventas/chart)")])
         # a new presentation is not on the screen, and its answer says so
         r = self.good("slides.new", title="Otra", slides="## A\n- b")
         self.assertIn("not on the screen", r.say)

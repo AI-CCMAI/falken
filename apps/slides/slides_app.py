@@ -1473,6 +1473,15 @@ INLINE_PIC = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
 NUMBERED = re.compile(r"^(?:slide|diapositiva|dia)\s*\d+\s*[:.\-–]\s*", re.I)
 
 
+def chart_in_point(line):
+    """The match of a sheet's chart written inside a point ('- Sales ![](sheets://Sales/chart)'), not in backticks;
+    else None. Any other picture inside a point stays its words ('an image is written ![alt](x.png)')."""
+    for m in INLINE_PIC.finditer(line):
+        if m.group(2).strip().lower().startswith("sheets://") and line.count("`", 0, m.start()) % 2 == 0:
+            return m
+    return None
+
+
 def inline(text):
     return one_line(re.sub(r"(\*\*|__|`)", "", text))
 
@@ -1516,10 +1525,10 @@ def parse_slides(text):
             if text_:
                 cur["points"].append((1, text_))
         else:
-            ip = INLINE_PIC.search(line)
+            ip = chart_in_point(line)
             if ip:
                 pics[len(slides) - 1] = ip.group(2).strip()
-                line = INLINE_PIC.sub("", line)
+                line = line[:ip.start()] + line[ip.end():]
             m = ITEM.match(line)
             text_ = inline(m.group(2) if m else line)
             level = 2 if m and len(m.group(1).replace("\t", "    ")) >= 2 and cur["points"] else 1

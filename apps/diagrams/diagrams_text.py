@@ -574,15 +574,26 @@ def settle_types(dg):
             n.shape = "@" + t
 
 
+def c4_heading(name, desc):
+    """What a C4 'Name: text' line is when it is no element: 'note' ('Note: ...'), 'heading' ('Legend:', 'Nivel 1:',
+    an address, a comment), else None."""
+    words = re.findall(r"\w+", fold(name))
+    if words and words[0] in ("note", "notes", "nota", "notas"):
+        return "note"
+    if not words or words[0] in C4_NOT_NAMES or desc.lstrip().startswith("//") or "//" in name:
+        return "heading"
+    return None
+
+
 def c4_guess(n):
     """The C4 type of an element written with no type: a person when its name or what it does names people, an
     external system when what it does says external, else a software system."""
     name = set(re.findall(r"\w+", fold(n.label)))
     desc = fold(n.extra.get("desc", ""))
     first = re.findall(r"\w+", desc)[:1]
-    if name & C4_PERSON_WORDS or (first and first[0] in C4_PERSON_WORDS):
+    if not name & C4_SYSTEM_WORDS and (name & C4_PERSON_WORDS or (first and first[0] in C4_PERSON_WORDS)):
         return "c4.person"
-    if any(w in fold(n.label) or w in desc for w in C4_EXTERNAL_WORDS):
+    if c4_external(fold(n.label)) or c4_external(desc):
         return "c4.external_system"
     return "c4.system"
 
@@ -860,7 +871,25 @@ students estudiante estudiantes alumno alumnos visitor visitors visitante visita
 compradores seller sellers vendedor vendedores waiter waiters camarero camareros doctor doctores medico medicos
 teacher teachers profesor profesores driver drivers conductor conductores repartidor repartidores agent agents
 agente agentes guest guests huesped huespedes invitado invitados actor actores""".split())
-C4_EXTERNAL_WORDS = ("extern", "third party", "third-party", "terceros", "de fuera", "outside")
+C4_EXTERNAL = re.compile(r"(?<![\w-])(?:extern\w*|third[ -]party|de terceros|de fuera)")
+C4_NOT = {"no", "not", "isn", "nor", "ni", "sin", "without", "never", "nunca"}
+
+
+def c4_external(text):
+    """Does the text call it external ('servicio externo', 'a third-party API'), and not 'no es externo', 'not
+    an external one'? 'extern' as the start of a whole word."""
+    for m in C4_EXTERNAL.finditer(text):
+        if not set(re.findall(r"\w+", text[:m.start()])[-3:]) & C4_NOT:
+            return True
+    return False
+# A word of a system wins over a person's: 'Customer DB', 'User service', 'Portal de clientes' are systems
+C4_SYSTEM_WORDS = set("""system systems sistema sistemas service services servicio servicios api apis app apps
+application aplicacion portal panel db database databases bd base gateway pasarela server servers servidor
+servidores platform plataforma web backend frontend""".split())
+# 'Name: text' lines of a C4 diagram that are not elements (the [Name]: form always is one)
+C4_NOT_NAMES = set("""note notes nota notas legend leyenda level nivel objective objetivo objetivos context contexto
+scope alcance description descripcion key summary resumen relations relaciones relationships elements elementos
+title titulo actors actores systems sistemas people personas""".split())
 
 
 def c4_args(text):
@@ -961,6 +990,23 @@ def parse(text, into=None, kind=None, direction=None):
         dg.kind = dg.kind or heading_kind(lines[first])
         lines = lines[first + 1:]
     has_arrows = any(len(split_arrows(ln)) > 1 for ln in lines if not HEADER.match(ln))
+    ends = []
+
+    def arrow_ends():
+        """The folded words at the ends of the description's arrows (read once, when a C4 'Name: text' line asks)."""
+        if not ends:
+            ends.append(set())
+            for ln in lines:
+                pieces = split_arrows(ln) if not HEADER.match(ln) else []
+                if len(pieces) > 1:
+                    texts = pieces[0::2]
+                    texts[-1] = tail_label(texts[-1])[0]
+                    for t in texts:
+                        ref, label, _ = parse_ref(t, dg.kind)
+                        for x in (ref, label):
+                            if x:
+                                ends[0].add(fold(x))
+        return ends[0]
     group_stack = []       # open group blocks
     frames = []            # open frames of a sequence diagram (alt, loop...)
     lane = None            # PlantUML's |Lane| lines
@@ -1304,6 +1350,16 @@ def parse(text, into=None, kind=None, direction=None):
         # A line with no arrow: an element with its type, a box on its own, a moment of a timeline, or a line of
         # an indented list
         m = C4_LINE.match(s) if dg.kind == "c4" else None
+        if m and m.group("pname") is not None:
+            heading = c4_heading(m.group("pname"), m.group("desc"))
+            if heading == "note":   # ('Note: ...' is a note beside the drawing, never an element)
+                dg.add_node(s.strip(" -*"), "note")
+                continue
+            if heading:             # ('Legend:', 'Nivel 1:', an address: told in the answer, never a box)
+                dg.ignored.append(s)
+                continue
+            if fold(m.group("pname")).strip() not in arrow_ends():
+                m = None            # (no arrow names it: read as before)
         if m and not element_parts(s):
             # '[Customer]: books tables' or 'Customer: books tables' in a C4 diagram: an element and what it does,
             # its type guessed from its words when it has none (settle_types; demo of 8 Dec 2026)
