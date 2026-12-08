@@ -1102,6 +1102,14 @@ def show(words=None, when=None, folder=None, album=None, numbers=None):
     else:
         photos, what = recall()
         if photos is None:
+            if numbers and str(numbers).strip():
+                # A number means one of a list the user has seen: with none, "number 1" would be the oldest of
+                # the newest photos, not the one meant (run of 8 Dec 2026: the edited copy was asked for and an
+                # older screenshot was shown)
+                return fail("NOTHING_FOUND_YET", "There are no photos found or shown to take a number from: "
+                                                 "nothing was put on the screen. Say which photo in words (words "
+                                                 "of its name), or photos.find first; the copy being edited is "
+                                                 "shown beside its original by photos.compare.")
             photos = scan([photos_dir()])[-MAX_LIST:]
             what = "the newest photos"
         title, missing = what or "Photos", 0
@@ -1574,7 +1582,7 @@ def which_photo(photo):
 
 
 def steps_asked(crop=None, rotate=None, straighten=None, flip=None, light=None, contrast=None, saturation=None,
-                auto=None, look=None, blur=None, text=None, text_at=None):
+                auto=None, look=None, blur=None, text=None, text_at=None, text_color=None):
     """The steps these arguments ask for, in the order they are made. EditError for one that cannot be read."""
     steps = []
     if rotate not in (None, ""):
@@ -1594,7 +1602,11 @@ def steps_asked(crop=None, rotate=None, straighten=None, flip=None, light=None, 
     if flip:
         steps.append({"op": "flip", "dir": "v" if str(flip).startswith("v") else "h"})
     if crop not in (None, ""):
-        steps.append({"op": "crop", **pe.region(str(crop))})
+        part = pe.region(str(crop))
+        if part.get("box") == [0.0, 0.0, 1.0, 1.0]:  # (run of 8 Dec 2026: "cropped to 100% x 100%", said as done)
+            raise pe.EditError("BAD_ARGS", "That part is the whole photo: nothing would be cropped. Say which part "
+                                           "to keep by its place (the right half, the top third, the middle 60%).")
+        steps.append({"op": "crop", **part})
     if auto:
         steps.append({"op": "auto"})
     for op, value in (("light", light), ("contrast", contrast), ("saturation", saturation)):
@@ -1611,7 +1623,17 @@ def steps_asked(crop=None, rotate=None, straighten=None, flip=None, light=None, 
             raise pe.EditError("BAD_ARGS", "The text to write is empty.")
         if len(words_) > pe.MAX_TEXT:
             raise pe.EditError("BAD_ARGS", f"At most {pe.MAX_TEXT} characters of text fit on a photo.")
-        steps.append({"op": "text", "text": words_, "at": clean(text_at or "")[:40]})
+        step = {"op": "text", "text": words_, "at": clean(text_at or "")[:40]}
+        if text_color not in (None, ""):
+            colour = pe.colour_of(str(text_color))
+            if colour is None:
+                raise pe.EditError("BAD_ARGS", f"The text can be {', '.join(pe.COLOURS)}.")
+            if colour != "white":
+                step["color"] = colour
+        steps.append(step)
+    elif text_color not in (None, ""):
+        raise pe.EditError("BAD_ARGS", "text_color is the colour of a text written with text: give the text too, or "
+                                       "start_over and write it again in that colour.")
     return [s for s in steps if s]
 
 
@@ -1752,7 +1774,10 @@ SIDE_WORDS = "the left half, the top, the centre, the top right corner, a bit ti
         "blur": {"type": "string", "description": f"a part to blur, in words: {SIDE_WORDS}, all"},
         "text": {"type": "string", "description": "a caption to write on the photo"},
         "text_at": {"type": "string", "description": "where the caption goes: bottom (without it), top, centre, "
-                                                    "bottom left..."},
+                                                    "bottom left... (a place of the photo: things in it are not "
+                                                    "seen here)"},
+        "text_color": {"type": "string", "enum": list(pe.COLOURS),
+                       "description": "the caption's colour; without it, white with a dark outline"},
         "size": {"type": "string", "description": "smaller, to send or keep: for mail, for WhatsApp, the longest "
                                                   "side in pixels (1600), at most so many KB (500 KB), half"},
         "format": {"type": "string", "enum": ["jpeg", "png", "webp"],
@@ -1766,13 +1791,13 @@ SIDE_WORDS = "the left half, the top, the centre, the top right corner, a bit ti
 @traced("edit")
 def edit(photo=None, crop=None, rotate=None, straighten=None, flip=None, light=None, contrast=None, saturation=None,
          auto=None, look=None, blur=None, text=None, text_at=None, size=None, format=None, remove_location=None,
-         start_over=None):
+         start_over=None, text_color=None):
     if not pe.available():
         return fail("NO_ENGINE", "Photo editing needs Pillow (python-pillow), which is not on this system. Tell the "
                                  "user it cannot be done here; finding and showing photos still work.")
     try:
         steps = steps_asked(crop, rotate, straighten, flip, light, contrast, saturation, auto, look, blur, text,
-                            text_at)
+                            text_at, text_color)
         out = {}
         if size not in (None, ""):
             side, kb, factor = pe.size_wanted(str(size))

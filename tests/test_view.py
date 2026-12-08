@@ -602,5 +602,18 @@ class ErrorFileTest(unittest.TestCase):
             view._main, host.error_file = real, real_file
 
 
+class ViewCommandTest(unittest.TestCase):
+    def test_foot_says_errors_only(self):
+        # Report of 8 Dec 2026: every window left foot's warning about the compositor in views.err, which the
+        # problem report counted as error output
+        from unittest import mock
+        env = {k: v for k, v in os.environ.items() if k != "FALKEN_VIEW_CMD"}
+        env["WAYLAND_DISPLAY"] = "wayland-1"
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch("shutil.which", return_value="/usr/bin/foot"):
+            cmd = host.view_command("notes", "Notes")
+        self.assertEqual(cmd[:2], ["foot", "--log-level=error"])
+        self.assertIn("Notes", cmd)
+
+
 if __name__ == "__main__":
     unittest.main()

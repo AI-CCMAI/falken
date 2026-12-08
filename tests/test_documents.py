@@ -442,6 +442,67 @@ class ViewTest(Sandbox):
         os.environ["XDG_CACHE_HOME"] = os.path.join(self.tmp.name, "cache2")
         self.assertEqual(host.call("documents.show", {"document": "carta", "pages": True}, views=False).code, "NO_PAGES")
 
+    def test_a_pdf_is_shown_as_its_pages(self):
+        # Run of 8 Dec 2026: a PDF asked to be seen was put on the screen as its text, twice ("I did not see it
+        # as a PDF but as terminal text")
+        self.good("documents.new", title="Carta", text=LETTER)
+        self.good("documents.export", document="carta", format="pdf")
+        r = host.call("documents.show", {"document": "Carta.pdf"}, views=False)
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertEqual([p["text"] for p in r.view["parts"]], ["Page 1", "Page 2"])
+        self.assertIn("pages", r.say)
+        # (its text through a stand-in for pdftotext, on the PATH)
+        tools = os.path.join(self.tmp.name, "pdftext")
+        os.makedirs(tools)
+        with open(os.path.join(tools, "pdftotext"), "w") as f:
+            f.write("#!/bin/sh\necho 'Dear Ana'\n")
+        os.chmod(os.path.join(tools, "pdftotext"), 0o755)
+        self.addCleanup(os.environ.__setitem__, "PATH", os.environ.get("PATH", ""))
+        os.environ["PATH"] = tools + os.pathsep + os.environ.get("PATH", "")
+        r = host.call("documents.show", {"document": "Carta.pdf", "pages": False}, views=False)
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertNotIn("image", r.view["parts"][0])  # its text, when asked for
+        r = host.call("documents.show", {"document": "carta"}, views=False)  # a document of its own: its text
+        self.assertNotIn("image", r.view["parts"][0])
+        os.environ["FALKEN_PDFTOPPM"] = "/nonexistent"
+        os.environ["XDG_CACHE_HOME"] = os.path.join(self.tmp.name, "cache3")
+        r = host.call("documents.show", {"document": "Carta.pdf"}, views=False)
+        self.assertTrue(r.ok)  # no pages drawn: the text, and the answer is told it is the text
+        self.assertIn("its text", r.say)
+        self.assertIn("could not be drawn", r.hint)
+
+    def test_pages_of_a_pdf_that_cannot_be_read_or_drawn(self):
+        # Review of 8 Dec 2026: a PDF gone or unreadable stopped documents.show with INTERNAL; pdftoppm had
+        # no size limits and a failed drawing left its folder in the cache
+        self.good("documents.new", title="Carta", text=LETTER)
+        self.good("documents.export", document="carta", format="pdf")
+        pdf = self.docs("Carta.pdf")
+        if os.geteuid() != 0:
+            os.chmod(pdf, 0)
+            r = host.call("documents.show", {"document": "Carta.pdf"}, views=False)
+            self.assertEqual(r.code, "CANNOT_READ", host.as_dict(r))
+            self.assertEqual(host.call("documents.show", {"document": "Carta.pdf", "pages": True},
+                                       views=False).code, "NO_PAGES")
+            os.chmod(pdf, 0o644)
+        argv = os.path.join(self.tmp.name, "argv.json")
+        fake = os.path.join(self.tmp.name, "pdftoppm-fails")
+        with open(fake, "w") as f:
+            f.write(f"#!{sys.executable}\nimport json, sys\njson.dump(sys.argv[1:], open({argv!r}, 'w'))\nsys.exit(1)\n")
+        os.chmod(fake, 0o755)
+        os.environ["FALKEN_PDFTOPPM"] = fake
+        os.environ["XDG_CACHE_HOME"] = os.path.join(self.tmp.name, "cache4")
+        r = host.call("documents.show", {"document": "Carta.pdf", "pages": True}, views=False)
+        self.assertEqual(r.code, "NO_PAGES")
+        with open(argv) as f:
+            self.assertIn("-scale-to", json.load(f))
+        cache = os.path.join(self.tmp.name, "cache4")
+        left = [n for _, dirs, _ in os.walk(cache) for n in dirs if n.startswith("pages-")]
+        self.assertEqual(left, [])  # nothing half-drawn kept
+        with open(self.docs("Big.pdf"), "wb") as f:
+            f.truncate(51 * 1024 * 1024)
+        r = host.call("documents.show", {"document": "Big.pdf", "pages": True}, views=False)
+        self.assertEqual(r.code, "TOO_BIG")
+
     def test_no_screen_says_so(self):
         self.good("documents.new", title="Carta", text="x")
         self.assertEqual(self.call("documents.show", document="carta").code, "NO_VIEW")

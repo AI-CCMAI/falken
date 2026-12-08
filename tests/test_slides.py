@@ -243,6 +243,14 @@ class WriteTest(Sandbox):
         self.assertEqual(self.slides_of("trip")[1], "## Day one\n- Museum\n- Lunch")
         self.assertEqual(r.data["slides"], 2)
 
+    def test_a_markdown_table_becomes_rows_of_points(self):
+        # Run of 8 Dec 2026: a table's rows came out as points beginning with '|', its separator row too
+        self.good("slides.new", title="Usage", slides="## Data\n\n| Month | Tokens |\n|-----|:---:|\n"
+                                                      "| January | 1,024 |\n- | April | 10,234 |")
+        self.assertEqual(self.slides_of("usage")[1], "## Data\n- Month · Tokens\n- January · 1,024\n- April · 10,234")
+        self.good("slides.new", title="Pipes", slides="## Shell\n- | grep\n- |only one|")
+        self.assertEqual(self.slides_of("pipes")[1], "## Shell\n- | grep\n- |only one|")  # not tables
+
     def test_looks(self):
         self.good("slides.new", title="Dark one", slides="## A\n- b", look="dark")
         with zipfile.ZipFile(self.path("Documents", "dark-one.odp")) as z:
