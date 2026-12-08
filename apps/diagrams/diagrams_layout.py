@@ -1047,6 +1047,8 @@ def sequence(dg, keys):
                             at[1] - edge["label_size"][1] / 2) if e.label else None
         edge["label_bg"] = False
         edge["message"] = True
+        if e.dashed and e.src != e.dst and e.heads == "end":
+            edge["head_end"] = "open"   # (UML: a reply is dashed with an open head)
         edges.append(edge)
     if right_room:
         nodes[-1]["room"] = right_room

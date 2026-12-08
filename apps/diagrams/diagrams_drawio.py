@@ -125,7 +125,7 @@ def class_html(n):
     head = [html.escape(t, quote=False) for t in n["parts"][0][0]]
     if n.get("type") in typed.STEREO:
         head[0] = f"<i>{head[0]}</i>"
-        head[1:] = [f"<b>{t}</b>" for t in head[1:]]
+        head[1:] = [f"<b><i>{t}</i></b>" if n.get("type") == "uml.abstract" else f"<b>{t}</b>" for t in head[1:]]
     else:
         head = [f"<b>{t}</b>" for t in head]
     hr = '<hr size="1" style="border-style:solid;"/>'
@@ -205,9 +205,10 @@ def write(d, meta):
         attrs = {"id": g["id"], "value": label_html(g["name"]), "vertex": "1", "parent": up["id"] if up else "1",
                  "style": style + "falkenGroup=" + (g.get("kind") or "group") + ";"}
         if g.get("kind") == "boundary":
+            c4type, app = typed.BOUNDARY_C4.get(g.get("level") or "system")
             obj = ET.SubElement(root, "object", {"id": g["id"], "label": label_html(g["name"]),
-                                                 "c4Name": g["name"], "c4Type": "SystemScopeBoundary",
-                                                 "c4Application": "Software System"})
+                                                 "c4Name": g["name"], "c4Type": c4type,
+                                                 **({"c4Application": app} if app else {})})
             del attrs["id"], attrs["value"]
             cell = ET.SubElement(obj, "mxCell", attrs)
         else:
@@ -339,12 +340,14 @@ def write(d, meta):
             "style": "shape=note;whiteSpace=wrap;html=1;size=10;align=left;spacingLeft=6;fillColor=#fff9c4;"
                      "strokeColor=#a39200;fontSize=11;falkenPart=note;"})
         geometry(cell, nt["x"], nt["y"], nt["w"], nt["h"])
+    lifeline = {n.get("key"): n for n in d["nodes"] if n.get("shape") == "lifeline" and n.get("key") is not None}
     for i, a in enumerate(d.get("activations", [])):
+        on = lifeline.get(a.get("key"))   # (a bar is a child of its lifeline, as draw.io's UML palette makes it)
         cell = ET.SubElement(root, "mxCell", {
-            "id": f"act{i + 1}", "value": "", "vertex": "1", "parent": "1",
+            "id": f"act{i + 1}", "value": "", "vertex": "1", "parent": on["id"] if on else "1",
             "style": "html=1;points=[[0,0,0,0,5],[0,1,0,0,-5],[1,0,0,0,5],[1,1,0,0,-5]];"
                      "perimeter=orthogonalPerimeter;fillColor=#eef3fb;strokeColor=#555555;falkenPart=activation;"})
-        geometry(cell, a["x"], a["y"], a["w"], a["h"])
+        geometry(cell, a["x"] - (on["x"] if on else 0), a["y"] - (on["y"] if on else 0), a["w"], a["h"])
     zero.set("falken_rev", mark(root))
     ET.indent(mxfile, "  ")
     return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(mxfile, encoding="utf-8")
@@ -581,6 +584,7 @@ def style_text(d):
 
 
 MAX_LABEL_READ = 4000
+BOUNDARY_LEVEL = {"ContainerScopeBoundary": "container", "EnterpriseBoundary": "enterprise"}
 BREAKS = {"br", "div", "p", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6"}
 VOID = {"br", "img", "hr", "wbr", "input", "meta", "link", "col", "area", "base", "source"}
 
@@ -799,13 +803,18 @@ def drawing_of(f):
             continue   # a label of a line: read with the line
         value = ((data.get("label") if data is not None else cell.get("value")) or "")[:MAX_LABEL_READ]
         words = words_of(value, style, info)
+        unseen_words = hidden(style, cell) or (bool(value.strip()) and not words)
         if words and hidden(style, cell):
             info["hidden"] += 1
             words = ""
         if cell.get("visible") == "0":
             continue
-        is_group = bool(kids.get(cid)) and any(by_id[k][1].get("vertex") == "1" for k in kids[cid]) or \
-            style.get("container") == "1" or "group" in style or "swimlane" in style
+        is_group = (bool(kids.get(cid)) and any(by_id[k][1].get("vertex") == "1" and "falkenPart=" not in
+                                                 (by_id[k][1].get("style") or "") and
+                                                 "orthogonalPerimeter" not in (by_id[k][1].get("style") or "")
+                                                 for k in kids[cid]) or
+                    style.get("container") == "1" or "group" in style or "swimlane" in style) and \
+            style.get("shape") != "umlLifeline"
         fill_d, stroke_d = colours("blue")
         part = typed.part_of(style, style.get("shape", ""))
         if part == "frame":
@@ -827,6 +836,8 @@ def drawing_of(f):
             groups.append({"id": cid, "name": words.replace("\n", " "), "x": x, "y": y, "w": w, "h": h,
                            "fill": colour(style.get("fillColor"), "#f7f7f7"),
                            "stroke": colour(style.get("strokeColor"), "#9e9e9e"), "kind": gk,
+                           "level": BOUNDARY_LEVEL.get(str(data.get("c4Type", "")))
+                           if data is not None and gk == "boundary" else None,
                            "parent": cell.get("parent") if cell.get("parent") in by_id and
                            cell.get("parent") not in layers else None})
             continue
@@ -866,7 +877,7 @@ def drawing_of(f):
             if t in kinds.C4_COLOURS:
                 node["type"], node["shape"], node["font"] = t, "c4box", 11
         else:
-            typed.typed_cell(node, style, value, data, lambda v: words_of(v, style))
+            typed.typed_cell(node, style, value, data, lambda v: words_of(v, style), unseen_words)
         if part in ("note", "legend"):
             node["decoration"] = True
             node["legend"] = part == "legend"
@@ -1074,6 +1085,8 @@ def diagram_of(d, kind=None):
         info = {}
         if g.get("kind") and g["kind"] != "group":
             info["kind"] = g["kind"]
+        if g.get("level") and g.get("kind") == "boundary":
+            info["level"] = g["level"]
         if g.get("parent") in group_name and group_name[g["parent"]] != group_name[g["id"]]:
             info["parent"] = group_name[g["parent"]]
         if info:

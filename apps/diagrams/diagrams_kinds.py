@@ -122,7 +122,8 @@ GROUP_KINDS = {
     "boundary": ["boundary", "system boundary", "container boundary", "frontera", "limite", "enterprise boundary"],
     "lane": ["lane", "swimlane", "carril", "calle", "partition", "particion"],
     "system": ["system", "sistema", "rectangle"],
-    "node": ["node", "nodo", "device", "dispositivo", "execution environment", "server", "servidor"],
+    "node": ["node", "nodo", "device", "dispositivo", "execution environment", "server", "servidor",
+             "deployment node", "deployment node l", "deployment node r", "node l", "node r"],
     "package": ["package", "paquete", "namespace"],
 }
 GROUP_WORD = {}
@@ -144,7 +145,7 @@ VERIFIED = {
                  "secured", "proxy_server", "server_storage", "nas_filer"},
     # Sidebar-AWS4.js (resourceIcon;resIcon=mxgraph.aws4.<name>)
     "aws4": {"ec2", "rds", "elastic_load_balancing", "route_53", "elasticache", "sqs", "dynamodb", "network_firewall",
-             "backup", "ecs", "simple_email_service", "aurora", "cloudfront", "lambda", "group_vpc2",
+             "backup", "ecs", "simple_email_service", "aurora", "s3", "cloudfront", "lambda", "group_vpc2",
              "group_aws_cloud_alt", "group_region", "group_security_group", "group_corporate_data_center",
              "group_on_premise", "group", "resourceIcon"},
     # Sidebar-Azure2.js (image=img/lib/azure2/<folder>/<name>.svg)
@@ -175,7 +176,7 @@ AWS = ("sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor
 AWS_STENCIL = {"server": "ec2", "vm": "ec2", "web": "ec2", "container": "ecs", "database": "rds",
                "loadbalancer": "elastic_load_balancing", "dns": "route_53", "cache": "elasticache", "queue": "sqs",
                "firewall": "network_firewall", "backup": "backup", "mail": "simple_email_service",
-               "storage": "aurora"}
+               "storage": "s3"}
 AZURE = ("image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;"
          "image=img/lib/azure2/")
 AZURE_STENCIL = {"server": "compute/Virtual_Machine.svg", "vm": "compute/Virtual_Machine.svg",

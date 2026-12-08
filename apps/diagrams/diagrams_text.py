@@ -111,6 +111,8 @@ MAX_NODES = 150
 MAX_EDGES = 300
 MAX_LABEL = 200
 MAX_TEXT = 20000
+MAX_GROUPS = 150
+MAX_GROUP_DEPTH = 8
 
 # Arrows, longest first: (spelling, dashed, heads)  heads: end, both, none, start
 ARROWS = [
@@ -118,7 +120,7 @@ ARROWS = [
     ("<=>", False, "both"), ("-.->", True, "end"), ("-->>", True, "end"), ("--x", False, "end"), ("-.-", True, "none"),
     ("--->", False, "end"), ("-->", False, "end"), ("==>", False, "end"), ("->>", False, "end"), ("---", False, "none"),
     ("<--", False, "start"), ("..>", True, "end"), ("->", False, "end"), ("=>", False, "end"), ("<-", False, "start"),
-    ("--", False, "none"), ("→", False, "end"), ("⟶", False, "end"), ("↔", False, "both"), ("←", False, "start"),
+    ("--", False, "none"), (".>", True, "end"), ("<.", True, "start"), ("→", False, "end"), ("⟶", False, "end"), ("↔", False, "both"), ("←", False, "start"),
 ]
 OPEN = {"(": ")", "[": "]", "{": "}"}
 
@@ -341,12 +343,31 @@ class Diagram:
                 return g
         if not create:
             return None
+        if len(self.groups) >= MAX_GROUPS:
+            raise TooBig(f"more than {MAX_GROUPS} groups")
         g = [clean_label(name), []]
         self.groups.append(g)
         return g
 
     def group_parent(self, name):
         return (self.group_info.get(name) or {}).get("parent")
+
+    def group_chain(self, name):
+        """The groups a group is in, its own parent first (a loop is cut where it closes)."""
+        out, p = [], self.group_parent(name)
+        while p is not None and p not in out and p != name and len(out) <= len(self.groups):
+            out.append(p)
+            p = self.group_parent(p)
+        return out
+
+    def nest(self, name, parent):
+        """Puts a group inside another: refused (DescriptionError) when it would close a loop (the parent is in
+        it) or go deeper than MAX_GROUP_DEPTH."""
+        if parent == name or name in self.group_chain(parent):
+            raise DescriptionError(f"'{name}' cannot be inside '{parent}': '{parent}' is inside it")
+        if len(self.group_chain(parent)) + 1 >= MAX_GROUP_DEPTH:
+            raise DescriptionError(f"groups nested more than {MAX_GROUP_DEPTH} deep")
+        self.group_info.setdefault(name, {})["parent"] = parent
 
     def group_kind(self, name):
         return (self.group_info.get(name) or {}).get("kind")
@@ -571,20 +592,41 @@ def parse_ref(text, kind=None):
     t = re.sub(r"^[-*+•]\s+", "", t)
     if not t:
         return None, None, None
-    m = re.fullmatch(r"(.+?)\s+[\(\[]\s*([^\[\]()]+?)\s*[\)\]]", t)
-    ts = type_shape(m.group(2), kind) if m else None
+    lb = last_bracket(t)
+    ts = type_shape(lb[1], kind) if lb else None
     if ts:
-        return None, clean_label(m.group(1)), ts
+        return None, clean_label(lb[0]), ts
     if kind in ("usecase",) and re.fullmatch(r"\((?!\()(.+)\)", t):
         return None, clean_label(t[1:-1]), "@uml.usecase"
     for op, cl, shape in BRACKETS:
         m = re.fullmatch(r"([\w.-]*?)" + re.escape(op) + r"(.*)" + re.escape(cl), t, re.S)
         if m and balanced(m.group(2)) and m.group(2).strip():
             return m.group(1) or None, clean_label(m.group(2)), shape
-    m = re.fullmatch(r"(.+?)\s*[\(\[]\s*(?:shape\s*[:=]\s*)?([\w ]+?)\s*[\)\]]", t)
-    if m and fold(m.group(2)) in SHAPE_WORDS:
-        return None, clean_label(m.group(1)), SHAPE_WORDS[fold(m.group(2))]
+    i = max(t.rfind("["), t.rfind("(")) if t[-1:] in (")", "]") else -1
+    if i > 0:
+        word = re.sub(r"^\s*shape\s*[:=]\s*", "", t[i + 1:-1])
+        if re.fullmatch(r"[\w ]+", word) and fold(word) in SHAPE_WORDS and t[:i].strip():
+            return None, clean_label(t[:i]), SHAPE_WORDS[fold(word)]
     return clean_label(t), None, None
+
+
+HEADING_MARK = re.compile(r"(?i)\b(diagram|diagrama|chart|uml|c4|machine|maquina|cases|casos)\b")
+
+
+def heading_kind(line):
+    """The kind a first line names when it is a heading ('class diagram', 'Diagrama de clases:', 'C4 context',
+    'casos de uso'), else None: such a line is no box."""
+    s = line.strip().rstrip(":.").strip()
+    if not s or len(s) > 60 or len(split_arrows(s)) > 1 or any(c in s for c in "[](){}|;"):
+        return None
+    f = fold(s)
+    k = kind_of(f)
+    if k is None:
+        f2 = re.sub(r"\b(uml|diagram|diagrama|de|del|a|an|the|el|un|una)\b", " ", f)
+        k = kind_of(" ".join(f2.split())) if f2.strip() else None
+    if k and (HEADING_MARK.search(fold(s)) or len(f.split()) >= 2):
+        return k
+    return None
 
 
 def balanced(s):
@@ -626,6 +668,8 @@ def split_arrows(line):
                 if line.startswith(spelling, i) and (spelling[0] not in "o." or i == 0 or line[i - 1] == " ") and \
                         (spelling[-1] not in "o." or i + len(spelling) >= n or line[i + len(spelling)] == " "):
                     hit = (spelling, rel in ("implement", "depend"), "start" if left else "end", rel)
+                    if spelling == "..":
+                        hit = ("..", True, "none")   # (PlantUML: a dotted line, no head)
                     break
             for spelling, dashed, heads in ([] if hit else ARROWS):
                 if line.startswith(spelling, i):
@@ -686,7 +730,8 @@ HEADER = re.compile(r"^\s*(kind|type|direction|layout|orientation|title|tipo|dir
 MERMAID = re.compile(r"^\s*(graph|flowchart)\s*(TD|TB|BT|LR|RL)?\s*;?\s*$", re.I)
 GROUP_HARD = ("group", "subgraph", "grupo", "cluster", "zone", "zona", "boundary", "frontera", "lane", "swimlane",
               "carril", "subnet", "subred", "vpc", "region", "dmz", "vlan", "datacenter", "system_boundary",
-              "container_boundary", "enterprise_boundary", "boundary_")
+              "container_boundary", "enterprise_boundary", "boundary_", "deployment_node", "deployment_node_l",
+              "deployment_node_r", "node_l", "node_r")
 GROUP_SOFT = ("network", "cloud", "nube", "office", "oficina", "site", "sede", "lan", "segment", "segmento",
               "server", "servidor", "node", "nodo", "system", "sistema", "rectangle", "package", "paquete",
               "namespace", "device", "dispositivo", "data center", "datacentre", "centro de datos", "cpd",
@@ -708,19 +753,52 @@ NOTE = re.compile(r"^\s*note\s+(?P<where>left of|right of|over|a la izquierda de
                   r"(?P<who>[^:]+?)\s*:\s*(?P<text>.+?)\s*$", re.I)
 ACTIVATE = re.compile(r"^\s*(?P<word>activate|deactivate|activar|desactivar)\s+(?P<who>.+?)\s*$", re.I)
 LANE_BAR = re.compile(r"^\s*\|(?P<name>[^|]+)\|\s*$")
-ELEMENT = re.compile(r"^\s*(?P<name>[^\[\]()]+?)\s+[\[(]\s*(?P<type>[^\[\]()]+?)\s*[\])]\s*(?::\s*(?P<desc>.+?))?\s*$")
+def element_parts(s):
+    """(name, type, description) of 'name [type]: description' (round brackets too), or None. Read by finding the
+    brackets, not with a backtracking pattern: linear in the line."""
+    s = s.strip()
+    i = next((k for k, c in enumerate(s) if c in "[()]"), -1)
+    if i <= 0 or s[i] not in "[(" or not s[i - 1].isspace():
+        return None
+    j = next((k for k in range(i + 1, len(s)) if s[k] in "[()]"), -1)
+    if j < 0 or s[j] not in ")]":
+        return None
+    name, kind, rest = s[:i].strip(), s[i + 1:j].strip(), s[j + 1:].strip()
+    if not name or not kind:
+        return None
+    if rest and (not rest.startswith(":") or not rest[1:].strip()):
+        return None
+    return name, kind, rest[1:].strip() if rest else None
+
+
+def last_bracket(t):
+    """(words, what is in the last brackets) of 'words [type]' / 'words (type)', the brackets at the very end and
+    with no bracket inside, a space before them; else None. Linear (rfind), never a backtracking pattern."""
+    if not t or t[-1] not in ")]":
+        return None
+    i = max(t.rfind("["), t.rfind("("))
+    if i <= 0 or not t[i - 1].isspace():
+        return None
+    inner = t[i + 1:-1]
+    if any(c in inner for c in "[]()") or not inner.strip() or not t[:i].strip():
+        return None
+    return t[:i].strip(), inner.strip()
 SKIP = re.compile(r"^\s*(```.*|%%.*|//.*|#.*|@startuml.*|@enduml|end\s+group|endgroup|section\s.*|"
                   r"autonumber.*|classDef\s.*|linkStyle\s.*|click\s.*|skinparam.*|hide\s.*|"
                   r"left to right direction|top to bottom direction|!.*)\s*$", re.I)
 TIMELINE = re.compile(r"^\s*(?:[-*+•]\s*)?([^:>\[\]{}()]{1,40}?)\s*:\s+(.+?)\s*$")
 ORDERED = re.compile(r"^\s*(?:\d+[.)]|[-*+•])\s+")
 PLANT_ACTION = re.compile(r"^\s*:(.+);\s*$")
-C4_CALL = re.compile(r"^\s*(?P<fn>Person_Ext|Person|System_Ext|SystemDb_Ext|SystemDb|System|ContainerDb|Container|"
-                     r"ComponentDb|Component|Rel|BiRel|Rel_[UDLRudlr]\w*)\s*\((?P<args>.*)\)\s*$")
+C4_CALL = re.compile(r"^\s*(?P<fn>[A-Za-z]\w{0,40})\s*\((?P<args>.*)\)\s*$")
 C4_FN = {"person": "c4.person", "person_ext": "c4.external_person", "system": "c4.system",
          "system_ext": "c4.external_system", "systemdb": "c4.system", "systemdb_ext": "c4.external_system",
-         "container": "c4.container", "containerdb": "c4.database", "component": "c4.component",
-         "componentdb": "c4.component"}
+         "systemqueue": "c4.system", "systemqueue_ext": "c4.external_system",
+         "container": "c4.container", "container_ext": "c4.container", "containerdb": "c4.database",
+         "containerdb_ext": "c4.database", "containerqueue": "c4.container", "containerqueue_ext": "c4.container",
+         "component": "c4.component", "component_ext": "c4.component", "componentdb": "c4.component",
+         "componentdb_ext": "c4.component", "componentqueue": "c4.component", "componentqueue_ext": "c4.component"}
+BOUNDARY_LEVEL = {"system_boundary": "system", "container_boundary": "container", "enterprise_boundary": "enterprise"}
+C4_REL = re.compile(r"(?i)(bi)?rel(?:_(\w+))?")
 
 
 def c4_args(text):
@@ -736,7 +814,7 @@ def c4_args(text):
             continue
         cur.append(c)
     out.append("".join(cur).strip())
-    return [re.sub(r"^\$\w+\s*=\s*", "", a) for a in out]
+    return [a for a in out if not a.startswith("$")]   # ($tags="x", $link=...: options, not words)
 
 
 def members_of(lines):
@@ -771,9 +849,9 @@ def class_type(word, stereo=None):
 
 def split_ends(left, right):
     """'A "1" ' and ' "*" B' -> ('A', '1', '*', 'B'): the multiplicities written in quotes beside an arrow."""
-    many = r'"(\s*[0-9*nNmM]+(?:\s*\.\.\s*[0-9*nNmM]+)?\s*)"'
-    a = re.fullmatch(r'(.*?\S)\s*' + many + r'\s*', left, re.S)
-    b = re.fullmatch(r'\s*' + many + r'\s*(\S.*)', right, re.S)
+    many = r'"([^"]{1,20})"'
+    a = re.fullmatch(r'(.*?\S)\s+' + many + r'\s*', left, re.S)
+    b = re.fullmatch(r'\s*' + many + r'\s+([\w"].*)', right, re.S)   # ('"End" [final]' is a box, not an end)
     return (a.group(1) if a else left, a.group(2).strip() if a else "", b.group(1).strip() if b else "",
             b.group(2) if b else right)
 
@@ -797,6 +875,10 @@ def parse(text, into=None, kind=None, direction=None):
         parse_activity(lines, dg)
         settle_types(dg)
         return dg, [k for k in dg.nodes if k not in before]
+    first = next((i for i, ln in enumerate(lines) if ln.strip()), None)
+    if first is not None and heading_kind(lines[first]):
+        dg.kind = dg.kind or heading_kind(lines[first])
+        lines = lines[first + 1:]
     has_arrows = any(len(split_arrows(ln)) > 1 for ln in lines if not HEADER.match(ln))
     group_stack = []       # open group blocks
     frames = []            # open frames of a sequence diagram (alt, loop...)
@@ -854,9 +936,8 @@ def parse(text, into=None, kind=None, direction=None):
                    "c4context", "c4container", "c4component", "c4deployment", "usecasediagram"):
             dg.kind = kind_of(low) or ("c4" if low.startswith("c4") else "usecase")
             continue
-        if low.startswith("title ") and dg.kind in ("timeline", "sequence", "mindmap", "c4", "class", "state",
-                                                    "usecase", "activity", "component", "infrastructure"):
-            continue
+        if low.startswith("title ") and len(split_arrows(s)) == 1:
+            continue   # (PlantUML's and Mermaid's title line: the title is given apart)
         if low in ("end", "fin", "end group", "endgroup", "}", "end box", "endbox"):
             if frames and not (group_stack and dg.kind != "sequence"):
                 frames.pop()
@@ -900,11 +981,16 @@ def parse(text, into=None, kind=None, direction=None):
             actor = fold(m.group("word")) == "actor"
             if not actor:
                 dg.kind = dg.kind or "sequence"
+            quoted = m.group("ref").strip().startswith('"')
             ref, alias = m.group("ref").strip().strip('"'), m.group("alias")
             if alias:
-                k = dg.find_exact(ref) or dg.find_exact(alias)
+                alias = alias.strip().strip('"')
+                # PlantUML: 'actor "Bank clerk" as Clerk' (the words in quotes, the alias the key); Mermaid:
+                # 'participant A as Alice' (the key first, the words after 'as')
+                label, key = (ref, alias) if quoted else (alias, ref)
+                k = dg.find_exact(key) or dg.find_exact(label)
                 if k is None:
-                    k = dg.add_node(alias, key=dg.unique(fold(ref)))
+                    k = dg.add_node(label, key=dg.unique(fold(key)))
             else:
                 k = dg.node(ref)
             if actor:
@@ -920,9 +1006,16 @@ def parse(text, into=None, kind=None, direction=None):
             if group_stack:
                 dg.set_group(k, group_stack[-1])
             continue
-        m = C4_CALL.match(s)
+        m = C4_CALL.match(s) if len(split_arrows(s)) == 1 else None
+        rel = C4_REL.fullmatch(m.group("fn")) if m else None
+        if m and not (m.group("fn").lower() in C4_FN or rel) and not (
+                dg.kind == "c4" or "$" in m.group("args") or not m.group("args").strip() or
+                re.fullmatch(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|Lay_\w+|Add\w+Tag|Update\w+|LAYOUT\w*", m.group("fn"))):
+            m = None   # (a box written as Mermaid writes one, 'A(Round)')
         if m:
             fn, args = m.group("fn").lower(), c4_args(m.group("args"))
+            if fn not in C4_FN and not rel:
+                continue   # SHOW_LEGEND(), UpdateLayoutConfig(...), Lay_R(a, b): how C4-PlantUML draws, not what
             dg.kind = dg.kind or "c4"
             if fn in C4_FN and args and args[0]:
                 ref = args[0]
@@ -939,12 +1032,14 @@ def parse(text, into=None, kind=None, direction=None):
                     n.extra["desc"] = clean_label(rest[0])
                 if group_stack:
                     dg.set_group(k, group_stack[-1])
-            elif fn.startswith(("rel", "birel")) and len(args) >= 2:
+            elif rel and len(args) >= 2:
                 a, b = dg.node(args[0]), dg.node(args[1])
+                if (rel.group(2) or "").lower() == "back":
+                    a, b = b, a
                 label = args[2] if len(args) > 2 else ""
                 if len(args) > 3 and args[3]:
                     label += f" [{args[3]}]"
-                dg.add_edge(a, b, label, heads="both" if fn.startswith("birel") else "end")
+                dg.add_edge(a, b, label, heads="both" if rel.group(1) else "end")
             else:
                 dg.ignored.append(s)
             continue
@@ -975,6 +1070,15 @@ def parse(text, into=None, kind=None, direction=None):
             add_members(n, attrs, methods)
             continue
         m = STATE.match(s)
+        if m and len(split_arrows(s)) == 1 and s.rstrip().endswith("{"):
+            # a composite state: a group of its own states, with its own start and end
+            name = clean_label(m.group("long") or m.group("name"))
+            g = dg.group_of(name)
+            if group_stack and group_stack[-1] != g[0]:
+                dg.nest(g[0], group_stack[-1])
+            group_stack.append(g[0])
+            dg.kind = dg.kind or "state"
+            continue
         if m and len(split_arrows(s)) == 1:
             name = m.group("name").strip()
             k = dg.find_exact(name) or dg.add_node(m.group("long") or name,
@@ -999,9 +1103,8 @@ def parse(text, into=None, kind=None, direction=None):
             hard = word in GROUP_HARD or word.startswith("boundary")
             if hard or brace or ":" in rest:
                 gkind = K.GROUP_WORD.get(word.replace("_", " "))
-                if word in ("system_boundary", "enterprise_boundary") or word.startswith("boundary"):
-                    gkind = "boundary"
-                elif word == "container_boundary":
+                level = BOUNDARY_LEVEL.get(word)
+                if level or word.startswith("boundary"):
                     gkind = "boundary"
                 if rest.startswith("("):   # C4-PlantUML: System_Boundary(id, "Name")
                     args = c4_args(rest.strip("()"))
@@ -1016,6 +1119,7 @@ def parse(text, into=None, kind=None, direction=None):
                 if km and (K.GROUP_WORD.get(fold(km.group(2))) or fold(km.group(2)) in K.GROUP_KINDS):
                     name = km.group(1)
                     gkind = K.GROUP_WORD.get(fold(km.group(2))) or fold(km.group(2))
+                    level = BOUNDARY_LEVEL.get(fold(km.group(2)).replace(" ", "_")) or level
                 name = re.sub(r"^[\w-]+\s*\[(.*)\]$", r"\1", name).strip(' "')
                 name = re.sub(r'\s+as\s+\w+$', "", name)
                 if not name:
@@ -1025,8 +1129,13 @@ def parse(text, into=None, kind=None, direction=None):
                 info = dg.group_info.setdefault(g[0], {})
                 if gkind:
                     info["kind"] = gkind
-                if parent and parent != g[0]:
-                    info["parent"] = parent
+                if gkind == "boundary" and level:
+                    info["level"] = level
+                if parent and parent != g[0] and info.get("parent") != parent:
+                    if g[0] in dg.group_chain(parent) or parent == g[0]:
+                        dg.ignored.append(s)   # (it would put a group inside itself: it stays where it was)
+                    else:
+                        dg.nest(g[0], parent)
                 if members.strip():
                     for piece in re.split(r",|;|\band\b|\by\b", members):
                         if piece.strip():
@@ -1064,8 +1173,8 @@ def parse(text, into=None, kind=None, direction=None):
                     raise DescriptionError("an arrow with nothing at one end")
                 for i, t in enumerate(texts):
                     if t.strip() == "[*]":
-                        start = i == 0 or (i < len(texts) - 1 and i > 0 and False)
-                        keys.append([pseudo_state(dg, start)])
+                        k = pseudo_state(dg, i == 0, group_stack[-1] if group_stack else None)
+                        keys.append([k])
                         continue
                     targets = [x for x in re.split(r"\s+&\s+", t) if x.strip()]
                     keys.append([dg.node(x, group) for x in targets])
@@ -1077,6 +1186,8 @@ def parse(text, into=None, kind=None, direction=None):
                     if dg.kind == "sequence" and spelling.rstrip("+-") in ("-->", "--->", "-->>"):
                         dashed = True
                     rel = relation_of(label, dashed) or rel
+                    if rel in ("include", "extend"):
+                        label = f"«{rel}»"
                     for a in keys[i]:
                         for b in keys[i + 1]:
                             dg.add_edge(a, b, label, dashed, heads, rel, ends[i])
@@ -1097,11 +1208,11 @@ def parse(text, into=None, kind=None, direction=None):
             continue
         # A line with no arrow: an element with its type, a box on its own, a moment of a timeline, or a line of
         # an indented list
-        m = ELEMENT.match(s)
-        if m and type_shape(m.group("type"), dg.kind):
-            k = dg.node(f"{m.group('name')} [{m.group('type')}]", group)
-            if m.group("desc"):
-                dg.nodes[k].extra["desc"] = clean_label(m.group("desc"))
+        el = element_parts(s)
+        if el and type_shape(el[1], dg.kind):
+            k = dg.node(f"{el[0]} [{el[1]}]", group)
+            if el[2]:
+                dg.nodes[k].extra["desc"] = clean_label(el[2])
             if group and not dg.nodes[k].group:
                 dg.set_group(k, group)
             continue
@@ -1149,14 +1260,18 @@ def relation_of(label, dashed):
     return None
 
 
-def pseudo_state(dg, start):
-    """The start ([*] before an arrow) or the end ([*] after one) of a state diagram: one of each."""
+def pseudo_state(dg, start, group=None):
+    """The start ([*] before an arrow) or the end ([*] after one) of a state diagram: one of each, and one of each
+    inside each composite state (its group)."""
     t = "uml.initial" if start else "uml.final"
     for k, n in dg.nodes.items():
-        if n.type == t:
+        if n.type == t and n.group == group:
             return k
-    k = dg.add_node("Start" if start else "End", key=dg.unique("[*] start" if start else "[*] end"))
+    base = "[*] start" if start else "[*] end"
+    k = dg.add_node("Start" if start else "End", key=dg.unique(f"{base} {fold(group)}" if group else base))
     dg.nodes[k].shape = "@" + t
+    if group:
+        dg.set_group(k, group)
     dg.kind = dg.kind or "state"
     return k
 
@@ -1462,15 +1577,22 @@ def to_text(dg):
     def write_group(g, depth):
         pad = "  " * depth
         gk = GROUP_KIND_WORD.get(dg.group_kind(g[0]))
+        if gk == "boundary" and dg.group_info.get(g[0], {}).get("level"):
+            gk = dg.group_info[g[0]]["level"] + " boundary"
         out.append(f"{pad}group {g[0]}" + (f" [{gk}]" if gk else ""))
         for k in g[1]:
             out.extend(element(k, pad + "  "))
         for sub in dg.groups:
-            if dg.group_parent(sub[0]) == g[0] and sub is not g:
+            if dg.group_parent(sub[0]) == g[0] and sub is not g and sub[0] in full:
                 write_group(sub, depth + 1)
         out.append(f"{pad}end")
+    full = set()   # the groups with a box in them, or in a group in them (an empty one is not written)
+    for g in dg.groups:
+        if g[1]:
+            full.add(g[0])
+            full.update(dg.group_chain(g[0]))
     for g in tops:
-        if g[1] or any(dg.group_parent(x[0]) == g[0] for x in dg.groups) or dg.group_kind(g[0]):
+        if g[0] in full:
             write_group(g, 0)
     linked = {e.src for e in dg.edges} | {e.dst for e in dg.edges}
     for k, n in dg.nodes.items():

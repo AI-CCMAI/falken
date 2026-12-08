@@ -289,7 +289,11 @@ class Opened:
             self.dg = drawio.diagram_of(d, self.kind)
             self.kind = self.dg.kind or self.dg.guess_kind()
         self.kind = self.kind or self.dg.guess_kind()
-        self.modified = time.strftime("%Y-%m-%d %H:%M", time.localtime(os.lstat(c["path"]).st_mtime))
+        try:
+            when = os.lstat(c["path"]).st_mtime
+        except FileNotFoundError:   # (read before it is written: `new` checks what it is about to write)
+            when = time.time()
+        self.modified = time.strftime("%Y-%m-%d %H:%M", time.localtime(when))
 
     def drawing(self):
         if self._drawing is None:
@@ -345,6 +349,8 @@ def made(dg, title):
     kind = dg.kind or dg.guess_kind()
     dg.kind = kind
     source = dtext.to_text(dg)
+    if len(source) > dtext.MAX_TEXT:   # (it would not be read back: refused now, not written)
+        raise dtext.TooBig(f"longer than {dtext.MAX_TEXT} characters once written")
     d = lay.layout(dg, title)
     return drawio.write(d, {"source": source, "kind": kind, "direction": dg.direction, "title": title}), d
 
@@ -640,7 +646,11 @@ def new(title, description="", kind=None, direction=None, **kw):
             return err
         f = o.file
         if o.own:
-            data = made(o.dg, title)[0]   # its own: drawn again under the new title
+            try:
+                data = made(o.dg, title)[0]   # its own: drawn again under the new title
+            except dtext.DescriptionError as e:
+                return fail("TOO_BIG" if isinstance(e, dtext.TooBig) else "BAD_DESCRIPTION",
+                            f"The copy was not made: {e}. Nothing changed.")
         else:
             # what it says it was made from is not carried over: the copy is read from its cells
             f.edited_here(kind=o.kind, title=title)
@@ -659,6 +669,11 @@ def new(title, description="", kind=None, direction=None, **kw):
         except dtext.DescriptionError as e:
             return fail("BAD_DESCRIPTION", f"The description could not be read: {e}. " + DESCRIPTION["description"])
         hint = ignored_hint(dg)
+    try:   # read back before it is written, as `saved` does: a file that could not be opened is not made
+        o = Opened({"id": pid, "path": path_of(pid)}, data)
+    except (drawio.DrawioError, dtext.DescriptionError) as e:
+        return fail("TOO_BIG" if isinstance(e, dtext.TooBig) or "too" in str(e) else "CANNOT_WRITE",
+                    f"The diagram was not made: it would be {e}. Nothing was written.")
     write_file(path_of(pid), data)
     o = Opened({"id": pid, "path": path_of(pid)})
     boxes, arrows = o.counts()

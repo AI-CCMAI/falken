@@ -231,10 +231,10 @@ def svg(d):
             out.append(f'<polyline points="{pts_attr(m[1])}" fill="none" stroke="{paint(m[2])}" stroke-width="{num_attr(m[3])}" '
                        'stroke-linejoin="round"' + (' stroke-dasharray="6 4"' if m[4] else "") + "/>")
         elif m[0] == "text":
-            _, x, y, t, size, bold, colour, anchor = m
+            _, x, y, t, size, bold, colour, anchor = m[:8]
             anchor = anchor if anchor in ("start", "middle", "end") else "middle"
             out.append(f'<text x="{x:.1f}" y="{y:.1f}" font-family="{SANS}" font-size="{num_attr(size)}"'
-                       + (' font-weight="bold"' if bold else "") + f' fill="{paint(colour)}" text-anchor="{anchor}">'
+                       + (' font-weight="bold"' if bold else "") + (' font-style="italic"' if m[8:9] == (True,) else "") + f' fill="{paint(colour)}" text-anchor="{anchor}">'
                        f"{esc(t)}</text>")
     out.append("</svg>")
     return "\n".join(out).encode("utf-8")
@@ -301,8 +301,9 @@ def dashes(pts, on, off):
     return out
 
 
-def glyph_outlines(text, x, y, size, bold, anchor):
-    """The letters of a line as outlines (the font's own, falken.ttf), for the PNG."""
+def glyph_outlines(text, x, y, size, bold, anchor, italic=False):
+    """The letters of a line as outlines (the font's own, falken.ttf), for the PNG; slanted for italic."""
+    lean = 0.2 if italic else 0.0
     f = font(bold)
     if f is None:
         raise RenderError("NO_FONT")
@@ -316,7 +317,7 @@ def glyph_outlines(text, x, y, size, bold, anchor):
     out = []
     for g in gids:
         for c in f.outline(g):
-            out.append([(x + gx * k, y - gy * k) for gx, gy in c])
+            out.append([(x + (gx + lean * gy) * k, y - gy * k) for gx, gy in c])
         x += f.advances[g] * k
     return out
 
@@ -473,8 +474,8 @@ def png(d, scale=2.0):
         elif m[0] == "line":
             r.fill(stroke_outlines(m[1], m[3], dashed=m[4]), m[2])
         elif m[0] == "text":
-            _, x, y, t, size, bold, colour, anchor = m
-            r.fill(glyph_outlines(t, x, y, size, bold, anchor), colour)
+            _, x, y, t, size, bold, colour, anchor = m[:8]
+            r.fill(glyph_outlines(t, x, y, size, bold, anchor, m[8:9] == (True,)), colour)
     return r.png()
 
 
@@ -514,7 +515,7 @@ def canvas(d):
         elif m[0] == "line":
             stroke(m[1], paint(m[2]), m[3], m[4])
         elif m[0] == "text":
-            _, x, y, t, size, bold, colour, anchor = m
+            _, x, y, t, size, bold, colour, anchor = m[:8]
             anchor = anchor if anchor in ("start", "middle", "end") else "middle"
             c.text(x * k, y * k, t, size * k, paint(colour), bold, anchor)
     return c
