@@ -21,8 +21,19 @@ which the sandbox never sees. A page answers one JSON object per line:
     {"op": "press", "n": 3}                what pressing would do (the preview) and a ticket for it
     {"op": "press", "n": 3, "ticket": T}   does it, if the element is still what the preview showed
     {"op": "go", "url": "..."} / "back" / "forward" / "reload"   (when cog's own remote control is not there)
+    {"op": "login"} / {"op": "autofill", ...}   the operating system's password vault only (see below)
 
-The extension never returns the value of a password, code or card field: the person types those in the window.
+The extension never returns the value of a password, code or card field: the person types those in the window,
+or the operating system's password vault fills them.
+
+Signing in with a saved password (`autofill`): the application only asks the vault to do it. OSYR's vault (its
+process `osyr-vault`, socket $XDG_RUNTIME_DIR/osyr/passwords/vault.sock, or FALKEN_VAULT_SOCKET) asks the page's
+extension for its sign-in form (`login`: the page's origin and a ticket bound to its two fields, main frame only),
+shows the person the site and the user names in a window of its own, waits for the key shown there, and sends the
+user name and the password to the extension (`autofill`) through the link's control socket, which no page sees.
+Only on a page whose origin is exactly the entry's; never into an iframe. Neither the password nor anything but
+the site and the user name comes back here: the agent never sees a password. A field the vault filled stays
+secret for the reader even if the page turns it into a text field.
 
 The address an open or a follow goes to is decided by the preview of each (falken/address), the same function
 that opens it: the operating system asks about an address the person did not type before anything leaves (OSYR's
@@ -53,7 +64,8 @@ from falken.result import fail, ok
 app = App("browser", "0.1.0", title="Browser",
           instructions="browser.read gives the page's text and its numbered links, buttons and fields, the numbers "
                        "follow, fill and press take. Passwords, codes and card numbers are typed only by the user, "
-                       "in the window: never ask for one in the chat.")
+                       "in the window, or filled from the user's password vault with browser.autofill (the user "
+                       "confirms with a key in the vault's own window): never ask for one in the chat.")
 
 SEARCH = "https://duckduckgo.com/?q="
 START = "https://duckduckgo.com/"   # what "open the browser" opens with no address
@@ -69,6 +81,7 @@ APP_ID = "falken-browser.{tab}"  # sway puts these on workspace 2; 'osyr app typ
 DOTS = "••••••"
 LINK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "browser_link.py")
 LINK_WAIT = 3        # seconds the link has to start
+VAULT_WAIT = 100     # seconds an autofill waits for the vault (the person has 60 to press the key)
 
 
 # --- Where things are ------------------------------------------------------------------
@@ -904,6 +917,76 @@ def press(n, ticket=None):
             "new_page": went}
     return ok(data, say=f"Pressed '{data['pressed']}'." + (" A new page came." if went else ""),
               hint="browser.read says what the page shows now.")
+
+
+def vault_socket():
+    """The operating system's password vault (OSYR: osyr passwords), or FALKEN_VAULT_SOCKET."""
+    custom = os.environ.get("FALKEN_VAULT_SOCKET")
+    if custom:
+        return custom
+    return os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/nonexistent", "osyr", "passwords", "vault.sock")
+
+
+def ask_vault(req):
+    """The vault's answer (a dict), or None when there is no vault or it is locked. Only a socket of this user's."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(VAULT_WAIT)
+    try:
+        path = vault_socket()
+        st = os.lstat(path)
+        if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.getuid():
+            return None
+        s.connect(path)
+        import struct
+        _, uid, _ = struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+        if uid != os.getuid():
+            return None
+        s.sendall(json.dumps(req).encode("utf-8") + b"\n")
+        buf = b""
+        while not buf.endswith(b"\n") and len(buf) < 65536:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    except OSError:
+        return None
+    finally:
+        s.close()
+    try:
+        out = json.loads(buf.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return out if isinstance(out, dict) and out.get("code") != "LOCKED" else None
+
+
+# What of the vault's answer may reach the agent: the site, the user name, whether it was filled; never more
+VAULT_SAID = ("site", "user", "user_filled")
+
+
+@app.capability(
+    risk="modify", name="autofill",
+    description="sign in on the page on show with the user's saved password: the user's password vault fills the "
+                "user name and the password after the user presses a key in the vault's own window (you never see "
+                "the password); then browser.press presses the sign-in button")
+@guarded
+def autofill():
+    tab = current_tab()
+    out = ask_vault({"op": "fill", "tab": tab})
+    if out is None:
+        return fail("VAULT_LOCKED", "The password vault is locked or not there. The user unlocks it in a terminal "
+                                    "(osyr passwords unlock) or with Super+P, then asks again.")
+    data = {k: out.get(k) for k in VAULT_SAID if k in out}
+    if not out.get("ok"):
+        code = str(out.get("code") or "NOT_FILLED")
+        hint = {"CANCELLED": "The user did not confirm: nothing was filled.",
+                "NO_ENTRY_FOR_SITE": "The vault has no password for this exact site. The user adds one in a terminal "
+                                     "(osyr passwords add), or types it in the window.",
+                "NO_LOGIN_FORM": "This page has no sign-in form to fill: open the sign-in page first."}.get(
+            code, "Nothing was filled. The user can type the password in the window.")
+        data.update({k: (out.get("data") or {}).get(k) for k in ("site",) if (out.get("data") or {}).get(k)})
+        return fail(code, hint, data)
+    return ok(data, say=f"Filled the sign-in for {shown(data.get('site'), 60)} ({shown(data.get('user'), 60)}).",
+              hint="Nothing was sent yet: pressing the form's sign-in button sends it (browser.press).")
 
 
 if __name__ == "__main__":

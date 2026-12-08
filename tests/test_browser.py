@@ -108,7 +108,8 @@ class ProfileTest(Sandbox):
             client.close()
         # The names the benchmark's families use: those of the plan (docs/BROWSER-PLAN.md in OSYR)
         self.assertEqual(set(tools), {"open", "read", "find", "follow", "back", "forward", "reload", "tabs", "fill",
-                                      "press"})
+                                      "press", "autofill"})
+        self.assertEqual(tools["autofill"]["_meta"]["falken/risk"], "modify")
         for name in ("open", "read", "find", "follow", "back", "forward", "reload", "tabs"):
             self.assertEqual(tools[name]["_meta"]["falken/risk"], "read", name)
         self.assertEqual(tools["fill"]["_meta"]["falken/risk"], "modify")
@@ -282,6 +283,54 @@ class BrowserTest(Sandbox):
         self.assertTrue(r.ok, host.as_dict(r))
         self.assertNotIn("=", " ".join(i for i in self.good("browser.read").data["items"] if i.startswith("1 ")))
         self.assertEqual(self.sent(), [])
+
+    def fake_vault(self, answer):
+        """A stand-in for the operating system's vault on FALKEN_VAULT_SOCKET: records each request, gives answer."""
+        import socket
+        import threading
+        path = os.path.join(self.tmp.name, "vault.sock")
+        os.environ["FALKEN_VAULT_SOCKET"] = path
+        self.addCleanup(os.environ.pop, "FALKEN_VAULT_SOCKET", None)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(path)
+        srv.listen(4)
+        asked = []
+
+        def run():
+            while True:
+                try:
+                    c, _ = srv.accept()
+                except OSError:
+                    return
+                with c:
+                    f = c.makefile("rwb")
+                    asked.append(json.loads(f.readline()))
+                    f.write(json.dumps(answer).encode() + b"\n")
+                    f.flush()
+        threading.Thread(target=run, daemon=True).start()
+        self.addCleanup(srv.close)
+        return asked
+
+    def test_autofill_asks_the_vault_and_tells_the_agent_only_the_site_and_the_user(self):
+        self.good("browser.open", target="https://shop.example/login")
+        r = self.call("browser.autofill")
+        self.assertEqual(r.code, "VAULT_LOCKED")
+        self.assertIn("osyr passwords unlock", r.hint)
+        asked = self.fake_vault({"ok": True, "site": "shop.example", "user": "ana@example.org", "user_filled": True,
+                                 "password": "hunter2-LEAK", "notes": "LEAK"})
+        r = self.good("browser.autofill")
+        self.assertEqual(asked, [{"op": "fill", "tab": browser.live_tabs()["current"]}])
+        self.assertEqual(r.data, {"site": "shop.example", "user": "ana@example.org", "user_filled": True})
+        self.assertNotIn("LEAK", json.dumps(host.as_dict(r)))
+        self.assertIn("browser.press", r.hint)
+        self.assertEqual(self.sent(), [])
+
+    def test_autofill_that_the_person_did_not_confirm(self):
+        self.good("browser.open", target="https://shop.example/login")
+        self.fake_vault({"ok": False, "code": "CANCELLED", "hint": "x", "data": {"site": "shop.example"}})
+        r = self.call("browser.autofill")
+        self.assertEqual(r.code, "CANCELLED")
+        self.assertIn("did not confirm", r.hint)
 
     def test_undo_of_a_fill_on_another_page_does_nothing(self):
         os.environ["FALKEN_TYPED"] = "ana@example.org"

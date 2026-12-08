@@ -174,6 +174,29 @@ class Page:
                 q = {x["name"]: x.get("value", "") for x in self.items if x.get("form") == it["submit"]}
                 self.load(f["action"] + ("?" + urllib.parse.urlencode(q) if f["method"] == "get" else ""))
             return {"ok": True, "label": it["label"]}
+        if op == "login":
+            # (as the extension's reader: the first password field and the text field before it; a ticket)
+            pw = next((it for it in self.items if it.get("type") == "password"), None)
+            if not pw:
+                return {"ok": False, "code": "NO_LOGIN_FORM"}
+            user = next((it for it in self.items if it.get("form") == pw.get("form") and it["n"] < pw["n"]
+                         and it.get("type") in ("text", "email")), None)
+            t = secrets.token_hex(8)
+            p = urllib.parse.urlsplit(self.url)
+            origin = f"{p.scheme}://{p.netloc}"
+            self.tickets["login-" + t] = (origin, pw["n"], user["n"] if user else None)
+            return {"ok": True, "origin": origin, "url": self.url, "ticket": t, "has_user": bool(user)}
+        if op == "autofill":
+            got = self.tickets.pop("login-" + str(req.get("ticket")), None)
+            p = urllib.parse.urlsplit(self.url)
+            if not got or got[0] != f"{p.scheme}://{p.netloc}" or req.get("origin") != got[0]:
+                return {"ok": False, "code": "ORIGIN_CHANGED"}
+            self.item(got[1])["value"] = req.get("password", "")
+            if got[2] and req.get("user"):
+                self.item(got[2])["value"] = req["user"]
+            with open(os.environ["FAKE_SENT"] + ".filled", "a") as fh:
+                fh.write(json.dumps({"url": self.url, "user": req.get("user")}) + "\n")
+            return {"ok": True, "user_filled": bool(got[2])}
         if op == "go":
             self.load(req["url"])
             return {"ok": True}
