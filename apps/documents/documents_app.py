@@ -704,8 +704,12 @@ def show(document=None, pages=None):
     # 2026: "I did not see it as a PDF but as terminal text"). Its pages are drawn unless pages is false
     # (its text need not be readable for that); if they cannot be, the text is shown and the answer says so.
     drawn_note, drawn = "", None
-    if pages is None and d["ext"] == ".pdf":
+    if pages:
         drawn = page_pictures(d)
+        if not isinstance(drawn, list):
+            return drawn
+    elif pages is None and d["ext"] == ".pdf":
+        drawn = page_pictures(d, timeout=30)  # (not asked for: the text comes sooner than a long wait)
         if not (isinstance(drawn, list) and drawn):
             drawn = None
             drawn_note = ("Its pages could not be drawn here, so the window shows its text only: tell the user it "
@@ -714,13 +718,11 @@ def show(document=None, pages=None):
     try:
         r = load(d)
     except (Refused, OSError) as e:
-        if not drawn:
+        if drawn is None:
             return fail("CANNOT_READ", f"'{d['id']}' cannot be read: {e}.", {"id": d["id"]})
     title = title_of(d, r) if r is not None else shown(d["name"])
-    if pages or drawn:
-        got = drawn or page_pictures(d)
-        if not isinstance(got, list):
-            return got
+    if drawn is not None:
+        got = drawn
         return ok({"id": d["id"], "title": title, "pages": len(got)},
                   say=f"The pages of '{title}' are on the screen.",
                   hint="Its pages are on the user's screen now.",
@@ -733,37 +735,53 @@ def show(document=None, pages=None):
                     "parts": [{"ref": str(i), "text": p} for i, p in enumerate(parts_md(r), 1)]})
 
 
-def page_pictures(d):
-    """The pages as PNG files (a PDF made in the box, drawn by pdftoppm), cached by the document's content."""
+def page_pictures(d, timeout=120):
+    """The pages as PNG files (a PDF made in the box, drawn by pdftoppm), cached by the document's content; a
+    failure (NO_PAGES, TOO_BIG) when they cannot be drawn: never an exception (a PDF gone or unreadable
+    meanwhile). timeout: the seconds pdftoppm has (shorter when the pages were not asked for)."""
     exe = os.environ.get("FALKEN_PDFTOPPM") or shutil.which("pdftoppm")
     if not exe:
         return fail("NO_PAGES", "Pages cannot be drawn here (no pdftoppm): documents.show without pages shows "
                                 "the text.")
-    key = hashlib.sha256(f"{d['path']}|{d['size']}|{rev_of(d['path']) or d['modified']}".encode()).hexdigest()[:16]
-    folder = os.path.join(cache_dir(), "pages-" + key)
-    done = os.path.join(folder, "done")
-    if not is_file(done):
-        real_dir(os.path.dirname(cache_dir()))
-        real_dir(cache_dir())
-        shutil.rmtree(folder, ignore_errors=True)
-        os.makedirs(folder)
-        pdf = os.path.join(folder, "pages.pdf")
-        if d["ext"] == ".pdf":
-            shutil.copyfile(d["path"], pdf, follow_symlinks=False)
-        else:
-            res = convert(d["path"], "pdf", pdf)
-            if res is not None:
-                return res
-        try:
-            p = subprocess.run([exe, "-png", "-r", "60", "-l", str(MAX_PAGES), pdf, os.path.join(folder, "page")],
-                               capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.TimeoutExpired):
-            p = None
-        if p is None or p.returncode != 0:
-            return fail("NO_PAGES", "The pages could not be drawn: documents.show without pages shows the text.")
-        open(done, "w").close()
-    pngs = sorted((f for f in os.listdir(folder) if f.startswith("page") and f.endswith(".png")),
-                  key=lambda f: int(re.sub(r"\D", "", f) or 0))
+    if d.get("size", 0) > docodf.MAX_FILE:
+        return fail("TOO_BIG", f"The file is over {docodf.MAX_FILE // (1024 * 1024)} MB: its pages are not drawn "
+                               "here. documents.show without pages shows the text.")
+    folder = None
+    try:
+        key = hashlib.sha256(f"{d['path']}|{d['size']}|{rev_of(d['path']) or d['modified']}".encode()).hexdigest()[:16]
+        folder = os.path.join(cache_dir(), "pages-" + key)
+        done = os.path.join(folder, "done")
+        if not is_file(done):
+            real_dir(os.path.dirname(cache_dir()))
+            real_dir(cache_dir())
+            shutil.rmtree(folder, ignore_errors=True)
+            os.makedirs(folder)
+            pdf = os.path.join(folder, "pages.pdf")
+            if d["ext"] == ".pdf":
+                shutil.copyfile(d["path"], pdf, follow_symlinks=False)
+            else:
+                res = convert(d["path"], "pdf", pdf)
+                if res is not None:
+                    shutil.rmtree(folder, ignore_errors=True)
+                    return res
+            try:
+                # (-scale-to: no page bigger than 1600 pixels, whatever size the PDF says its pages are)
+                p = subprocess.run([exe, "-png", "-r", "60", "-scale-to", "1600", "-l", str(MAX_PAGES), pdf,
+                                    os.path.join(folder, "page")],
+                                   capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+            except (OSError, subprocess.TimeoutExpired):
+                p = None
+            if p is None or p.returncode != 0:
+                shutil.rmtree(folder, ignore_errors=True)
+                return fail("NO_PAGES", "The pages could not be drawn: documents.show without pages shows the text.")
+            open(done, "w").close()
+        pngs = sorted((f for f in os.listdir(folder) if f.startswith("page") and f.endswith(".png")),
+                      key=lambda f: int(re.sub(r"\D", "", f) or 0))
+    except (OSError, Refused):
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
+        return fail("NO_PAGES", "The pages could not be drawn (the file could not be read): documents.show without "
+                                "pages shows the text.")
     return [os.path.join(folder, f) for f in pngs][:MAX_PAGES]
 
 

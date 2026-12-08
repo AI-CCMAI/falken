@@ -248,6 +248,8 @@ class WriteTest(Sandbox):
         self.good("slides.new", title="Usage", slides="## Data\n\n| Month | Tokens |\n|-----|:---:|\n"
                                                       "| January | 1,024 |\n- | April | 10,234 |")
         self.assertEqual(self.slides_of("usage")[1], "## Data\n- Month · Tokens\n- January · 1,024\n- April · 10,234")
+        self.good("slides.new", title="Pipes", slides="## Shell\n- | grep\n- |only one|")
+        self.assertEqual(self.slides_of("pipes")[1], "## Shell\n- | grep\n- |only one|")  # not tables
 
     def test_looks(self):
         self.good("slides.new", title="Dark one", slides="## A\n- b", look="dark")

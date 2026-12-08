@@ -83,9 +83,12 @@ BOTTOM = ("bottom", "lower", "abajo", "inferior", "bas", "unten", "suelo", "grou
 CENTRE = ("cent", "middle", "medio", "milieu", "mitte")
 HALF = ("half", "mitad", "moitie", "halft", "halbe")
 THIRD = ("third", "tercio", "tiers", "drittel")
-QUARTER = ("quarter", "cuarto", "corner", "esquina", "quart", "coin", "viertel", "ecke")
+QUARTER = ("quarter", "cuarto", "corner", "esquina", "quart", "coin", "viertel", "ecke", "quadrant", "cuadrante")
 EDGES = ("edge", "border", "borde", "bord", "rand", "margin", "margen", "tight", "closer", "zoom", "acerc",
-         "ajust", "trim", "recort", "cerrad", "apretad")
+         "ajust", "trim", "recort", "cerrad", "apretad", "cerca",
+         "except", "excepto", "salvo")
+# Every side at once ("a bit off each side", "ambos lados"): the edges trimmed
+EACH = ("each", "both", "every", "cada", "ambos", "ambas", "todos los lados")
 FACE = ("face", "cara", "rostro", "visage", "gesicht", "person", "persona", "head", "cabeza", "eye", "ojo")
 ALL = ("all", "whole", "entire", "everything", "toda", "todo", "entera", "entero", "tout", "ganz")
 SQUARE = ("square", "cuadrad", "carre", "quadrat", "instagram")
@@ -108,7 +111,12 @@ FILLER = {"the", "a", "an", "of", "to", "it", "in", "on", "at", "and", "or", "fo
           "solo", "sola", "deja", "dejala", "dejar", "dejando", "quede", "quedar", "mantener", "manten", "foto",
           "imagen", "forma", "formato", "version", "ciento", "menos", "favor", "corta", "cortar", "haz", "hazla",
           "pon", "ponla", "du", "des", "et", "und", "der", "die", "das", "profile", "perfil", "whatsapp", "post",
-          "dos", "tres", "out", "away", "but", "pero"}
+          "dos", "tres", "out", "away", "but", "pero", "hand", "strip", "band", "franja", "banda", "tira",
+          "first", "second", "last", "primer", "primero", "primera", "segundo", "segunda", "ultimo", "ultima",
+          "each", "both", "every", "cada", "ambos", "ambas"}
+# Words before a noun: one unknown word after one of them ("the tower", "la torre") names a thing
+DETERMINERS = {"the", "a", "an", "her", "his", "my", "our", "their", "your", "la", "el", "los", "las", "un", "una",
+               "su", "sus", "mi", "mis", "tu", "tus", "le", "les", "der", "die", "das"}
 
 
 def unknown_words(ws):
@@ -123,10 +131,15 @@ def region(text, ratios=True):
     when the words name nothing this can find: a face (there is no face finder here) or any other thing in the
     picture (a diagram, a window, a tree: what a photo shows is not seen here), which would otherwise be read
     from its place words alone and crop the wrong part with no word said."""
-    if has(words(text), *FACE):
+    ws = words(text)
+    if has(ws, *FACE):
         return place_of(text, ratios)  # (its own answer: there is no face finder)
-    things = unknown_words(words(text))
-    if things:
+    things = unknown_words(ws)
+    # A thing is named when two or more words are unknown, or one comes right after "the", "la", "her"...
+    # (one unknown word alone, "the right-hand side", is more likely a place said otherwise: if the place
+    # cannot be read, the answer is that it could not be read, not that it names a thing)
+    named = len(things) >= 2 or any(w in things and i and ws[i - 1] in DETERMINERS for i, w in enumerate(ws))
+    if named:
         raise EditError("NOT_POSSIBLE", f"'{' '.join(things[:4])}' name{'s' if len(things) == 1 else ''} something "
                                         "in the picture, and what a photo shows is not seen here: a part is found "
                                         "only by its place. Nothing was changed. Ask the user where it is in the "
@@ -158,7 +171,9 @@ def place_of(text, ratios=True):
         return {"ratio": [16, 9], "at": [x, y]}
     if ratios and has(ws, *TALL) and not (has(ws, *HALF) or has(ws, *THIRD)):
         return {"ratio": [9, 16], "at": [x, y]}
-    if has(ws, *ALL) and not (has(ws, *HALF) or has(ws, *THIRD) or has(ws, *QUARTER)):
+    if has(ws, *EACH) and not (has(ws, *LEFT) or has(ws, *RIGHT) or has(ws, *TOP) or has(ws, *BOTTOM)):
+        return {"box": [0.1, 0.1, 0.9, 0.9]}  # (a bit off each side)
+    if has(ws, *ALL) and not (has(ws, *HALF) or has(ws, *THIRD) or has(ws, *QUARTER) or has(ws, *EDGES)):
         return {"box": [0.0, 0.0, 1.0, 1.0]}
     pct = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:%|percent|por ciento|pour cent|prozent)", t)
     sides = [s for s in (LEFT, RIGHT, TOP, BOTTOM) if has(ws, *s)]
@@ -211,7 +226,7 @@ LITTLE = ("bit", "little", "slight", "touch", "poco", "poquito", "algo", "ligera
 LOT = ("much", "lot", "very", "really", "mucho", "mucha", "bastante", "muy", "beaucoup", "tres", "viel", "sehr",
        "way", "lots", "far", "super", "huge", "strong")
 KNOWN_STEMS = (LEFT + RIGHT + TOP + BOTTOM + CENTRE + HALF + THIRD + QUARTER + EDGES + FACE + ALL + SQUARE + WIDE
-               + REMOVE + TALL + LITTLE + LOT + UP + DOWN)
+               + REMOVE + TALL + LITTLE + LOT + UP + DOWN + EACH)
 
 
 def amount(text):

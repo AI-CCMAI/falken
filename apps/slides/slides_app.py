@@ -1504,7 +1504,8 @@ def parse_slides(text):
             pics[len(slides) - 1] = p.group(2).strip()
         elif in_notes or quote:
             cur["notes"] = (cur["notes"] + "\n" + inline(quote.group(1) if quote else line)).strip()
-        elif TABLE_ROW.match(line):
+        elif TABLE_ROW.match(line) and len(TABLE_ROW.match(line).group(1).split("|")) >= 2:
+            # (two cells at least: '|only one|' or '| grep' is a point of its own)
             cells = [c.strip() for c in TABLE_ROW.match(line).group(1).split("|")]
             if all(TABLE_RULE.match(c) or not c for c in cells):
                 continue

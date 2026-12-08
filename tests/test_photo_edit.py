@@ -134,6 +134,24 @@ class WordsTest(unittest.TestCase):
                      "la parte de arriba", "the right side of the picture", "the right 60%", "vertical para stories"):
             pe.region(said)  # places, shapes and sizes still read
 
+    def test_places_said_otherwise_are_not_things(self):
+        # Review of 8 Dec 2026: places with a word the lists lacked were refused as things in the picture
+        read = {"the right-hand side": [0.5, 0.0, 1.0, 1.0], "left hand side": [0.0, 0.0, 0.5, 1.0],
+                "upper left quadrant": [0.0, 0.0, 0.5, 0.5], "bottom strip": [0.0, 0.5, 1.0, 1.0],
+                "la franja de arriba": [0.0, 0.0, 1.0, 0.5], "el centro, un poco más cerca": [0.25, 0.25, 0.75, 0.75],
+                "everything except the edges": [0.1, 0.1, 0.9, 0.9], "ambos lados": [0.1, 0.1, 0.9, 0.9],
+                "quita un poco de cada lado": [0.1, 0.1, 0.9, 0.9]}
+        for said, box in read.items():
+            self.assertEqual(pe.region(said), {"box": box}, said)
+        for said in ("first third", "last third", "la segunda mitad", "primer tercio", "último tercio", "nice"):
+            with self.assertRaises(pe.EditError) as e:
+                pe.region(said)
+            self.assertEqual(e.exception.code, "BAD_ARGS", said)  # not read: said so, never "a thing"
+        for said in ("the tower", "la torre"):
+            with self.assertRaises(pe.EditError) as e:
+                pe.region(said)
+            self.assertEqual(e.exception.code, "NOT_POSSIBLE", said)
+
     def test_more_or_less(self):
         self.assertEqual(pe.amount("more light"), 1.2)
         self.assertEqual(pe.amount("less dark"), 1.2)
