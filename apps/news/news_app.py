@@ -769,50 +769,73 @@ COMMON_FEEDS = ("/feed", "/feed/", "/rss", "/rss/", "/rss.xml", "/feed.xml", "/a
                 "/feeds/all.rss.xml", "/feeds/posts/default", "/rss/portada.xml", "/feeds/rss.xml")
 
 
+def _main_feed_link(url, page_url):
+    """False for a feed that is not the site's own news: a comments feed, or one post's comments (the page's address
+    with /feed added), as WordPress pages name them."""
+    u, pg = urllib.parse.urlsplit(url), urllib.parse.urlsplit(page_url)
+    parts = [x for x in u.path.lower().split("/") if x]
+    if "comments" in parts or "comment" in parts or "comments" in u.query.lower():
+        return False
+    page_parts = [x for x in pg.path.split("/") if x]
+    return not (page_parts and parts[:-1] == [x.lower() for x in page_parts] and parts[-1:] == ["feed"])
+
+
 def discover_feeds(page_url, named, limit=5, budget=20.0):
     """The feeds of a site, found from one of its pages: first the ones the page names (<link rel="alternate">), all
     that read as a feed with stories (at most `limit`); if it names none, the first of the usual paths that does.
-    Only the page's own site (same rule as headlines), the same fetch limits, a time budget in all.
-    [{"url", "feed"}]."""
+    Only the page's own origin (same scheme, port and host, `www.` aside; every redirect hop checked before it is
+    followed; an http link on an https page is read as https), the same fetch limits, a time budget in all. Comments
+    feeds are left out, and the same feed written twice (rss and atom) is one. A site that refuses (406) ends the
+    search, keeping what was found. [{"url", "feed"}]."""
     end = time.monotonic() + budget
-    own = net.site_of(urllib.parse.urlsplit(page_url).hostname or "")
     found, seen = [], set()
+    own = lambda u: net.same_origin(u, page_url)  # noqa: E731
+    page_scheme = urllib.parse.urlsplit(page_url).scheme
 
     def try_one(url):
+        try:
+            sp = urllib.parse.urlsplit(url)
+            if page_scheme == "https" and sp.scheme == "http" and sp.port is None:
+                url = urllib.parse.urlunsplit(sp._replace(scheme="https"))  # (never a step down to plain http)
+        except ValueError:
+            return None
         key = url.split("#")[0].rstrip("/")
-        if key in seen:
+        if key in seen or not own(url) or time.monotonic() > end:
             return None
         seen.add(key)
         try:
-            host = urllib.parse.urlsplit(url).hostname or ""
-        except ValueError:
-            return None
-        if net.site_of(host) != own or time.monotonic() > end:
-            return None
-        try:
-            g = net.fetch(url, end, timeout=6.0)
+            g = net.fetch(url, end, timeout=6.0, hop_ok=own)
             f = net.parse_feed(g["data"])
         except net.NewsError as e:
             if e.code == "SITE_REFUSES":
-                raise  # (the site refuses feed readers: no other address on it is tried)
+                raise  # (the page's own site refuses feed readers: no other address on it is tried)
             return None
-        if not f["items"]:
+        if not f["items"] or not own(g["url"]):
             return None
         return {"url": g["url"], "feed": f}
 
-    for u in named[:limit * 2]:
-        r = try_one(u)
-        if r and not any(x["url"] == r["url"] for x in found):
-            found.append(r)
-            if len(found) >= limit:
-                break
-    if not found:
-        u = urllib.parse.urlsplit(page_url)
-        for path in COMMON_FEEDS:
-            r = try_one(f"{u.scheme}://{u.netloc}{path}")
-            if r:
+    def same_story(f):
+        return tuple(i.get("link") for i in f["items"][:3])
+
+    try:
+        for u in named[:limit * 2]:
+            if not _main_feed_link(u, page_url):
+                continue
+            r = try_one(u)
+            if r and not any(x["url"] == r["url"] or same_story(x["feed"]) == same_story(r["feed"]) for x in found):
                 found.append(r)
-                break
+                if len(found) >= limit:
+                    break
+        if not found:
+            u = urllib.parse.urlsplit(page_url)
+            for path in COMMON_FEEDS:
+                r = try_one(f"{u.scheme}://{u.netloc}{path}")
+                if r:
+                    found.append(r)
+                    break
+    except net.NewsError:
+        if not found:
+            raise
     return found
 
 

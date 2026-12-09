@@ -257,6 +257,21 @@ def split_url(url):
     return u.scheme, host, port or (443 if u.scheme == "https" else 80), path
 
 
+def same_origin(a, b):
+    """Whether two addresses are the same place: the same scheme and port and the same host, `www.` aside. An IP
+    literal must match exactly; shared hosts (name.github.io, name.blogspot.com) are never taken as one site. Used
+    for discovery: a page names the feeds of its own place only."""
+    try:
+        sa, ha, pa, _ = split_url(a)
+        sb, hb, pb, _ = split_url(b)
+    except NewsError:
+        return False
+
+    def bare(h):
+        return h if re.fullmatch(r"[0-9.]+|\[?[0-9a-f:]+\]?", h) else (h[4:] if h.startswith("www.") else h)
+    return (sa, pa, bare(ha)) == (sb, pb, bare(hb))
+
+
 def site_of(host):
     """The site a host belongs to, near enough: its last two labels, or three under a country's second level
     (bbc.co.uk, clarin.com.ar). Used only to tell whether an article stays on its source's site."""
@@ -360,10 +375,11 @@ class _Watchdog:
         self.timer.cancel()
 
 
-def fetch(url, deadline=None, timeout=FEED_TIMEOUT, user_agent=None, accept=None):
+def fetch(url, deadline=None, timeout=FEED_TIMEOUT, user_agent=None, accept=None, hop_ok=None):
     """GET url: {"data", "url" (the last after redirects), "type", "redirects"}. NewsError on every failure:
     TIMEOUT, TOO_BIG, NOT_PUBLIC, NO_SUCH_SITE, BAD_ADDRESS, TOO_MANY_REDIRECTS, SITE_ERROR (an HTTP status), SITE_REFUSES (406 even to */*),
-    CONNECTION (refused, reset, TLS). Weather and Maps use it too, with their own user_agent and accept."""
+    CONNECTION (refused, reset, TLS), OFF_SITE (hop_ok said no to a redirect's address: asked before connecting).
+    Weather and Maps use it too, with their own user_agent and accept."""
     end = time.monotonic() + timeout
     if deadline is not None:
         end = min(end, deadline)
@@ -404,6 +420,8 @@ def fetch(url, deadline=None, timeout=FEED_TIMEOUT, user_agent=None, accept=None
                     if scheme == "https" and urllib.parse.urlsplit(nxt).scheme != "https":
                         raise NewsError("INSECURE_REDIRECT", "The site sends an encrypted request to an unencrypted "
                                                              "address: not followed.")
+                    if hop_ok is not None and not hop_ok(nxt):
+                        raise NewsError("OFF_SITE", "The address sends the request to another site: not followed.")
                     url = nxt
                     continue
                 if status == 406 and accept != ANY:
