@@ -363,9 +363,19 @@ class TestVideos(Sandbox):
         self.good("videos.control", action="goto", minutes=40)
         self.good("videos.control", action="subtitles", language="español")
         self.good("videos.find", words="chihiro")
+        log = os.path.join(self.env["FALKEN_STATE"], "videos.log")
+
+        def started():
+            # The player writes "started" from its own poll (every 0.5 s), so stopping at once could beat it.
+            try:
+                with open(log) as fh:
+                    return '"started"' in fh.read()
+            except OSError:
+                return False
+        self.wait(started, "the player never left its 'started' line")
         self.good("videos.control", action="stop")
         self.gone()
-        with open(os.path.join(self.env["FALKEN_STATE"], "videos.log")) as fh:
+        with open(log) as fh:
             raw = fh.read()
         for name in ("Casablanca", "casablanca", "Chihiro", "chihiro", "español", "Videos", "1942", self.tmp.name):
             self.assertNotIn(name, raw)
