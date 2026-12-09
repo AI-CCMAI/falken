@@ -12,7 +12,7 @@ Falken is not a new protocol. It is a profile on top of the [Model Context Proto
 
 - [Manifesto (English)](MANIFESTO.md)
 - [Manifiesto (español)](MANIFIESTO.md)
-- [Reference implementation (Python)](reference/README.md): the host, the window that draws views and the first application, Notes, as OSYR uses them. Proposals for v0.1, not yet the specification.
+- [Reference implementation (Python)](reference/README.md): the host, the window that draws views and fifteen applications (Notes, Agenda, Contacts, Mail, Browser, News, Weather, Maps, Music, Videos, Photos, Documents, Sheets, Slides and Diagrams), as OSYR uses them. The same file lists each application's capabilities and records what building it decided. Proposals for v0.1, not yet the specification.
 
 ## Fewer layers
 
