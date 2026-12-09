@@ -14,6 +14,18 @@ It listens on two sockets:
   the sandbox never sees. Only this user's programs are answered:
       {"op": "pages", "tab": "t1"}                          the pages of that tab ("<pid>.<page>")
       {"op": "ask", "page": "...", "req": {...}, "timeout": 5}  one request to a page, and its answer
+      {"op": "exposed", "origins": [...]}  whether a tab shows a page of a site the vault filled (Link.exposed)
+      {"op": "forget"}                      forgets the filled sites (after the vault's list was emptied)
+
+A password the operating system's vault filled (an "autofill" request it sent here) is kept by the link while it
+lives, and every copy of it, whole or in pieces of 4 characters or more, is replaced by "[hidden]" in every answer
+of every page (hide_all): a page's own script may copy it into a text field, a hidden field or its text. That
+catches plain copies only: a page of the filled site can still write the password encoded (reversed, spaced,
+base64) for the agent to read. So the operating system marks every result of the browser after any fill (OSYR:
+the agent's core, from the vault's list of fills), and "exposed" tells the vault whether a page of a filled site
+may be on the screen (nothing then takes a picture of the screen for the agent). The filled sites are read again
+from the vault's list (vault_filled_path) when the link starts, so a restart does not forget them; "forget"
+empties the link's own list (the person's `osyr passwords forget-fills`).
 
 Run as a program: python3 browser_link.py
 """
@@ -24,6 +36,7 @@ import stat
 import sys
 import threading
 import time
+import urllib.parse
 
 LINE_MAX = 4 << 20   # bytes of one line
 IDLE_END = 15        # seconds with no tab and no page before it ends
@@ -31,6 +44,102 @@ HELLO_WAIT = 5       # seconds a page has to say which page it is
 DEPTH = 8            # parents walked up from a page's process to its tab's cog
 LOG_MAX = 64 * 1024  # bytes of browser-link.log (then .old)
 EVENTS = {"start", "end", "page_linked", "page_refused", "ask_failed"}
+EXPOSED_WAIT = 1.5   # seconds for each page's hello when the vault asks whether a filled site is on show
+SECRETS_KEPT = 20    # passwords the vault filled, hidden in every answer while the link lives
+HIDDEN_MARK = "[hidden]"
+PIECE = 4            # a copy of this many characters of a filled password, or more, is hidden too
+
+
+def hide_in(text, secrets):
+    """text with every copy of a filled password, whole or any piece of PIECE characters or more, in any case,
+    replaced by HIDDEN_MARK. A page's own script can copy a password the vault filled into a text field, a hidden
+    one or its text (a "show password" eye, a mirror): none of it may reach the agent."""
+    if not secrets or not text:
+        return text
+    low = text.casefold()
+    if len(low) != len(text):  # (a character whose case folding changes the length: whole matches only)
+        low = text
+    spans = []
+    for s in secrets:
+        sl = s.casefold() if len(s.casefold()) == len(s) else s
+        size = min(len(sl), PIECE)
+        for i in range(len(sl) - size + 1):
+            piece = sl[i:i + size]
+            at = low.find(piece)
+            while at >= 0:
+                spans.append((at, at + size))
+                at = low.find(piece, at + 1)
+    if not spans:
+        return text
+    spans.sort()
+    out, last, start, end = [], 0, None, None
+    for a, b in spans:
+        if start is None:
+            start, end = a, b
+        elif a <= end:
+            end = max(end, b)
+        else:
+            out += [text[last:start], HIDDEN_MARK]
+            last, start, end = end, a, b
+    out += [text[last:start], HIDDEN_MARK, text[end:]]
+    return "".join(out)
+
+
+def vault_filled_path():
+    """The vault's list of the sites it filled in this session (OSYR: osyr passwords; one JSON string a line), or
+    FALKEN_VAULT_FILLED."""
+    return os.environ.get("FALKEN_VAULT_FILLED") or os.path.join(runtime_base(), "osyr", "passwords", "filled")
+
+
+def vault_filled():
+    """The origins in the vault's list (only a file of this user's)."""
+    out = set()
+    try:
+        fd = os.open(vault_filled_path(), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return out
+    with os.fdopen(fd, encoding="utf-8") as fh:
+        if os.fstat(fh.fileno()).st_uid != os.getuid():
+            return out
+        for line in fh:
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(o, str) and o:
+                out.add(o)
+    return out
+
+
+def page_origin(answer):
+    """The origin of the page that answered (the reader says location.origin; from its url otherwise)."""
+    if not isinstance(answer, dict):
+        return ""
+    o = answer.get("origin")
+    if isinstance(o, str) and o and o != "null":
+        return o
+    try:
+        u = urllib.parse.urlsplit(str(answer.get("url") or ""))
+        if u.scheme in ("http", "https") and u.hostname:
+            port = u.port
+            default = {"http": 80, "https": 443}[u.scheme]
+            return f"{u.scheme}://{u.hostname}" + (f":{port}" if port and port != default else "")
+    except ValueError:
+        pass
+    return ""
+
+
+def hide_all(value, secrets):
+    """hide_in over every string of an answer (keys too), however deep."""
+    if not secrets:
+        return value
+    if isinstance(value, str):
+        return hide_in(value, secrets)
+    if isinstance(value, list):
+        return [hide_all(v, secrets) for v in value]
+    if isinstance(value, dict):
+        return {hide_in(k, secrets) if isinstance(k, str) else k: hide_all(v, secrets) for k, v in value.items()}
+    return value
 
 
 def runtime_base():
@@ -176,6 +285,8 @@ class Link:
         self.pages = {}
         self.lock = threading.Lock()
         self.last_busy = time.monotonic()
+        self.secrets = []  # the passwords the vault filled (only the vault's autofill gives them)
+        self.filled = vault_filled()  # the origins the vault filled into: its list at start, and every fill since
 
     # --- The pages' side ---
     def page_came(self, conn):
@@ -226,20 +337,76 @@ class Link:
                 elif p.tab(cogs) == req.get("tab"):
                     out.append(p.key)
             return {"ok": True, "pages": sorted(out)}
+        if op == "forget":
+            with self.lock:
+                self.filled = set()
+            return {"ok": True}
+        if op == "exposed":
+            got = req.get("origins")
+            return self.exposed(got if isinstance(got, list) else [])
         if op == "ask":
             with self.lock:
                 p = self.pages.get(str(req.get("page")))
             if p is None:
                 note("ask_failed", "gone")
                 return {"ok": False, "error": "No such file or directory: the page is gone"}
+            inner = req.get("req") if isinstance(req.get("req"), dict) else {}
+            if inner.get("op") == "autofill":
+                # Kept before the page gets it, whatever happens next: a page that never answers (or answers
+                # late) has the password all the same
+                self.keep(inner.get("password"), inner.get("origin"))
             try:
-                return {"ok": True, "answer": p.ask(req.get("req"), req.get("timeout"))}
+                answer = p.ask(inner, req.get("timeout"))
+                with self.lock:
+                    secrets = list(self.secrets)
+                return {"ok": True, "answer": hide_all(answer, secrets)}
             except (OSError, ValueError, UnicodeDecodeError) as e:
                 note("ask_failed", "timeout" if isinstance(e, socket.timeout) else "closed" if isinstance(e, OSError)
                      else "bad_answer")
                 self.drop(p)  # (out of step, or gone: it links again by itself)
                 return {"ok": False, "error": f"Connection refused: {e}"}
         return {"ok": False, "error": "unknown request"}
+
+    def keep(self, password, origin):
+        with self.lock:
+            if isinstance(password, str) and password and password not in self.secrets:
+                self.secrets = (self.secrets + [password])[-SECRETS_KEPT:]
+            if isinstance(origin, str) and origin:
+                self.filled.add(origin)
+
+    def exposed(self, origins):
+        """Whether a page of a site the vault filled may be on the screen: some tab shows (or may show) a page
+        whose origin is one the vault filled into (the link's own list, and the ones the vault gives). The DOM
+        cannot prove a password is not drawn (a canvas, an image, a frame), so the whole site counts, until the
+        tab leaves it or closes. Fails closed: a tab with no linked page shown, or a page that does not answer,
+        counts as showing it."""
+        with self.lock:
+            origins = set(self.filled) | {o for o in origins if isinstance(o, str) and o}
+            pages = list(self.pages.values())
+        if not origins:
+            return {"ok": True, "exposed": False}
+        cogs = tabs()
+        shown = {tab: 0 for tab in cogs.values()}
+        for p in pages:
+            tab = p.tab(cogs) if p.alive() else None
+            if tab is None:
+                continue
+            try:
+                h = p.ask({"op": "hello"}, EXPOSED_WAIT)
+            except (OSError, ValueError, UnicodeDecodeError):
+                self.drop(p)
+                return {"ok": True, "exposed": True, "why": "no_answer"}
+            if not isinstance(h, dict) or not h.get("ok"):
+                return {"ok": True, "exposed": True, "why": "no_answer"}
+            if h.get("hidden") is True:
+                continue   # (a page left for the back-forward cache: not drawn; checked again when it comes back)
+            shown[tab] += 1
+            o = page_origin(h)
+            if not o or o in origins:
+                return {"ok": True, "exposed": True, "why": "site"}
+        if any(n == 0 for n in shown.values()):
+            return {"ok": True, "exposed": True, "why": "no_page"}
+        return {"ok": True, "exposed": False}
 
     def drop(self, p):
         with self.lock:
@@ -294,8 +461,20 @@ def accepting(sock, fn):
     threading.Thread(target=loop, daemon=True).start()
 
 
+def no_core():
+    """The link keeps the passwords the vault filled (to hide them): no core file is written if it crashes. (It
+    stays dumpable, so that the vault can check by /proc/PID/exe that it is the link; the user's other programs
+    still cannot read its memory, as Yama allows that only to its parents.)"""
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    except (ImportError, ValueError, OSError):
+        pass
+
+
 def main():
     import fcntl
+    no_core()
     base = os.path.join(runtime_base(), "falken")
     if not (private(base) and private(browser_dir()) and private(link_dir())):
         raise SystemExit("the browser's runtime folders are not private")

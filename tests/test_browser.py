@@ -108,7 +108,8 @@ class ProfileTest(Sandbox):
             client.close()
         # The names the benchmark's families use: those of the plan (docs/BROWSER-PLAN.md in OSYR)
         self.assertEqual(set(tools), {"open", "read", "find", "follow", "back", "forward", "reload", "tabs", "fill",
-                                      "press"})
+                                      "press", "autofill"})
+        self.assertEqual(tools["autofill"]["_meta"]["falken/risk"], "modify")
         for name in ("open", "read", "find", "follow", "back", "forward", "reload", "tabs"):
             self.assertEqual(tools[name]["_meta"]["falken/risk"], "read", name)
         self.assertEqual(tools["fill"]["_meta"]["falken/risk"], "modify")
@@ -282,6 +283,173 @@ class BrowserTest(Sandbox):
         self.assertTrue(r.ok, host.as_dict(r))
         self.assertNotIn("=", " ".join(i for i in self.good("browser.read").data["items"] if i.startswith("1 ")))
         self.assertEqual(self.sent(), [])
+
+    def fake_vault(self, answer):
+        """A stand-in for the operating system's vault on FALKEN_VAULT_SOCKET: records each request, gives answer."""
+        import socket
+        import threading
+        path = os.path.join(self.tmp.name, "vault.sock")
+        os.environ["FALKEN_VAULT_SOCKET"] = path
+        self.addCleanup(os.environ.pop, "FALKEN_VAULT_SOCKET", None)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(path)
+        srv.listen(4)
+        asked = []
+
+        def run():
+            while True:
+                try:
+                    c, _ = srv.accept()
+                except OSError:
+                    return
+                with c:
+                    f = c.makefile("rwb")
+                    asked.append(json.loads(f.readline()))
+                    f.write(json.dumps(answer).encode() + b"\n")
+                    f.flush()
+        threading.Thread(target=run, daemon=True).start()
+        self.addCleanup(srv.close)
+        return asked
+
+    def test_autofill_asks_the_vault_and_tells_the_agent_only_the_site_and_the_user(self):
+        self.good("browser.open", target="https://shop.example/login")
+        r = self.call("browser.autofill")
+        self.assertEqual(r.code, "VAULT_LOCKED")
+        self.assertIn("osyr passwords unlock", r.hint)
+        asked = self.fake_vault({"ok": True, "site": "shop.example", "user": "ana@example.org", "user_filled": True,
+                                 "password": "hunter2-LEAK", "notes": "LEAK"})
+        r = self.good("browser.autofill")
+        self.assertEqual(asked, [{"op": "fill", "tab": browser.live_tabs()["current"]}])
+        self.assertEqual(r.data, {"site": "shop.example", "user": "ana@example.org", "user_filled": True})
+        self.assertNotIn("LEAK", json.dumps(host.as_dict(r)))
+        self.assertIn("browser.press", r.hint)
+        self.assertEqual(self.sent(), [])
+
+    def test_a_filled_password_the_page_copies_never_reaches_the_agent(self):
+        # (as the vault does it: through the link's control socket, which no page sees)
+        sys.path.insert(0, os.path.dirname(FAKE))
+        import browser_fake
+        self.good("browser.open", target="https://shop.example/login")
+        page = browser.page_keys(browser.live_tabs()["current"])[0]
+        login = browser_fake.control({"op": "ask", "page": page, "req": {"op": "login"}})["answer"]
+        secret = "Zebra-Quartz-7781"
+        done = browser_fake.control({"op": "ask", "page": page, "req": {
+            "op": "autofill", "ticket": login["ticket"], "origin": login["origin"], "user": "ana@example.org",
+            "password": secret}})
+        self.assertTrue(done["answer"]["ok"], done)
+        said = []
+        said.append(host.as_dict(self.good("browser.read")))
+        said.append(host.as_dict(self.good("browser.find", words="typed")))
+        said.append(host.as_dict(self.call("browser.press", n=4)))  # the sign-in button's preview: every field
+        said.append(browser_fake.control({"op": "ask", "page": page, "req": {"op": "read", "max": 100000}}))
+        text = json.dumps(said)
+        for piece in (secret, secret.upper(), secret.lower(), secret[:5], "Quartz", "7781"):
+            self.assertNotIn(piece, text)
+        self.assertIn("[hidden]", text)
+        self.assertEqual(self.sent(), [])
+        r = browser_fake.control({"op": "ask", "page": page, "req": {"op": "revealed"}})
+        self.assertIs(r["answer"]["revealed"], True)
+        # the vault is told a page of that site is on show, until the tab leaves it
+        self.assertEqual(browser_fake.control({"op": "exposed", "origins": []})["exposed"], True)
+        self.good("browser.open", target="https://duckduckgo.com/")
+        self.assertEqual(browser_fake.control({"op": "exposed", "origins": []})["exposed"], False)
+        self.good("browser.open", target="https://shop.example/")   # (back on the site: any page of it)
+        self.assertEqual(browser_fake.control({"op": "exposed", "origins": []})["exposed"], True)
+
+    def test_every_call_that_reaches_the_browser_is_counted(self):
+        before = host.browser_reached()
+        self.good("browser.open", target="https://shop.example/")
+        self.assertGreater(host.browser_reached(), before)
+        before = host.browser_reached()
+        host.call("notes.list", {}, None, request="test")
+        self.assertEqual(host.browser_reached(), before)
+
+    def test_a_link_started_again_still_knows_the_filled_sites(self):
+        sys.path.insert(0, os.path.dirname(FAKE))
+        import browser_fake
+        listed = os.path.join(tempfile.mkdtemp(), "filled")
+        with open(listed, "w") as fh:
+            fh.write(json.dumps("https://shop.example") + "\n")
+        os.environ["FALKEN_VAULT_FILLED"] = listed
+        try:
+            self.good("browser.open", target="https://shop.example/")
+            pid = int(open(os.path.join(browser.runtime_dir(), "link.pid")).read())
+            os.kill(pid, signal.SIGKILL)
+            for _ in range(50):
+                try:
+                    os.kill(pid, 0)
+                    time.sleep(0.1)
+                except ProcessLookupError:
+                    break
+            for _ in range(50):   # (the application starts the link again; the page links to it by itself)
+                if self.call("browser.read").ok:
+                    break
+                time.sleep(0.1)
+            self.assertNotEqual(int(open(os.path.join(browser.runtime_dir(), "link.pid")).read()), pid)
+            for _ in range(30):   # (the page links to the new link by itself)
+                if browser.page_keys(browser.live_tabs()["current"]):
+                    break
+                time.sleep(0.1)
+            r = browser_fake.control({"op": "exposed", "origins": []})
+            self.assertEqual((r["exposed"], r.get("why")), (True, "site"))
+            self.assertEqual(browser_fake.control({"op": "forget"}), {"ok": True})
+            self.assertEqual(browser_fake.control({"op": "exposed", "origins": []})["exposed"], False)
+        finally:
+            os.environ.pop("FALKEN_VAULT_FILLED", None)
+
+    def test_the_vault_hears_of_a_site_on_show_and_fails_closed(self):
+        sys.path.insert(0, os.path.dirname(FAKE))
+        import browser_fake
+        self.good("browser.open", target="https://shop.example/login")
+        self.assertEqual(browser_fake.control({"op": "exposed", "origins": []}), {"ok": True, "exposed": False})
+        r = browser_fake.control({"op": "exposed", "origins": ["https://shop.example"]})
+        self.assertEqual((r["exposed"], r.get("why")), (True, "site"))
+        self.assertEqual(browser_fake.control({"op": "exposed", "origins": ["https://other.example"]})["exposed"],
+                         False)
+        # a tab with no page linked counts as showing it
+        page = browser.page_keys(browser.live_tabs()["current"])[0]
+        tab = browser.live_tabs()["current"]
+        pid = int(page.split(".")[0])
+        os.kill(pid, signal.SIGSTOP)   # (the page hangs: its hello does not come back)
+        try:
+            r = browser_fake.control({"op": "exposed", "origins": ["https://other.example"]})
+            self.assertEqual((r["exposed"], r.get("why")), (True, "no_answer"))
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        self.assertTrue(tab)
+
+    def test_the_link_keeps_a_fill_even_when_the_page_never_answers(self):
+        sys.path.insert(0, os.path.dirname(FAKE))
+        import browser_fake
+        self.good("browser.open", target="https://shop.example/login?spin")
+        page = browser.page_keys(browser.live_tabs()["current"])[0]
+        login = browser_fake.control({"op": "ask", "page": page, "req": {"op": "login"}})["answer"]
+        done = browser_fake.control({"op": "ask", "page": page, "timeout": 1, "req": {
+            "op": "autofill", "ticket": login["ticket"], "origin": login["origin"], "user": "u",
+            "password": "Spinning-Top-4410"}})
+        self.assertFalse(done["ok"])   # (the page did not answer in time)
+        r = browser_fake.control({"op": "exposed", "origins": []})
+        self.assertIs(r["exposed"], True)
+        time.sleep(9)
+        text = json.dumps(host.as_dict(self.good("browser.read")))
+        self.assertNotIn("Spinning-Top-4410", text)
+        self.assertNotIn("Spinning", text)
+
+    def test_the_link_hides_a_password_whole_in_pieces_and_in_any_case(self):
+        sys.path.insert(0, os.path.join(ROOT, "apps", "browser"))
+        import browser_link
+        self.assertEqual(browser_link.hide_in("a PASS-word1 b pass-WORD1", ["Pass-Word1"]), "a [hidden] b [hidden]")
+        self.assertEqual(browser_link.hide_in("starts with Pass-", ["Pass-Word1"]), "starts with [hidden]")
+        self.assertEqual(browser_link.hide_in("nothing of it: Pas", ["Pass-Word1"]), "nothing of it: Pas")
+        self.assertEqual(browser_link.hide_all({"x": ["Word1!"], "n": 2}, ["Pass-Word1"]), {"x": ["[hidden]!"], "n": 2})
+        self.assertEqual(browser_link.hide_in("anything", []), "anything")
+
+    def test_autofill_that_the_person_did_not_confirm(self):
+        self.good("browser.open", target="https://shop.example/login")
+        self.fake_vault({"ok": False, "code": "CANCELLED", "hint": "x", "data": {"site": "shop.example"}})
+        r = self.call("browser.autofill")
+        self.assertEqual(r.code, "CANCELLED")
+        self.assertIn("did not confirm", r.hint)
 
     def test_undo_of_a_fill_on_another_page_does_nothing(self):
         os.environ["FALKEN_TYPED"] = "ana@example.org"

@@ -111,6 +111,10 @@ class Page:
                 out["value"] = it["value"]
         return out
 
+    def origin(self):
+        p = urllib.parse.urlsplit(self.url)
+        return f"{p.scheme}://{p.netloc}" if p.scheme in ("http", "https") else "null"
+
     def handle(self, req):
         op = req.get("op")
         if op in ("hello", "url", "title"):
@@ -174,6 +178,43 @@ class Page:
                 q = {x["name"]: x.get("value", "") for x in self.items if x.get("form") == it["submit"]}
                 self.load(f["action"] + ("?" + urllib.parse.urlencode(q) if f["method"] == "get" else ""))
             return {"ok": True, "label": it["label"]}
+        if op == "login":
+            # (as the extension's reader: the first password field and the text field before it; a ticket)
+            pw = next((it for it in self.items if it.get("type") == "password"), None)
+            if not pw:
+                return {"ok": False, "code": "NO_LOGIN_FORM"}
+            user = next((it for it in self.items if it.get("form") == pw.get("form") and it["n"] < pw["n"]
+                         and it.get("type") in ("text", "email")), None)
+            t = secrets.token_hex(8)
+            p = urllib.parse.urlsplit(self.url)
+            origin = f"{p.scheme}://{p.netloc}"
+            self.tickets["login-" + t] = (origin, pw["n"], user["n"] if user else None)
+            return {"ok": True, "origin": origin, "url": self.url, "ticket": t, "has_user": bool(user)}
+        if op == "autofill":
+            got = self.tickets.pop("login-" + str(req.get("ticket")), None)
+            p = urllib.parse.urlsplit(self.url)
+            if not got or got[0] != f"{p.scheme}://{p.netloc}" or req.get("origin") != got[0]:
+                return {"ok": False, "code": "ORIGIN_CHANGED"}
+            secret = req.get("password", "")
+            self.item(got[1])["value"] = secret
+            if got[2] and req.get("user"):
+                self.item(got[2])["value"] = req["user"]
+            # The page's own script copies it, as some do: a text field of a "show password" eye, a hidden mirror,
+            # and its text (with the case changed, and a piece of it)
+            n = len(self.items)
+            self.items += [{"kind": "field", "type": "text", "name": "shown", "label": "Shown password",
+                            "form": "login", "value": secret, "n": n + 1},
+                           {"kind": "field", "type": "hidden", "name": "mirror", "label": "mirror", "form": "login",
+                            "value": secret.upper(), "n": n + 2}]
+            self.text += f"\nYou typed {secret}. Hint: it starts with {secret[:5]}."
+            self.revealed_now = True
+            with open(os.environ["FAKE_SENT"] + ".filled", "a") as fh:
+                fh.write(json.dumps({"url": self.url, "user": req.get("user")}) + "\n")
+            if "spin" in self.url:
+                time.sleep(8)   # (a page whose script spins after the fill: it answers late, or never in time)
+            return {"ok": True, "user_filled": bool(got[2])}
+        if op == "revealed":
+            return {"ok": True, "revealed": bool(getattr(self, "revealed_now", False))}
         if op == "go":
             self.load(req["url"])
             return {"ok": True}
@@ -213,6 +254,7 @@ def serve(url):
                             out = page.handle(json.loads(line))
                         except Exception as e:  # noqa: BLE001
                             out = {"ok": False, "code": "BAD_REQUEST", "hint": str(e)}
+                        out["origin"] = page.origin()   # (as the reader adds location.origin to every answer)
                     f.write(json.dumps(out).encode() + b"\n")
                     f.flush()
             except OSError:

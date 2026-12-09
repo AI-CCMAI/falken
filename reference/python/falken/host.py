@@ -86,6 +86,40 @@ def runtime_dir():
     return base
 
 
+# --- Calls that reached the browser ------------------------------------------------------
+# Every call to the browser, also one an application makes inside its own call (news.open opens the story with
+# browser.open and puts the page in its result), adds a byte to a file of the session. The agent's side reads its
+# size before and after a call: when it grew, what comes back may carry a page's text, whatever the outer
+# application (OSYR marks such a result after a fill of its password vault). Written before the browser runs.
+
+BROWSER_APPS = ("browser",)
+
+
+def browser_reached_path():
+    return os.path.join(runtime_dir(), "browser-reached")
+
+
+def note_browser_reached():
+    fd = os.open(browser_reached_path(), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, b".")
+    finally:
+        os.close(fd)
+
+
+def browser_reached():
+    """How many calls reached the browser in this session (0 before the first), or None when it cannot be told."""
+    try:
+        st = os.lstat(browser_reached_path())
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+        return None
+    return st.st_size
+
+
 def own_private_dir(path):
     """A folder in a place anyone can write to (/tmp) is used only if it is a real folder (not a
     link), is the user's and nobody else's can enter it. One that is there in another shape
@@ -553,6 +587,11 @@ def call(target, args=None, token=None, request=None, views=True, session=None):
     manifest = load_manifests().get(app_name)
     if manifest is None:
         return fail("UNKNOWN_APP", "Run: falken-host apps")
+    if app_name in BROWSER_APPS:
+        try:
+            note_browser_reached()
+        except OSError as e:
+            return fail("APP_BROKEN", "The browser's calls cannot be counted: it is not used.", {"error": str(e)})
     try:
         client = connect(manifest)
     except (OSError, mcp.RPCError) as e:
