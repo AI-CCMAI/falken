@@ -846,14 +846,48 @@ def remember(photos, what):
         pass
 
 
+RECALL_S = 30 * 60   # the photos found last are "these" for half an hour, not for the next day
+
+
+def newest_files(photos, n):
+    """The n photos with the newest files (by the file's own time, not by when the picture says it was taken: a
+    screenshot made now is the newest photo), oldest of them first."""
+    def mtime(p):
+        try:
+            return os.lstat(p["path"]).st_mtime
+        except OSError:
+            return 0
+    return sorted(photos, key=lambda p: (mtime(p), p["path"]))[-n:]
+
+
 def recall():
-    """(the photos found or shown last, what they were) or (None, None)."""
+    """(the photos found or shown last, what they were) or (None, None). Not after RECALL_S without finding,
+    showing or using any (a number, an album): the list of a previous day is not what "these" means (9 Dec 2026:
+    a show with no words put up a search of the day before). The window slides with each use (keep_recall)."""
     try:
         got = json.loads(read_file(last_path()))
+        if time.time() - max(os.lstat(last_path()).st_mtime, float(got.get("used") or 0)) > RECALL_S:
+            return None, None
         paths = [p for p in got.get("paths", []) if isinstance(p, str) and os.path.isabs(p)]
         return photos_at(paths), str(got.get("what") or "")
     except (OSError, ValueError, UnicodeDecodeError, AttributeError):
         return None, None
+
+
+def keep_recall():
+    """The list found last was used: its half hour starts again. Kept inside the file ("used"), not in its
+    modification time, which says when the list was made (which_photo compares it with the photo being edited)."""
+    if from_window():
+        return
+    try:
+        path = last_path()
+        st = os.lstat(path)
+        got = json.loads(read_file(path))
+        got["used"] = time.time()
+        write_file(path, json.dumps(got, ensure_ascii=False))
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    except (OSError, ValueError, UnicodeDecodeError, AttributeError):
+        pass
 
 
 def pick(photos, numbers):
@@ -1052,7 +1086,7 @@ def find(words=None, when=None, folder=None):
     if err:
         return err
     if not ws and not period:  # nothing said: the newest ones
-        photos = photos[-MAX_LIST:]
+        photos = newest_files(photos, MAX_LIST)
     what = what_text(ws, period) or "the newest photos"
     remember(photos, what)
     data = {"looked_for": what, "photos": [entry(p, n) for n, p in enumerate(photos[:MAX_LIST], 1)],
@@ -1110,7 +1144,7 @@ def show(words=None, when=None, folder=None, album=None, numbers=None):
                                                  "nothing was put on the screen. Say which photo in words (words "
                                                  "of its name), or photos.find first; the copy being edited is "
                                                  "shown beside its original by photos.compare.")
-            photos = scan([photos_dir()])[-MAX_LIST:]
+            photos = newest_files(scan([photos_dir()]), MAX_LIST)
             what = "the newest photos"
         title, missing = what or "Photos", 0
     if numbers and str(numbers).strip():
@@ -1118,6 +1152,8 @@ def show(words=None, when=None, folder=None, album=None, numbers=None):
             photos = pick(photos, numbers)
         except ValueError as e:
             return fail("BAD_ARGS", str(e))
+        if not album and not any(v and str(v).strip() for v in (words, when, folder)):
+            keep_recall()
         what = f"{what}, number {numbers}" if what else f"number {numbers}"
     else:  # the whole set on show is what 'these' are now (one of them alone is not)
         remember(photos, what)
@@ -1194,6 +1230,7 @@ def album_add(album, numbers=None):
         chosen = pick(last, numbers)
     except ValueError as e:
         return fail("BAD_ARGS", str(e))
+    keep_recall()
     got = all_albums()
     key = fold(clean(album))
     a = next((x for x in got if fold(x["name"]) == key or fold(os.path.splitext(x["file"])[0]) == key), None)
@@ -1550,7 +1587,9 @@ def which_photo(photo):
             return None, fail("NOTHING_FOUND_YET", "There are no photos found or shown to take a number from: "
                                                    "photos.find first, or say which photo in words.")
         try:
-            return pick(last, said)[0]["path"], None
+            path = pick(last, said)[0]["path"]
+            keep_recall()
+            return path, None
         except ValueError as e:
             return None, fail("BAD_ARGS", str(e))
     if said:

@@ -792,6 +792,34 @@ class Review(Sandbox):
         finally:
             os.environ.pop("FALKEN_TYPED", None)
 
+    def test_several_addresses_in_one_request_are_several_sources(self):
+        a = ["https://a.example/feed", "https://b.example/rss", "https://c.example/", "https://d.example/x.xml"]
+        self.assertEqual(na.source_items(", ".join(a)), a)
+        self.assertEqual(na.source_items(" ".join(a)), a)
+        self.assertEqual(na.source_items("\n".join(a)), a)
+        self.assertEqual(na.source_items("Site A (https://a.example/feed), Site B (https://b.example/rss)"), a[:2])
+        self.assertEqual(na.source_items("https://a.example/feed and https://b.example/rss."), a[:2])
+        self.assertEqual(na.source_items("El País, https://a.example/feed"), ["El País", "https://a.example/feed"])
+        self.assertEqual(na.source_items("a.example b.example"), ["a.example", "b.example"])
+        self.assertEqual(na.source_items("Hacker News"), ["Hacker News"])
+        self.assertEqual(na.source_items("El País, Xataka"), ["El País", "Xataka"])
+        # a single address stays whole, whatever is in it (reviewer's cases)
+        for one in ("https://a.example/feed?to=x,https://evil.example/", "https://a.example/o'brien/feed",
+                    "https://a.example/f(1)/feed", "https://a.example/feed;x=1", "https://a.example/feed?a=1,2"):
+            self.assertEqual(na.source_items(one), [one])
+        self.assertEqual(na.source_items("https://a.example/feed?a=1,2, https://b.example/rss"),
+                         ["https://a.example/feed?a=1,2", "https://b.example/rss"])
+        self.assertEqual(na.source_items("https://a.example/x and Site B (https://b.example/rss)"),
+                         ["https://a.example/x", "https://b.example/rss"])
+        self.assertEqual(na.source_items("https://a.example/feed, El País"), ["https://a.example/feed", "El País"])
+        self.assertEqual(na.addresses_in(", ".join(a)), a)
+        self.assertEqual(na.addresses_in("Site (https://a.example/feed)"), ["https://a.example/feed"])
+        os.environ["FALKEN_TYPED"] = "añade " + " ".join(a)
+        try:
+            self.assertEqual(na.preview_add(", ".join(a)).data, {})   # all typed by the person
+        finally:
+            os.environ.pop("FALKEN_TYPED", None)
+
     def test_never_plain_http_unless_written(self):
         seen = []
         real = net.fetch

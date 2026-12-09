@@ -325,6 +325,40 @@ def split_names(text):
     return [p.strip(" .") for p in parts if p.strip(" .")]
 
 
+URL_START = re.compile(r"https?://", re.I)
+LABELLED = re.compile(r"(?:(?<=[\s,;])|^)(?:(?!https?://)[^,;\n(])*\(\s*(https?://[^\s)]+)\s*\)", re.I)
+BETWEEN = re.compile(r"(?:[,;]\s+|\s+)(?=https?://)", re.I)
+
+
+def source_items(text):
+    """What news.add was given, one item per source, in order: names, and web addresses. An address is never
+    cut inside: a single one stays whole whatever it holds (commas, parentheses, quotes, a second "https://"
+    in its query). Several are cut only where a comma or semicolon plus a space, or white space, comes before
+    the next "http(s)://"; "Name (https://...)" is the address (the name is only a label). The rest of the text
+    is split into names as before, and bare site names written with spaces between them are several
+    addresses. (4-5 addresses given together were once one source.)"""
+    t = str(text).strip()
+    if re.fullmatch(r"https?://\S+", t, re.I) and t.lower().count("://") == 1:
+        return [t]
+    if not URL_START.search(t):
+        words = t.split()
+        if len(words) > 1 and all(re.fullmatch(r"[^\s,;]+", w.strip(",;")) and looks_like_url(w.strip(",;"))
+                                  for w in words):
+            return [w.strip(",; ") for w in words]
+        return split_names(t)
+    t = LABELLED.sub(lambda m: " " + m.group(1) + " ", t)
+    out = []
+    for piece in BETWEEN.split(t):
+        piece = piece.strip()
+        if not URL_START.match(piece):
+            out.extend(source_items(piece) if piece else [])
+            continue
+        url, _, rest = piece.partition(" ")
+        out.append(url.rstrip(".,;:!?"))
+        out.extend(split_names(rest) if rest.strip() else [])
+    return out
+
+
 # --- Fetching ---------------------------------------------------------------------------------------------------
 
 def cache_path():
@@ -910,7 +944,7 @@ def addresses_in(sources):
     """The web addresses among what news.add was given (names from the catalogue are not addresses)."""
     whole = str(sources).strip()
     out = []
-    for said in [whole] if re.match(r"(?i)https?://", whole) else split_names(whole)[:12]:
+    for said in source_items(whole)[:12]:
         found = [] if re.match(r"(?i)https?://", said) else matches(said, catalogue()["sources"])
         if not found and looks_like_url(said):
             url = said if re.match(r"(?i)https?://", said) else "https://" + said
@@ -947,7 +981,7 @@ def add(sources):
     have = {(e.get("key") if isinstance(e, dict) else e) for e in s["sources"]}
     added, already, problems, notes = [], [], [], []
     whole = sources.strip()
-    for said in [whole] if re.match(r"(?i)https?://", whole) else split_names(whole)[:12]:
+    for said in source_items(whole)[:12]:
         found = [] if re.match(r"(?i)https?://", said) else matches(said, catalogue()["sources"])
         if not found and looks_like_url(said):
             try:

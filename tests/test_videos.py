@@ -326,6 +326,38 @@ class TestVideos(Sandbox):
         os.symlink(os.path.join(self.tmp.name, "Videos", "Series"), os.path.join(self.tmp.name, "Videos", "link"))
         self.assertEqual(self.good("videos.find").data["total"], 7)  # a link is not followed
 
+    def test_a_slow_player_is_waited_for_and_the_start_is_traced(self):
+        self.assertGreaterEqual(videos.START_WAIT, 20.0)
+        clock = {"t": 1000.0}
+        real_time, real_status = videos.time, videos.status
+
+        class Clock:
+            monotonic = staticmethod(lambda: clock["t"])
+            time = staticmethod(lambda: clock["t"])
+
+            @staticmethod
+            def sleep(s):
+                clock["t"] += s
+        sock = os.path.join(self.tmp.name, "sock")
+        videos.time = Clock
+        videos.status = lambda: {"sock": sock} if clock["t"] > 1009.3 else None
+        real_ipc = vcommon.Ipc
+        vcommon.Ipc = type("I", (), {"__init__": lambda self, p: None, "close": lambda self: None})
+        try:
+            self.assertTrue(videos.wait_alive())                 # 9.3 s: the 8 s wait of before gave up
+            self.assertTrue(9.3 <= clock["t"] - 1000 < 9.5)      # and it returned as soon as it was alive
+            clock["t"] = 2000.0
+            videos.status = lambda: None
+            self.assertFalse(videos.wait_alive())
+            self.assertTrue(20 <= clock["t"] - 2000 < 20.2)
+        finally:
+            videos.time, videos.status, vcommon.Ipc = real_time, real_status, real_ipc
+        self.good("videos.play", what="casablanca")
+        with open(os.path.join(self.env["FALKEN_STATE"], "videos.log")) as fh:
+            lines = [json.loads(x) for x in fh if x.strip()]
+        plays = [x for x in lines if x["event"] == "play" and "start_ms" in x]
+        self.assertTrue(plays and isinstance(plays[-1]["start_ms"], int), lines[-3:])
+
     def test_the_trace_has_codes_and_seconds_never_names(self):
         self.good("videos.play", what="casablanca")
         self.good("videos.control", action="goto", minutes=40)

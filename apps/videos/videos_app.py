@@ -315,9 +315,15 @@ def stop_player(wait=4.0):
                 pass
 
 
+START_WAIT = 20.0      # a slow laptop (AMD A8) took 9.3 s for systemd-run + Python + mpv; the wait ends when it answers
+LAST_START = {"ms": 0}  # how long the last start took until mpv answered (for the trace: a number, never a name)
+
+
 def start_player(queue, start=0):
-    """Plays these videos full screen; what was playing stops. True once mpv answers."""
+    """Plays these videos full screen; what was playing stops. True once mpv answers (up to START_WAIT seconds:
+    it returns as soon as the player is alive, and the time it took goes to the trace)."""
     stop_player()
+    t0 = time.monotonic()   # (after the old player is stopped: only the new one's start is timed)
     state = common.state_dir()
     try:
         os.remove(os.path.join(state, "final.json"))
@@ -339,11 +345,13 @@ def start_player(queue, start=0):
     if not started:
         subprocess.Popen(argv, env=dict(os.environ, **passed), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
-    return wait_alive()
+    alive = wait_alive()
+    LAST_START["ms"] = int((time.monotonic() - t0) * 1000)
+    return alive
 
 
-def wait_alive(seconds=8.0):
-    end = time.time() + seconds
+def wait_alive(seconds=None):
+    end = time.time() + (START_WAIT if seconds is None else seconds)
     while time.time() < end:
         st = status()
         if st:
@@ -549,11 +557,13 @@ def play(what=None, resume=None):
     if left and resume is False:
         common.remember(first["path"], 0, 0)   # from the beginning: the old place is not kept
     if not start_player(queue, start):
+        common.trace("play", "NO_PLAYER", 0, start_ms=LAST_START["ms"])
         return fail("NO_PLAYER", "The video could not be started: tell the user; nothing is playing (is a screen "
                                  "connected?).")
     say = f"Playing {first['title']}" + (f" from {fmt(start)}" if start else "") + (
         f" (1 of {len(queue)})" if len(queue) > 1 else "") + "."
-    return ok({"playing": entry(first, None, pos), "videos": len(queue), "_trace": {"n": len(queue), "secs": start}}, say=say,
+    return ok({"playing": entry(first, None, pos), "videos": len(queue), "_trace": {"n": len(queue), "secs": start,
+                                                                  "start_ms": LAST_START["ms"]}}, say=say,
               hint="It is playing now, full screen: say only what is playing, in a few words. To pause, skip or "
                    "change anything: videos.control.")
 

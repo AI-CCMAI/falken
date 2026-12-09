@@ -108,6 +108,31 @@ class Weather(Sandbox):
         self.assertEqual(r.code, "NO_HOME")
         self.assertEqual(self.srv.hits, [])        # nothing left the computer, no IP look-up
 
+    def test_region_and_country_after_the_name_pick_the_place(self):
+        salt = ("Salt", "Cataluña", "España", "ES", 41.9753, 2.7924)
+        salta = ("Salta", "Salta", "Argentina", "AR", -24.7829, -65.4232)
+        salt_x = ("Salt", "Cataluña", "España", "ES", 41.0, 2.0)
+        for place in ("Salt, Girona, España", "Salt, Cataluña", "Salt, ES", "Salt, España"):
+            self.json(GEO, geo(salta, salt))
+            r = self.call("weather", "set_home", {"place": place})
+            self.assertTrue(r.ok, host.as_dict(r))
+            self.assertEqual(r.data["home"], "Salt, Cataluña, España", place)
+            self.assertFalse(r.data.get("others"), (place, r.data))
+        # "Girona" is the province (admin2) of a result: it picks between two Salts of Spain
+        self.json(GEO, json.dumps({"results": [
+            dict(name="Salt", admin1="Cataluña", admin2="Lleida", country="España", country_code="ES",
+                 latitude=41.0, longitude=1.0, timezone="Europe/Madrid"),
+            dict(name="Salt", admin1="Cataluña", admin2="Girona", country="España", country_code="ES",
+                 latitude=41.9753, longitude=2.7924, timezone="Europe/Madrid")]}).encode())
+        found = weather_core.geocode("Salt, Girona, España", "es")
+        self.assertEqual([p["lat"] for p in found], [41.9753])
+        # a hint nothing matches changes nothing; no hint, no change (Madrid and Madrid in Colombia both stay)
+        self.json(GEO, geo(salta, salt_x))
+        self.assertEqual(len(weather_core.geocode("Salt, Narnia", "es")), 2)
+        self.json(GEO, geo(MADRID, MADRID_CO))
+        self.assertEqual(len(weather_core.geocode("Madrid", "es")), 2)
+        self.assertEqual([p["country_code"] for p in weather_core.geocode("Madrid, Colombia", "es")], ["CO"])
+
     def test_home_by_name_and_country(self):
         r = self.home()
         self.assertIn("Madrid, Comunidad de Madrid, España", r.data["home"])
