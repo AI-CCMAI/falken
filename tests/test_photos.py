@@ -396,6 +396,37 @@ class PhotosTest(Sandbox):
         self.assertEqual(r.data["looked_for"], "the newest photos")
         self.assertEqual(r.data["total"], 5)
 
+    def test_using_the_list_slides_its_half_hour(self):
+        self.trip()
+        self.good("photos.find", words="playa")
+        made = os.path.getmtime(photos.last_path())
+        old = made - 40 * 60
+        os.utime(photos.last_path(), (old, old))                  # made 40 minutes ago
+        self.assertEqual(photos.recall(), (None, None))
+        os.utime(photos.last_path(), (made - 20 * 60,) * 2)       # 20 minutes ago: still these
+        r = host.call("photos.show", {"numbers": "2"}, request="test", views=False)
+        self.assertTrue(r.ok, host.as_dict(r))                    # used: its half hour starts again
+        self.assertAlmostEqual(os.path.getmtime(photos.last_path()), made - 20 * 60, delta=1)   # (made-at unchanged)
+        def used_ago(minutes):
+            with open(photos.last_path()) as fh:
+                got = json.load(fh)
+            got["used"] = __import__("time").time() - minutes * 60
+            with open(photos.last_path(), "w") as fh:
+                json.dump(got, fh)
+            os.utime(photos.last_path(), (old, old))               # (made long ago)
+        used_ago(25)
+        self.assertEqual(len(photos.recall()[0]), 3)               # made 40 min ago, used 25 min ago
+        self.good("photos.album_add", album="Playa")               # used again: now
+        self.assertEqual(len(photos.recall()[0]), 3)
+        used_ago(35)
+        self.assertEqual(photos.recall(), (None, None))
+
+    def test_without_a_number_which_photo_still_asks(self):
+        self.trip()
+        self.good("photos.find", words="playa")
+        r = self.call("photos.edit", rotate="90")
+        self.assertEqual(r.code, "WHICH_PHOTO", host.as_dict(r))
+
     def test_the_newest_photo_is_the_newest_file(self):
         self.trip()
         newest = self.put("Capturas/Captura.jpg", taken="2020:01:01 10:00:00")   # an old date, a file made now

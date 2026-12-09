@@ -322,8 +322,8 @@ LAST_START = {"ms": 0}  # how long the last start took until mpv answered (for t
 def start_player(queue, start=0):
     """Plays these videos full screen; what was playing stops. True once mpv answers (up to START_WAIT seconds:
     it returns as soon as the player is alive, and the time it took goes to the trace)."""
-    t0 = time.monotonic()
     stop_player()
+    t0 = time.monotonic()   # (after the old player is stopped: only the new one's start is timed)
     state = common.state_dir()
     try:
         os.remove(os.path.join(state, "final.json"))

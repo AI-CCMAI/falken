@@ -325,28 +325,37 @@ def split_names(text):
     return [p.strip(" .") for p in parts if p.strip(" .")]
 
 
-URL_IN_TEXT = re.compile(r"(https?://[^\s,;<>\"')\]]+)", re.I)
+URL_START = re.compile(r"https?://", re.I)
+LABELLED = re.compile(r"(?:(?<=[\s,;])|^)(?:(?!https?://)[^,;\n(])*\(\s*(https?://[^\s)]+)\s*\)", re.I)
+BETWEEN = re.compile(r"(?:[,;]\s+|\s+)(?=https?://)", re.I)
 
 
 def source_items(text):
-    """What news.add was given, one item per source, in order: names, and web addresses. Addresses are cut out
-    wherever they are (separated by commas, spaces or lines, or in "Name (https://...)": the address is the
-    source, the name beside it only a label); the rest is split into names as before; bare site names
-    written with spaces between them are several addresses. (4-5 addresses given together were once one source.)"""
+    """What news.add was given, one item per source, in order: names, and web addresses. An address is never
+    cut inside: a single one stays whole whatever it holds (commas, parentheses, quotes, a second "https://"
+    in its query). Several are cut only where a comma or semicolon plus a space, or white space, comes before
+    the next "http(s)://"; "Name (https://...)" is the address (the name is only a label). The rest of the text
+    is split into names as before, and bare site names written with spaces between them are several
+    addresses. (4-5 addresses given together were once one source.)"""
     t = str(text).strip()
-    if not URL_IN_TEXT.search(t):
+    if re.fullmatch(r"https?://\S+", t, re.I) and t.lower().count("://") == 1:
+        return [t]
+    if not URL_START.search(t):
         words = t.split()
         if len(words) > 1 and all(re.fullmatch(r"[^\s,;]+", w.strip(",;")) and looks_like_url(w.strip(",;"))
                                   for w in words):
             return [w.strip(",; ") for w in words]
         return split_names(t)
-    t = re.sub(r"[^,;\n(]*\(\s*(https?://[^\s)]+)\s*\)", r" \1 ", t)
+    t = LABELLED.sub(lambda m: " " + m.group(1) + " ", t)
     out = []
-    for i, part in enumerate(URL_IN_TEXT.split(t)):
-        if i % 2:
-            out.append(part.rstrip(".:!?"))
-        else:
-            out.extend(source_items(part) if part.strip() else [])
+    for piece in BETWEEN.split(t):
+        piece = piece.strip()
+        if not URL_START.match(piece):
+            out.extend(source_items(piece) if piece else [])
+            continue
+        url, _, rest = piece.partition(" ")
+        out.append(url.rstrip(".,;:!?"))
+        out.extend(split_names(rest) if rest.strip() else [])
     return out
 
 

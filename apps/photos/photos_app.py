@@ -861,17 +861,33 @@ def newest_files(photos, n):
 
 
 def recall():
-    """(the photos found or shown last, what they were) or (None, None). Not after RECALL_S without finding
-    or showing any: the list of a previous day is not what "these" means (9 Dec 2026: a show with no words
-    put up a search of the day before)."""
+    """(the photos found or shown last, what they were) or (None, None). Not after RECALL_S without finding,
+    showing or using any (a number, an album): the list of a previous day is not what "these" means (9 Dec 2026:
+    a show with no words put up a search of the day before). The window slides with each use (keep_recall)."""
     try:
-        if time.time() - os.lstat(last_path()).st_mtime > RECALL_S:
-            return None, None
         got = json.loads(read_file(last_path()))
+        if time.time() - max(os.lstat(last_path()).st_mtime, float(got.get("used") or 0)) > RECALL_S:
+            return None, None
         paths = [p for p in got.get("paths", []) if isinstance(p, str) and os.path.isabs(p)]
         return photos_at(paths), str(got.get("what") or "")
     except (OSError, ValueError, UnicodeDecodeError, AttributeError):
         return None, None
+
+
+def keep_recall():
+    """The list found last was used: its half hour starts again. Kept inside the file ("used"), not in its
+    modification time, which says when the list was made (which_photo compares it with the photo being edited)."""
+    if from_window():
+        return
+    try:
+        path = last_path()
+        st = os.lstat(path)
+        got = json.loads(read_file(path))
+        got["used"] = time.time()
+        write_file(path, json.dumps(got, ensure_ascii=False))
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    except (OSError, ValueError, UnicodeDecodeError, AttributeError):
+        pass
 
 
 def pick(photos, numbers):
@@ -1136,6 +1152,8 @@ def show(words=None, when=None, folder=None, album=None, numbers=None):
             photos = pick(photos, numbers)
         except ValueError as e:
             return fail("BAD_ARGS", str(e))
+        if not album and not any(v and str(v).strip() for v in (words, when, folder)):
+            keep_recall()
         what = f"{what}, number {numbers}" if what else f"number {numbers}"
     else:  # the whole set on show is what 'these' are now (one of them alone is not)
         remember(photos, what)
@@ -1212,6 +1230,7 @@ def album_add(album, numbers=None):
         chosen = pick(last, numbers)
     except ValueError as e:
         return fail("BAD_ARGS", str(e))
+    keep_recall()
     got = all_albums()
     key = fold(clean(album))
     a = next((x for x in got if fold(x["name"]) == key or fold(os.path.splitext(x["file"])[0]) == key), None)
@@ -1568,7 +1587,9 @@ def which_photo(photo):
             return None, fail("NOTHING_FOUND_YET", "There are no photos found or shown to take a number from: "
                                                    "photos.find first, or say which photo in words.")
         try:
-            return pick(last, said)[0]["path"], None
+            path = pick(last, said)[0]["path"]
+            keep_recall()
+            return path, None
         except ValueError as e:
             return None, fail("BAD_ARGS", str(e))
     if said:
