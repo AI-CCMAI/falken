@@ -151,7 +151,7 @@ def guarded(fn):
     return run
 
 
-# --- Addresses (as osyr web decides them: the chat asks about the same address the command opens) ---------------
+# --- Addresses (as the chat decides them: the chat asks about the same address the command opens) ---------------
 
 WEB_SCHEMES = ("http://", "https://")
 # Not part of an address: spaces, control characters and the ones that take no room or change the direction of text
