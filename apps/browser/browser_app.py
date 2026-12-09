@@ -530,6 +530,9 @@ def page_result(v, extra_say=None):
     data = {"title": shown(v.get("title"), 120), "url": url, "site": site(url),
             "text": str(v.get("text") or ""), "truncated": bool(v.get("truncated")),
             "items": [item_line(it) for it in items]}
+    status = v.get("status")
+    if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599:
+        data["status"] = status  # (the HTTP status of the page's load, when the browser gives it)
     hint = []
     if data["truncated"]:
         hint.append("There is more text: browser.read with more.")
