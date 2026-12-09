@@ -174,9 +174,11 @@ class NewsSites:
             self.server = None
 
 
-def from_spec(spec, now=None):
-    """A server from the benchmark's setup.news.feeds: {url: {kind, title, items: [...]}}."""
+def from_spec(spec, now=None, pages=None):
+    """A server from the benchmark's setup.news.feeds: {url: {kind, title, items: [...]}} and .pages: {url: html}."""
     srv = NewsSites()
+    for url, html in (pages or {}).items():
+        srv.page(url, html)
     for url, f in (spec or {}).items():
         srv.feed(url, f.get("items", []), f.get("kind", "rss"), f.get("title", "Feed"), f.get("link"), now=now)
     return srv
