@@ -111,7 +111,7 @@ def trace(event, code, seconds, **extra):
              "code": code if isinstance(code, str) and TRACE_CODE.fullmatch(code) else "?",
              "s": round(float(seconds), 2)}
     for k, v in extra.items():
-        if k in ("n", "secs", "rc", "at") and isinstance(v, int) and not isinstance(v, bool):
+        if k in ("n", "secs", "rc", "at", "start_ms") and isinstance(v, int) and not isinstance(v, bool):
             entry[k] = v
         elif k == "action" and v in TRACE_ACTIONS:
             entry[k] = v

@@ -846,9 +846,27 @@ def remember(photos, what):
         pass
 
 
+RECALL_S = 30 * 60   # the photos found last are "these" for half an hour, not for the next day
+
+
+def newest_files(photos, n):
+    """The n photos with the newest files (by the file's own time, not by when the picture says it was taken: a
+    screenshot made now is the newest photo), oldest of them first."""
+    def mtime(p):
+        try:
+            return os.lstat(p["path"]).st_mtime
+        except OSError:
+            return 0
+    return sorted(photos, key=lambda p: (mtime(p), p["path"]))[-n:]
+
+
 def recall():
-    """(the photos found or shown last, what they were) or (None, None)."""
+    """(the photos found or shown last, what they were) or (None, None). Not after RECALL_S without finding
+    or showing any: the list of a previous day is not what "these" means (9 Dec 2026: a show with no words
+    put up a search of the day before)."""
     try:
+        if time.time() - os.lstat(last_path()).st_mtime > RECALL_S:
+            return None, None
         got = json.loads(read_file(last_path()))
         paths = [p for p in got.get("paths", []) if isinstance(p, str) and os.path.isabs(p)]
         return photos_at(paths), str(got.get("what") or "")
@@ -1052,7 +1070,7 @@ def find(words=None, when=None, folder=None):
     if err:
         return err
     if not ws and not period:  # nothing said: the newest ones
-        photos = photos[-MAX_LIST:]
+        photos = newest_files(photos, MAX_LIST)
     what = what_text(ws, period) or "the newest photos"
     remember(photos, what)
     data = {"looked_for": what, "photos": [entry(p, n) for n, p in enumerate(photos[:MAX_LIST], 1)],
@@ -1110,7 +1128,7 @@ def show(words=None, when=None, folder=None, album=None, numbers=None):
                                                  "nothing was put on the screen. Say which photo in words (words "
                                                  "of its name), or photos.find first; the copy being edited is "
                                                  "shown beside its original by photos.compare.")
-            photos = scan([photos_dir()])[-MAX_LIST:]
+            photos = newest_files(scan([photos_dir()]), MAX_LIST)
             what = "the newest photos"
         title, missing = what or "Photos", 0
     if numbers and str(numbers).strip():

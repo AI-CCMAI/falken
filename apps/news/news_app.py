@@ -325,6 +325,31 @@ def split_names(text):
     return [p.strip(" .") for p in parts if p.strip(" .")]
 
 
+URL_IN_TEXT = re.compile(r"(https?://[^\s,;<>\"')\]]+)", re.I)
+
+
+def source_items(text):
+    """What news.add was given, one item per source, in order: names, and web addresses. Addresses are cut out
+    wherever they are (separated by commas, spaces or lines, or in "Name (https://...)": the address is the
+    source, the name beside it only a label); the rest is split into names as before; bare site names
+    written with spaces between them are several addresses. (4-5 addresses given together were once one source.)"""
+    t = str(text).strip()
+    if not URL_IN_TEXT.search(t):
+        words = t.split()
+        if len(words) > 1 and all(re.fullmatch(r"[^\s,;]+", w.strip(",;")) and looks_like_url(w.strip(",;"))
+                                  for w in words):
+            return [w.strip(",; ") for w in words]
+        return split_names(t)
+    t = re.sub(r"[^,;\n(]*\(\s*(https?://[^\s)]+)\s*\)", r" \1 ", t)
+    out = []
+    for i, part in enumerate(URL_IN_TEXT.split(t)):
+        if i % 2:
+            out.append(part.rstrip(".:!?"))
+        else:
+            out.extend(source_items(part) if part.strip() else [])
+    return out
+
+
 # --- Fetching ---------------------------------------------------------------------------------------------------
 
 def cache_path():
@@ -910,7 +935,7 @@ def addresses_in(sources):
     """The web addresses among what news.add was given (names from the catalogue are not addresses)."""
     whole = str(sources).strip()
     out = []
-    for said in [whole] if re.match(r"(?i)https?://", whole) else split_names(whole)[:12]:
+    for said in source_items(whole)[:12]:
         found = [] if re.match(r"(?i)https?://", said) else matches(said, catalogue()["sources"])
         if not found and looks_like_url(said):
             url = said if re.match(r"(?i)https?://", said) else "https://" + said
@@ -947,7 +972,7 @@ def add(sources):
     have = {(e.get("key") if isinstance(e, dict) else e) for e in s["sources"]}
     added, already, problems, notes = [], [], [], []
     whole = sources.strip()
-    for said in [whole] if re.match(r"(?i)https?://", whole) else split_names(whole)[:12]:
+    for said in source_items(whole)[:12]:
         found = [] if re.match(r"(?i)https?://", said) else matches(said, catalogue()["sources"])
         if not found and looks_like_url(said):
             try:

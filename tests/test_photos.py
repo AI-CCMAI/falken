@@ -382,6 +382,32 @@ class PhotosTest(Sandbox):
         r = host.call("photos.show", {"numbers": "1"}, request="test", views=False)
         self.assertTrue(r.ok, host.as_dict(r))
 
+    def test_the_list_found_last_expires(self):
+        # 9 Dec 2026: a show with no words put up the search of the day before
+        self.trip()
+        self.good("photos.find", words="playa")
+        r = host.call("photos.show", {}, request="test", views=False)
+        self.assertEqual(len(r.data["photos"]), 3)               # still "these"
+        old = os.path.getmtime(photos.last_path()) - 2 * 3600
+        os.utime(photos.last_path(), (old, old))
+        self.assertEqual(photos.recall(), (None, None))
+        self.assertEqual(self.call("photos.album_add", album="Viejo").code, "NOTHING_FOUND_YET")
+        r = host.call("photos.show", {}, request="test", views=False)
+        self.assertEqual(r.data["looked_for"], "the newest photos")
+        self.assertEqual(r.data["total"], 5)
+
+    def test_the_newest_photo_is_the_newest_file(self):
+        self.trip()
+        newest = self.put("Capturas/Captura.jpg", taken="2020:01:01 10:00:00")   # an old date, a file made now
+        for rel in ("Playa 2025/IMG_0001.jpg", "Playa 2025/IMG_0002.jpg", "Playa 2025/IMG_0003.jpg",
+                    "Navidad/IMG_20251224_213000.jpg", "Varias/pueblo.jpg"):
+            os.utime(os.path.join(self.pics, rel), (1754000000, 1754000000))
+        r = host.call("photos.show", {}, request="test", views=False)
+        self.assertEqual(r.data["photos"][-1]["photo"], "Capturas/Captura.jpg")
+        r = self.good("photos.find")
+        self.assertEqual(self.names(r)[-1], "Capturas/Captura.jpg")
+        self.assertEqual(photos.newest_files(photos.scan([self.pics]), 1)[0]["path"], newest)
+
     def test_the_windows_calls_do_not_change_which_are_these(self):
         self.trip()
         self.good("photos.find", words="playa")

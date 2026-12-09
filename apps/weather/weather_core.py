@@ -109,10 +109,13 @@ def clean_name(place):
 
 def geocode(name, lang, country=None, deadline=None):
     """Places named like `name` (best first): [{name, admin1, country, country_code, lat, lon, tz}]. A comma
-    ("Madrid, Colombia") is not understood by the service: the part before it is the name."""
-    name = clean_name(name).split(",")[0].strip() or clean_name(name)
+    ("Salt, Girona, España") is not understood by the service: the part before it is the name, and the rest
+    (province, region, country) ranks the answers: only those that match the most of it are kept."""
+    whole = clean_name(name)
+    name = whole.split(",")[0].strip() or whole
+    hints = [h for h in (fold(x).strip() for x in whole.split(",")[1:]) if h]
     code = (country or "").upper()[:2] or None
-    key = f"g:{fold(name)}:{lang}:{code or '-'}"
+    key = f"g:{fold(name)}:{lang}:{code or '-'}" + (":" + "|".join(hints) if hints else "")
     got = cached(key, GEOCODE_CACHE)
     if got is not None:
         wn.trace(LOG, "ok", "geocode", n=len(got), cached=True)
@@ -136,15 +139,35 @@ def geocode(name, lang, country=None, deadline=None):
             if code and cc.upper() != code:
                 continue
             out.append({"name": wn.nn.cut(r["name"], 60), "admin1": wn.nn.cut(r.get("admin1") or "", 60),
+                        "admin2": wn.nn.cut(r.get("admin2") or "", 60),
                         "country": wn.nn.cut(r.get("country") or "", 60), "country_code": cc,
                         "lat": round(float(r["latitude"]), 4), "lon": round(float(r["longitude"]), 4),
                         "tz": str(r.get("timezone") or "")})
         except (KeyError, TypeError, ValueError):
             continue
-    wn.trace(LOG, "ok", "geocode", time.monotonic() - started, n=len(out), cached=False)
+    if hints and out:
+        out = rank_by_hints(out, hints)
+    wn.trace(LOG, "ok", "geocode", time.monotonic() - started, n=len(out), cached=False, hints=len(hints))
     if out:
         remember(key, out)
     return out
+
+
+def hint_score(p, hints):
+    """How many of the words written after the place's name (folded) name its province, region or country
+    (or its two-letter country code)."""
+    places = [fold(p.get(k) or "") for k in ("admin1", "admin2", "country")]
+    places = [x for x in places if x]
+    cc = fold(p.get("country_code") or "")
+    return sum(1 for h in hints if h in places or (len(h) == 2 and h == cc)
+               or any(len(h) >= 4 and (h in x or x in h) for x in places))
+
+
+def rank_by_hints(found, hints):
+    """The places that match the most of the hints, in the service's order; all of them when none matches."""
+    scored = [(hint_score(p, hints), p) for p in found]
+    top = max(s for s, _ in scored)
+    return [p for s, p in scored if s == top]
 
 
 def label(p):
