@@ -39,8 +39,10 @@ import zlib
 from datetime import datetime
 
 USER_AGENT = "osyr-news/1 (RSS reader)"
-ACCEPT = "application/rss+xml, application/atom+xml, application/rdf+xml, application/xml;q=0.9, text/xml;q=0.9, " \
-         "text/html;q=0.5, */*;q=0.1"
+# A usual feed Accept: some news sites answer 406 to unusual lists (the earlier one named rdf and text/html). A page
+# is read with the same header (the "*/*" part covers it); fetch() tries once more with "*/*" after a 406.
+ACCEPT = "application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.8, */*;q=0.5"
+ANY = "*/*"
 MAX_FEED = 2 * 1024 * 1024     # bytes of one feed (or page), after decompression
 MAX_REDIRECTS = 4
 FEED_TIMEOUT = 8.0             # seconds for one feed, all of it
@@ -255,6 +257,21 @@ def split_url(url):
     return u.scheme, host, port or (443 if u.scheme == "https" else 80), path
 
 
+def same_origin(a, b):
+    """Whether two addresses are the same place: the same scheme and port and the same host, `www.` aside. An IP
+    literal must match exactly; shared hosts (name.github.io, name.blogspot.com) are never taken as one site. Used
+    for discovery: a page names the feeds of its own place only."""
+    try:
+        sa, ha, pa, _ = split_url(a)
+        sb, hb, pb, _ = split_url(b)
+    except NewsError:
+        return False
+
+    def bare(h):
+        return h if re.fullmatch(r"[0-9.]+|\[?[0-9a-f:]+\]?", h) else (h[4:] if h.startswith("www.") else h)
+    return (sa, pa, bare(ha)) == (sb, pb, bare(hb))
+
+
 def site_of(host):
     """The site a host belongs to, near enough: its last two labels, or three under a country's second level
     (bbc.co.uk, clarin.com.ar). Used only to tell whether an article stays on its source's site."""
@@ -358,15 +375,17 @@ class _Watchdog:
         self.timer.cancel()
 
 
-def fetch(url, deadline=None, timeout=FEED_TIMEOUT, user_agent=None, accept=None):
+def fetch(url, deadline=None, timeout=FEED_TIMEOUT, user_agent=None, accept=None, hop_ok=None):
     """GET url: {"data", "url" (the last after redirects), "type", "redirects"}. NewsError on every failure:
-    TIMEOUT, TOO_BIG, NOT_PUBLIC, NO_SUCH_SITE, BAD_ADDRESS, TOO_MANY_REDIRECTS, SITE_ERROR (an HTTP status),
-    CONNECTION (refused, reset, TLS). Weather and Maps use it too, with their own user_agent and accept."""
+    TIMEOUT, TOO_BIG, NOT_PUBLIC, NO_SUCH_SITE, BAD_ADDRESS, TOO_MANY_REDIRECTS, SITE_ERROR (an HTTP status), SITE_REFUSES (406 even to */*),
+    CONNECTION (refused, reset, TLS), OFF_SITE (hop_ok said no to a redirect's address: asked before connecting).
+    Weather and Maps use it too, with their own user_agent and accept."""
     end = time.monotonic() + timeout
     if deadline is not None:
         end = min(end, deadline)
     fake = test_server()
     redirects = 0
+    accept = accept or ACCEPT
     while True:
         scheme, host, port, path = split_url(url)
         left = end - time.monotonic()
@@ -385,7 +404,7 @@ def fetch(url, deadline=None, timeout=FEED_TIMEOUT, user_agent=None, accept=None
                 conn.putrequest("GET", target, skip_host=True, skip_accept_encoding=True)
                 conn.putheader("Host", host if port in (80, 443) else f"{host}:{port}")
                 conn.putheader("User-Agent", user_agent or USER_AGENT)
-                conn.putheader("Accept", accept or ACCEPT)
+                conn.putheader("Accept", accept)
                 conn.putheader("Accept-Encoding", "gzip")
                 conn.putheader("Connection", "close")
                 conn.endheaders()
@@ -401,8 +420,19 @@ def fetch(url, deadline=None, timeout=FEED_TIMEOUT, user_agent=None, accept=None
                     if scheme == "https" and urllib.parse.urlsplit(nxt).scheme != "https":
                         raise NewsError("INSECURE_REDIRECT", "The site sends an encrypted request to an unencrypted "
                                                              "address: not followed.")
+                    if hop_ok is not None and not hop_ok(nxt):
+                        raise NewsError("OFF_SITE", "The address sends the request to another site: not followed.")
                     url = nxt
                     continue
+                if status == 406 and accept != ANY:
+                    resp.close()
+                    accept = ANY  # (a site that dislikes the list may take anything)
+                    continue
+                if status == 406:
+                    resp.close()
+                    raise NewsError("SITE_REFUSES", "This site refuses feed readers (it answers 406 to any request "
+                                                    "News can make). Tell the person; do not try other addresses "
+                                                    "on this site, and do not change how News presents itself.")
                 if status != 200:
                     resp.close()
                     e = NewsError("SITE_ERROR", f"The site answered with an error ({status}).")

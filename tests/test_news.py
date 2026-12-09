@@ -308,6 +308,165 @@ class Sources(Sandbox):
         self.srv.page("https://empty.example/", "<html><body><p>nada</p></body></html>")
         self.assertEqual(self.call("add", {"sources": "https://empty.example/"}).code, "NO_FEED")
 
+    def test_discovery_path_fallback_when_the_page_names_no_feed(self):
+        self.srv.page("https://paper.example/", "<html><head><title>Paper</title></head><body>hola</body></html>")
+        self.srv.feed("https://paper.example/rss.xml", [{"title": "Una noticia local de hoy", "link":
+                                                         "https://paper.example/1"}], title="El Paper")
+        r = self.call("add", {"sources": "https://paper.example/"})
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertEqual(r.data["added"], ["El Paper"])
+        self.assertEqual(na.my_sources(na.load_settings())[0]["url"], "https://paper.example/rss.xml")
+
+    def test_discovery_other_site_is_not_followed(self):
+        self.srv.page("https://paper.example/", '<html><head><link rel="alternate" type="application/rss+xml" '
+                                                'href="https://elsewhere.example/feed.xml"></head></html>')
+        self.srv.feed("https://elsewhere.example/feed.xml", [{"title": "Otra noticia de fuera", "link":
+                                                              "https://elsewhere.example/1"}])
+        self.assertEqual(self.call("add", {"sources": "https://paper.example/"}).code, "NO_FEED")
+        self.assertNotIn("elsewhere.example/feed.xml", self.srv.hits)
+
+    def test_discovery_several_feeds_are_listed_not_added(self):
+        self.srv.page("https://multi.example/", '<html><head>'
+                      '<link rel="alternate" type="application/rss+xml" href="/portada.xml">'
+                      '<link rel="alternate" type="application/atom+xml" href="/deportes.xml"></head></html>')
+        self.srv.feed("https://multi.example/portada.xml", [{"title": "Portada de hoy en el diario", "link":
+                                                             "https://multi.example/1"}], title="Portada")
+        self.srv.feed("https://multi.example/deportes.xml", [{"title": "Deportes de hoy en el diario", "link":
+                                                              "https://multi.example/2"}], kind="atom", title="Deportes")
+        r = self.call("add", {"sources": "multi.example"})
+        self.assertEqual(r.code, "SEVERAL_FEEDS", host.as_dict(r))
+        could = r.data["problems"][0]["could_be"]
+        self.assertEqual(sorted(c["name"] for c in could), ["Deportes", "Portada"])
+        self.assertEqual(na.my_sources(na.load_settings()), [])
+        r = self.call("add", {"sources": "https://multi.example/deportes.xml"})
+        self.assertTrue(r.ok and r.data["added"] == ["Deportes"], host.as_dict(r))
+
+    def test_discovery_nothing_found(self):
+        self.srv.page("https://bare.example/", "<html><body><p>nada</p></body></html>")
+        r = self.call("add", {"sources": "bare.example"})
+        self.assertEqual(r.code, "NO_FEED")
+        self.assertIn("bare.example/feed", self.srv.hits)  # (the usual paths were tried)
+
+    def test_a_406_is_met_with_a_usual_accept_and_then_any(self):
+        self.srv.only_accept("https://picky.example/feed", [{"title": "Una noticia de un sitio exigente", "link":
+                                                            "https://picky.example/1"}], accepted=(net.ACCEPT,))
+        self.assertTrue(self.call("add", {"sources": "https://picky.example/feed"}).ok)
+        self.assertEqual(self.srv.accepts[0], net.ACCEPT)
+        self.assertNotIn("rdf", net.ACCEPT)
+        self.srv.only_accept("https://picky2.example/rss", [{"title": "Otra noticia de un sitio muy exigente", "link":
+                                                            "https://picky2.example/1"}])
+        r = self.call("add", {"sources": "https://picky2.example/rss"})
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertEqual(self.srv.accepts[-2:], [net.ACCEPT, "*/*"])
+        self.srv.raw("https://dead.example/rss", b"", status=406)
+        r = self.call("add", {"sources": "https://dead.example/rss"})
+        self.assertEqual(r.code, "SITE_REFUSES")
+        self.assertIn("do not try other addresses", r.hint)
+        self.srv.raw("https://dead.example/other", b"", status=500)
+        self.assertEqual(self.call("add", {"sources": "https://dead.example/other"}).code, "SITE_ERROR")
+
+    def test_a_site_that_refuses_stops_discovery(self):
+        self.srv.page("https://refuses.example/", '<html><head><link rel="alternate" type="application/rss+xml" '
+                      'href="/a.xml"></head></html>')
+        self.srv.raw("https://refuses.example/a.xml", b"", status=406)
+        r = self.call("add", {"sources": "https://refuses.example/"})
+        self.assertEqual(r.code, "SITE_REFUSES", host.as_dict(r))
+        self.assertEqual([h for h in self.srv.hits if h.startswith("refuses.example")],
+                         ["refuses.example/", "refuses.example/a.xml", "refuses.example/a.xml"])
+
+    def test_name_not_in_the_catalogue_says_to_give_the_address(self):
+        r = self.call("add", {"sources": "Diario Inventado de Ninguna Parte"})
+        self.assertEqual(r.code, "NOT_FOUND")
+        self.assertIn("web address", r.hint)
+        self.assertIn("finds the site's feed", r.hint)
+
+    def _feed(self, url, title="Feed", n=1):
+        self.srv.feed(url, [{"title": f"Una noticia de {title} numero {n}", "link": url + f"/{n}"}], title=title)
+
+    def _links(self, *hrefs):
+        return "<html><head>" + "".join(f'<link rel="alternate" type="application/rss+xml" href="{h}">'
+                                        for h in hrefs) + "</head></html>"
+
+    def test_discovery_redirect_off_site_is_not_followed(self):
+        self.srv.page("https://paper.example/", self._links("/a.xml"))
+        self.srv.redirect("https://paper.example/a.xml", "https://elsewhere.example/feed.xml")
+        self._feed("https://elsewhere.example/feed.xml", "Fuera")
+        r = self.call("add", {"sources": "https://paper.example/"})
+        self.assertEqual(r.code, "NO_FEED", host.as_dict(r))
+        self.assertNotIn("elsewhere.example/feed.xml", self.srv.hits)  # (refused before connecting)
+        self.srv.redirect("https://paper.example/b.xml", "https://www.paper.example/c.xml")  # (www. is the same place)
+        self._feed("https://www.paper.example/c.xml", "Dentro")
+        self.srv.page("https://paper.example/", self._links("/b.xml"))
+        r = self.call("add", {"sources": "https://paper.example/"})
+        self.assertTrue(r.ok, host.as_dict(r))
+
+    def test_discovery_http_link_on_an_https_page_is_read_as_https(self):
+        self.srv.page("https://paper.example/", self._links("http://paper.example/a.xml"))
+        self._feed("http://paper.example/a.xml", "Claro")
+        r = self.call("add", {"sources": "https://paper.example/"})
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertEqual(na.my_sources(na.load_settings())[0]["url"], "https://paper.example/a.xml")
+
+    def test_discovery_other_port_and_ip_literals_are_other_places(self):
+        self.assertTrue(net.same_origin("https://paper.example/", "https://www.paper.example/x"))
+        self.assertFalse(net.same_origin("https://paper.example/", "https://paper.example:8443/x"))
+        self.assertFalse(net.same_origin("https://paper.example/", "http://paper.example/x"))
+        self.assertFalse(net.same_origin("https://a.github.io/", "https://b.github.io/x"))
+        self.assertFalse(net.same_origin("https://blog.paper.example/", "https://paper.example/"))
+        self.assertTrue(net.same_origin("http://203.0.113.5/", "http://203.0.113.5/feed"))
+        self.assertFalse(net.same_origin("http://203.0.113.5/", "http://203.0.113.6/feed"))
+        self.srv.page("https://paper.example/", self._links("https://paper.example:8443/a.xml"))
+        self._feed("https://paper.example:8443/a.xml", "Puerto")
+        self.assertEqual(self.call("add", {"sources": "https://paper.example/"}).code, "NO_FEED")
+        self.assertNotIn("paper.example:8443/a.xml", self.srv.hits)
+
+    def test_discovery_wordpress_comments_and_post_feeds_are_left_out(self):
+        self.srv.page("https://wp.example/2026/12/una-entrada/", self._links(
+            "/feed/", "/comments/feed/", "/2026/12/una-entrada/feed/"))
+        self._feed("https://wp.example/feed/", "Blog")
+        self._feed("https://wp.example/comments/feed/", "Comments for Blog", 2)
+        self._feed("https://wp.example/2026/12/una-entrada/feed/", "Comments on post", 3)
+        r = self.call("add", {"sources": "https://wp.example/2026/12/una-entrada/"})
+        self.assertTrue(r.ok and r.data["added"] == ["Blog"], host.as_dict(r))
+        self.assertNotIn("wp.example/comments/feed/", self.srv.hits)
+
+    def test_discovery_the_same_feed_as_rss_and_atom_is_one(self):
+        self.srv.page("https://twice.example/", self._links("/feed", "/atom"))
+        self._feed("https://twice.example/feed", "Mismo")
+        self.srv.feed("https://twice.example/atom", [{"title": "Una noticia de Mismo numero 1", "link":
+                                                      "https://twice.example/feed/1"}], kind="atom", title="Mismo")
+        self.assertTrue(self.call("add", {"sources": "https://twice.example/"}).ok)
+
+    def test_discovery_stops_at_five_feeds(self):
+        self.srv.page("https://many.example/", self._links(*[f"/f{k}.xml" for k in range(9)]))
+        for k in range(9):
+            self._feed(f"https://many.example/f{k}.xml", f"Seccion{k}", k)
+        r = self.call("add", {"sources": "https://many.example/"})
+        self.assertEqual(r.code, "SEVERAL_FEEDS")
+        self.assertEqual(len(r.data["problems"][0]["could_be"]), 5)
+        self.assertEqual(len([h for h in self.srv.hits if h.startswith("many.example/f")]), 5)
+
+    def test_discovery_time_budget(self):
+        self.srv.slow("https://slow.example/a.xml", 3)
+        t = time.monotonic()
+        found = na.discover_feeds("https://slow.example/", ["https://slow.example/a.xml",
+                                                            "https://slow.example/b.xml"], budget=0.8)
+        self.assertEqual(found, [])
+        self.assertLess(time.monotonic() - t, 2.5)
+        self.assertNotIn("slow.example/b.xml", self.srv.hits)
+
+    def test_a_refusal_keeps_the_feeds_already_found(self):
+        self.srv.page("https://half.example/", self._links("/a.xml", "/b.xml"))
+        self._feed("https://half.example/a.xml", "Buena")
+        self.srv.raw("https://half.example/b.xml", b"", status=406)
+        r = self.call("add", {"sources": "https://half.example/"})
+        self.assertTrue(r.ok and r.data["added"] == ["Buena"], host.as_dict(r))
+
+    def test_a_refusal_off_site_never_happens_because_off_site_is_not_asked(self):
+        self.srv.page("https://paper.example/", self._links("https://refuses.example/a.xml"))
+        self.srv.raw("https://refuses.example/a.xml", b"", status=406)
+        self.assertEqual(self.call("add", {"sources": "https://paper.example/"}).code, "NO_FEED")
+
 
 class Briefing(Sandbox):
     def test_sections_dedupe_and_numbers(self):

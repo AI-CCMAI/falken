@@ -79,6 +79,7 @@ class NewsSites:
         self.routes = {}
         self.hits = []
         self.agents = []   # the User-Agent of each request, in order
+        self.accepts = []  # the Accept of each request, in order
         self.server = None
 
     def feed(self, url, items, kind="rss", title="Feed", link=None, gzip_=False, now=None):
@@ -92,6 +93,12 @@ class NewsSites:
 
     def raw(self, url, data, type_="application/xml", gzip_=False, status=200):
         self.routes[where(url)] = {"data": data, "type": type_, "gzip": gzip_, "status": status}
+        return self
+
+    def only_accept(self, url, items, accepted=("*/*",), title="Feed"):
+        """A feed that answers 406 unless the Accept header is one of `accepted` (exactly)."""
+        self.feed(url, items, title=title)
+        self.routes[where(url)]["accept_only"] = tuple(accepted)
         return self
 
     def redirect(self, url, to):
@@ -113,11 +120,17 @@ class NewsSites:
                 key = self.path.lstrip("/")
                 sites.hits.append(key)
                 sites.agents.append(self.headers.get("User-Agent"))
+                sites.accepts.append(self.headers.get("Accept"))
                 r = sites.routes.get(key)
                 if r is None and "?" in key:  # (a route without its query answers any query)
                     r = sites.routes.get(key.split("?", 1)[0])
                 if r is None:
                     self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if r.get("accept_only") and self.headers.get("Accept") not in r["accept_only"]:
+                    self.send_response(406)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
@@ -161,9 +174,11 @@ class NewsSites:
             self.server = None
 
 
-def from_spec(spec, now=None):
-    """A server from the benchmark's setup.news.feeds: {url: {kind, title, items: [...]}}."""
+def from_spec(spec, now=None, pages=None):
+    """A server from the benchmark's setup.news.feeds: {url: {kind, title, items: [...]}} and .pages: {url: html}."""
     srv = NewsSites()
+    for url, html in (pages or {}).items():
+        srv.page(url, html)
     for url, f in (spec or {}).items():
         srv.feed(url, f.get("items", []), f.get("kind", "rss"), f.get("title", "Feed"), f.get("link"), now=now)
     return srv

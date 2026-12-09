@@ -765,6 +765,80 @@ def custom_key(url):
     return "custom-" + hashlib.sha1(url.encode()).hexdigest()[:8]
 
 
+COMMON_FEEDS = ("/feed", "/feed/", "/rss", "/rss/", "/rss.xml", "/feed.xml", "/atom.xml", "/index.xml",
+                "/feeds/all.rss.xml", "/feeds/posts/default", "/rss/portada.xml", "/feeds/rss.xml")
+
+
+def _main_feed_link(url, page_url):
+    """False for a feed that is not the site's own news: a comments feed, or one post's comments (the page's address
+    with /feed added), as WordPress pages name them."""
+    u, pg = urllib.parse.urlsplit(url), urllib.parse.urlsplit(page_url)
+    parts = [x for x in u.path.lower().split("/") if x]
+    if "comments" in parts or "comment" in parts or "comments" in u.query.lower():
+        return False
+    page_parts = [x for x in pg.path.split("/") if x]
+    return not (page_parts and parts[:-1] == [x.lower() for x in page_parts] and parts[-1:] == ["feed"])
+
+
+def discover_feeds(page_url, named, limit=5, budget=20.0):
+    """The feeds of a site, found from one of its pages: first the ones the page names (<link rel="alternate">), all
+    that read as a feed with stories (at most `limit`); if it names none, the first of the usual paths that does.
+    Only the page's own origin (same scheme, port and host, `www.` aside; every redirect hop checked before it is
+    followed; an http link on an https page is read as https), the same fetch limits, a time budget in all. Comments
+    feeds are left out, and the same feed written twice (rss and atom) is one. A site that refuses (406) ends the
+    search, keeping what was found. [{"url", "feed"}]."""
+    end = time.monotonic() + budget
+    found, seen = [], set()
+    own = lambda u: net.same_origin(u, page_url)  # noqa: E731
+    page_scheme = urllib.parse.urlsplit(page_url).scheme
+
+    def try_one(url):
+        try:
+            sp = urllib.parse.urlsplit(url)
+            if page_scheme == "https" and sp.scheme == "http" and sp.port is None:
+                url = urllib.parse.urlunsplit(sp._replace(scheme="https"))  # (never a step down to plain http)
+        except ValueError:
+            return None
+        key = url.split("#")[0].rstrip("/")
+        if key in seen or not own(url) or time.monotonic() > end:
+            return None
+        seen.add(key)
+        try:
+            g = net.fetch(url, end, timeout=6.0, hop_ok=own)
+            f = net.parse_feed(g["data"])
+        except net.NewsError as e:
+            if e.code == "SITE_REFUSES":
+                raise  # (the page's own site refuses feed readers: no other address on it is tried)
+            return None
+        if not f["items"] or not own(g["url"]):
+            return None
+        return {"url": g["url"], "feed": f}
+
+    def same_story(f):
+        return tuple(i.get("link") for i in f["items"][:3])
+
+    try:
+        for u in named[:limit * 2]:
+            if not _main_feed_link(u, page_url):
+                continue
+            r = try_one(u)
+            if r and not any(x["url"] == r["url"] or same_story(x["feed"]) == same_story(r["feed"]) for x in found):
+                found.append(r)
+                if len(found) >= limit:
+                    break
+        if not found:
+            u = urllib.parse.urlsplit(page_url)
+            for path in COMMON_FEEDS:
+                r = try_one(f"{u.scheme}://{u.netloc}{path}")
+                if r:
+                    found.append(r)
+                    break
+    except net.NewsError:
+        if not found:
+            raise
+    return found
+
+
 def add_address(text, s):
     """A source from a web address: a feed, the feed a page names, or a page's headlines (less reliable)."""
     url = text.strip()
@@ -791,16 +865,18 @@ def add_address(text, s):
         if e.code == "UNSAFE_FEED":
             raise
         feeds, heads = net.read_page(got["data"], got["url"])
-        net.trace("ok", "discover", time.monotonic() - started, len(feeds))
+        found = discover_feeds(got["url"], feeds)
+        net.trace("ok", "discover", time.monotonic() - started, len(found))
         feed = None
-        for f in feeds[:3]:
-            try:
-                g2 = net.fetch(f, time.monotonic() + 8)
-                feed = net.parse_feed(g2["data"])
-                final = g2["url"]
-                break
-            except net.NewsError:
-                continue
+        if len(found) > 1:
+            e = net.NewsError("SEVERAL_FEEDS", "That site has several feeds: ask the user which one, then add it by "
+                                               "its address (in could_be).")
+            e.choices = [{"name": net.cut(f["feed"]["title"] or net.site_of(urllib.parse.urlsplit(f["url"]).hostname
+                                                                            or ""), 60), "url": f["url"]}
+                         for f in found]
+            raise e
+        if found:
+            feed, final = found[0]["feed"], found[0]["url"]
         if feed is None:
             if len(heads) >= 5:
                 kind, final = "page", got["url"]
@@ -877,14 +953,20 @@ def add(sources):
             try:
                 entry, name, kind = add_address(said, s)
             except net.NewsError as e:
-                problems.append({"source": net.cut(said, 60), "why": e.code, "hint": e.hint})
+                p = {"source": net.cut(said, 60), "why": e.code, "hint": e.hint}
+                if getattr(e, "choices", None):
+                    p["could_be"] = e.choices
+                problems.append(p)
                 continue
             if kind == "page":
                 notes.append(f"{name} has no feed: its headlines are read from its page, which is less reliable "
                              "(no times, no summaries, and they change when the site changes).")
         else:
             if not found:
-                problems.append({"source": net.cut(said, 60), "why": "NOT_FOUND"})
+                problems.append({"source": net.cut(said, 60), "why": "NOT_FOUND",
+                                 "hint": "That name is not in the catalogue. Ask the user for the site's web address "
+                                         "(or use the one they gave) and call news.add with it: News finds the "
+                                         "site's feed by itself. Do not guess feed addresses."})
                 continue
             if len(found) > 1:
                 exact = [x for x in found if fold(x["name"]) == fold(said)]
@@ -911,8 +993,8 @@ def add(sources):
         code = "ALREADY_THERE" if already and not problems else (problems[0]["why"] if problems else "NOTHING")
         hint = " ".join(p.get("hint") or f"{p['source']}: {p['why']}" for p in problems) or None
         if any(p["why"] == "NOT_FOUND" for p in problems):
-            hint = ((hint or "") + " Not in the catalogue: news.sources with a country, a language or a topic shows "
-                    "what there is, and any feed can be added by its web address.").strip()
+            hint = ((hint or "") + " news.sources with a country, a language or a topic shows what the catalogue "
+                    "has.").strip()
         if any(p["why"] == "AMBIGUOUS" for p in problems):
             hint = ((hint or "") + " Ask which one they mean.").strip()
         return fail(code, hint, {"already": already, "problems": problems},
