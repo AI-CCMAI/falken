@@ -792,7 +792,9 @@ def discover_feeds(page_url, named, limit=5, budget=20.0):
         try:
             g = net.fetch(url, end, timeout=6.0)
             f = net.parse_feed(g["data"])
-        except net.NewsError:
+        except net.NewsError as e:
+            if e.code == "SITE_REFUSES":
+                raise  # (the site refuses feed readers: no other address on it is tried)
             return None
         if not f["items"]:
             return None

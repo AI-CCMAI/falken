@@ -362,7 +362,7 @@ class _Watchdog:
 
 def fetch(url, deadline=None, timeout=FEED_TIMEOUT, user_agent=None, accept=None):
     """GET url: {"data", "url" (the last after redirects), "type", "redirects"}. NewsError on every failure:
-    TIMEOUT, TOO_BIG, NOT_PUBLIC, NO_SUCH_SITE, BAD_ADDRESS, TOO_MANY_REDIRECTS, SITE_ERROR (an HTTP status),
+    TIMEOUT, TOO_BIG, NOT_PUBLIC, NO_SUCH_SITE, BAD_ADDRESS, TOO_MANY_REDIRECTS, SITE_ERROR (an HTTP status), SITE_REFUSES (406 even to */*),
     CONNECTION (refused, reset, TLS). Weather and Maps use it too, with their own user_agent and accept."""
     end = time.monotonic() + timeout
     if deadline is not None:
@@ -410,6 +410,11 @@ def fetch(url, deadline=None, timeout=FEED_TIMEOUT, user_agent=None, accept=None
                     resp.close()
                     accept = ANY  # (a site that dislikes the list may take anything)
                     continue
+                if status == 406:
+                    resp.close()
+                    raise NewsError("SITE_REFUSES", "This site refuses feed readers (it answers 406 to any request "
+                                                    "News can make). Tell the person; do not try other addresses "
+                                                    "on this site, and do not change how News presents itself.")
                 if status != 200:
                     resp.close()
                     e = NewsError("SITE_ERROR", f"The site answered with an error ({status}).")

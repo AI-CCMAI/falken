@@ -672,7 +672,8 @@ Contacts offers `find`, `list`, `get`, `show`, `add`, `change`, `delete`, `merge
   server name gives must be public (no loopback, private network or link-local), connection to that address, at most
   4 redirects and never https to http, 2 MB after decompression, expat for RSS, RDF and Atom (no DOCTYPE, no
   entities), HTML in titles reduced to plain text. The Accept header is a usual feed one (rss, atom, xml, `*/*`; sites answer 406 to odd lists), and after a 406
-  the request is repeated once with `*/*`.
+  the request is repeated once with `*/*`; a second 406 is `SITE_REFUSES` (the site refuses feed readers: News says so,
+  stops looking on that site, and never changes its name to get round it).
 
 ## What Weather and Maps decided (8 Dec 2026)
 

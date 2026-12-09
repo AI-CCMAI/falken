@@ -359,7 +359,20 @@ class Sources(Sandbox):
         self.assertTrue(r.ok, host.as_dict(r))
         self.assertEqual(self.srv.accepts[-2:], [net.ACCEPT, "*/*"])
         self.srv.raw("https://dead.example/rss", b"", status=406)
-        self.assertEqual(self.call("add", {"sources": "https://dead.example/rss"}).code, "SITE_ERROR")
+        r = self.call("add", {"sources": "https://dead.example/rss"})
+        self.assertEqual(r.code, "SITE_REFUSES")
+        self.assertIn("do not try other addresses", r.hint)
+        self.srv.raw("https://dead.example/other", b"", status=500)
+        self.assertEqual(self.call("add", {"sources": "https://dead.example/other"}).code, "SITE_ERROR")
+
+    def test_a_site_that_refuses_stops_discovery(self):
+        self.srv.page("https://refuses.example/", '<html><head><link rel="alternate" type="application/rss+xml" '
+                      'href="/a.xml"></head></html>')
+        self.srv.raw("https://refuses.example/a.xml", b"", status=406)
+        r = self.call("add", {"sources": "https://refuses.example/"})
+        self.assertEqual(r.code, "SITE_REFUSES", host.as_dict(r))
+        self.assertEqual([h for h in self.srv.hits if h.startswith("refuses.example")],
+                         ["refuses.example/", "refuses.example/a.xml", "refuses.example/a.xml"])
 
     def test_name_not_in_the_catalogue_says_to_give_the_address(self):
         r = self.call("add", {"sources": "Diario Inventado de Ninguna Parte"})
