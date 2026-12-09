@@ -5,7 +5,7 @@
 Asks for the address, guesses the servers for the known providers (asks for them otherwise), reads the password
 without echo, tries to log in to both servers and only then saves the account file (0600, in a folder of 0700).
 The password is never in a command line, the environment, a log or an answer; the model never sees what is
-typed here. Outlook.com and Hotmail are refused: they accept only OAuth (decided by Carlos: password and
+typed here. Outlook.com and Hotmail are refused: they accept only OAuth (decided by the owner: password and
 app-password accounts only).
 """
 import getpass

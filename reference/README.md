@@ -91,7 +91,7 @@ python3 -m unittest discover -s tests -t tests
 
 ## Decisions of 4 Dec 2026 (proposed: built for OSYR's Notes, not yet confirmed)
 
-They follow from the rules Carlos set for Falken applications in OSYR that day: the agent as a secretary (the user dictates, no screen by default, a view when they ask to see the work), the user looks and chooses but does not edit, everything can be undone, and the work is kept in standard formats.
+They follow from the rules the owner set for Falken applications in OSYR that day: the agent as a secretary (the user dictates, no screen by default, a view when they ask to see the work), the user looks and chooses but does not edit, everything can be undone, and the work is kept in standard formats.
 
 **Undo is the host's.** A capability that changes something answers with `undo: {call, args}`: the call that takes it back. The host keeps it in the log and offers one order, the same for every application: `undo(app)` runs the last change not yet undone (again: the one before), and writes in the log which entry it undid. An application does not need an "undo" capability, only to be able to go back: Undo belongs to one conversation: log entries carry a `session` (`call(..., session=)`, `undo(..., session=)`, `falken-host ... --session ID`, default `$FALKEN_SESSION`), and with a session only that conversation's changes are taken back; if the others have some and this one none, `NOTHING_TO_UNDO` says so. Without a session it works as before. Notes keeps the version before every change (30 per note; a version of the last 7 days is never deleted to keep to that, and a note never holds more than 200 files) and answers with a call to its unlisted `revert`. The answer to a question left open here before (ask for confirmation when a `modify` has no undo, or keep versions): keep versions.
 
@@ -312,7 +312,7 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
 
 ## What Mail decided (7 Dec 2026)
 
-Built from OSYR's `docs/MAIL-PLAN.md`, with Carlos's four decisions: password and app-password accounts only,
+Built from OSYR's `docs/MAIL-PLAN.md`, with the owner's four decisions: password and app-password accounts only,
 known addresses only, published with the plan's defences before every application has its own box, and no delay
 before a mail leaves.
 
@@ -470,7 +470,7 @@ shared `apps/office/` library); what they share is the drawing code in `falken/`
 ## What Diagrams decided (8 Dec 2026)
 
 Diagrams of every kind, as draw.io does them, but made from what the user says: the assistant creates, changes and
-exports them, and there is no mouse editor here (Carlos, 8 Dec 2026). Code in `apps/diagrams/` (seven modules, the
+exports them, and there is no mouse editor here (owner's decision, 8 Dec 2026). Code in `apps/diagrams/` (seven modules, the
 standard library and Falken's own `draw`, `ttf` and `pdf`).
 
 - **A description, not coordinates.** The model writes short lines (`diagrams_text.py`): `A -> B: label`, shapes the

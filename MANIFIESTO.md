@@ -1,6 +1,6 @@
 # Falken — Manifiesto de las aplicaciones nativas de agente
 
-*Borrador · octubre de 2026, revisado en diciembre de 2026 · Carlos Carrillo · [English version](MANIFESTO.md)*
+*Borrador · octubre de 2026, revisado en diciembre de 2026 · [English version](MANIFESTO.md)*
 
 Borrador. En un sistema operativo con un agente de IA, las aplicaciones dejan de ser pantallas llenas de botones y pasan a ser capacidades que el agente usa en nombre del usuario. Este manifiesto fija los principios de esas aplicaciones, para OSYR y newos y para cualquier sistema que quiera adoptarlos.
 

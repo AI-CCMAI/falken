@@ -10,7 +10,7 @@ Every mail is text written by a stranger, and the model reads it. So, enforced h
 - What the model reads of a mail is cleaned (mail_text): HTML made into its visible text, hidden parts and
   invisible characters dropped, links as their words and their real site, cut at 4,000 characters, and the fixed
   line of outside content at its end. Reading never acts: no receipts, no images, no links opened.
-- Only known addresses receive (decided by Carlos): one the user typed in this conversation (the host gives the
+- Only known addresses receive (decided by the owner): one the user typed in this conversation (the host gives the
   person's words in FALKEN_TYPED), one the user has written to (in Sent, as the server had it) or in the
   contacts file (~/Contacts/contacts.vcf), or the sender of the mail being answered (not of one in Spam or
   Trash). Any other is refused before the question (UNKNOWN_ADDRESS); a name is made an address only from Sent or the contacts (two: AMBIGUOUS).
@@ -22,7 +22,7 @@ Every mail is text written by a stranger, and the model reads it. So, enforced h
   second name (a hard link), 25 MB in all.
 
 Everything else can be undone (a draft, a move, a mark, a saved attachment); sending cannot, and there is no
-delay before a mail leaves (decided by Carlos): the question with the whole mail shown is the guard. Not in this
+delay before a mail leaves (decided by the owner): the question with the whole mail shown is the guard. Not in this
 version: forwarding a mail as it is, deleting for good, several accounts, rules, notices, HTML drawn as a page.
 """
 import email.utils

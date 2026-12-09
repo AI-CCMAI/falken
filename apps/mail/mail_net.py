@@ -71,7 +71,7 @@ NET_ERRORS = (OSError, EOFError, imaplib.IMAP4.error, smtplib.SMTPException)
 TESTING = "/etc/osyr/testing"  # the test system's marker (SECURITY-PLAN F.4): no published image has it
 SYSTEM_PLACES = ("/usr/", "/opt/")  # where an installed Mail runs from
 
-# Providers whose servers are known; Outlook and Hotmail accept only OAuth (MAIL-PLAN 2, decided by Carlos).
+# Providers whose servers are known; Outlook and Hotmail accept only OAuth (MAIL-PLAN 2, decided by the owner).
 PROVIDERS = {
     ("gmail.com", "googlemail.com"): ("imap.gmail.com", 993, "smtp.gmail.com", 465, "ssl", "Gmail: an application "
                                       "password (Google account, Security, 2-Step Verification, App passwords)"),

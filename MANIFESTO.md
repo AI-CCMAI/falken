@@ -1,6 +1,6 @@
 # Falken — Manifesto for agent-native applications
 
-*Draft · October 2026, revised December 2026 · Carlos Carrillo · [Versión en español](MANIFIESTO.md)*
+*Draft · October 2026, revised December 2026 · [Versión en español](MANIFIESTO.md)*
 
 Draft. In an operating system with an AI agent, applications stop being screens full of buttons and become capabilities the agent uses on the user’s behalf. This manifesto sets out the principles of those applications, for OSYR and newos and for any system that wants to adopt them.
 
