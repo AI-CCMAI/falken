@@ -232,8 +232,8 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
 - **Asked, never drawn.** There is no editor to click in: the user says "crop it square", "more light", "black and
   white", "smaller for WhatsApp", "take the location out", and the agent calls `edit` with those words. One
   capability takes them all (`crop`, `rotate`, `straighten`, `flip`, `light`, `contrast`, `saturation`, `auto`,
-  `look`, `blur`, `text`, `size`, `format`, `remove_location`, `start_over`), so that the prompt grows by one tool,
-  not fourteen; several can be asked at once. `compare` puts the photo and its copy side by side in the window
+  `look`, `blur`, `text` (with `text_at` and `text_color`), `size`, `format`, `remove_location`, `start_over`), so that the prompt grows by one tool,
+  not fifteen; several can be asked at once. `compare` puts the photo and its copy side by side in the window
   Photos already has (a document of two parts with pictures). An edit is `modify`, not a view: the host lets only a
   `read` capability open the window, so the answer's hint names `compare`.
 - **The photo is never written.** An edit is a copy beside it, `<name>-edited.<ext>` (in `Pictures/Edited` when the
@@ -246,7 +246,7 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
   percent, a shape (square, 16:9, with a side); "around the face" is refused (no face finder: cropping or
   red-eye by guessing would be wrong too often; red-eye is not offered). Amounts: more, less, a bit, much, a percent;
   "less dark" is more light. Turns: right, left, upside down, degrees; a small angle straightens and trims. Sizes:
-  for mail (1600 px, 500 KB), for WhatsApp (1600 px, 300 KB), pixels, KB or MB, half. English and Spanish first, the
+  for mail (1600 px, 500 KB), for WhatsApp (1600 px, 300 KB), for the web (1280 px, 300 KB), small (1024 px), pixels, KB or MB, half. English and Spanish first, the
   common French and German words.
 - **What the photo says about itself is kept.** The Exif block is copied (date, camera, GPS) and its orientation is
   applied to the pixels (the tag set to 1), so the copy is upright everywhere. GPS goes only when asked
@@ -395,7 +395,7 @@ Built to OSYR's office plan (`docs/OFFICE-PLAN.md` there). Proposed, not yet con
   or a run of them, form included: `## ...` makes a heading), `remove`, `layout`. Every change keeps the file before
   it in `~/Documents/.versions/<name>/`; undo is `revert`. `delete` moves to `~/Documents/.trash` and asks.
 - **Documents from elsewhere are read, never changed.** `.docx`/`.docm` (zip and XML), `.odt` another program wrote
-  (another generator, or elements outside the subset), `.pdf` (pdftotext), `.txt`, and `.doc`/`.rtf` through the
+  (another generator, or elements outside the subset), `.pdf` (pdftotext), `.txt`, `.md`, and `.doc`/`.rtf` through the
   converter; in `~/Documents` and `~/Downloads`. Only visible text reaches the agent: white, tiny, `vanish`/hidden text,
   field codes, deleted tracked text, comments and control characters are dropped and counted; a link is its words
   and its site, never a Markdown link. Macros are never run (the answer says they are there). `new` with `from`
