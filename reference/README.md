@@ -639,8 +639,11 @@ Contacts offers `find`, `list`, `get`, `show`, `add`, `change`, `delete`, `merge
 - **The user chooses the sources.** Nothing is chosen for them: the first time, News proposes a starting set from
   the system's language and region and the agent asks. The catalogue (`news_catalogue.json`, plain data: one more
   entry adds a source) has feeds by country or region, language and topic (general, tech, economy, sport, science);
-  each entry was fetched live on its `checked` date. A source can also be any feed by its address, the feed a page
-  names, or, for a site with no feed, its headlines (marked less reliable). At most 30 sources, 8 sections and 10
+  each entry was fetched live on its `checked` date. A source can also be any feed by its address, or a site by
+  any page's address: News finds the feed the page names (`<link rel="alternate">`, own site only), else the first of
+  the usual paths (`/feed`, `/rss`, `/rss.xml`...); if the site has several feeds they are listed (`could_be`) for the
+  user to choose; for a site with no feed, its headlines (marked less reliable). A name not in the catalogue is
+  answered with a hint to ask for the site's address, never to guess feed addresses. At most 30 sources, 8 sections and 10
   alerts. An address is only one the user gave: never one read in a story or a page (`add` declares
   `falken/address`).
 - **A briefing, told short.** Feeds are fetched in parallel (8 workers, about 15 seconds in all, a feed read is kept
@@ -668,7 +671,8 @@ Contacts offers `find`, `list`, `get`, `show`, `add`, `change`, `delete`, `merge
 - **Network safety** (`news_net.py`): http and https only (https first when no scheme is given), every address a
   server name gives must be public (no loopback, private network or link-local), connection to that address, at most
   4 redirects and never https to http, 2 MB after decompression, expat for RSS, RDF and Atom (no DOCTYPE, no
-  entities), HTML in titles reduced to plain text.
+  entities), HTML in titles reduced to plain text. The Accept header is a usual feed one (rss, atom, xml, `*/*`; sites answer 406 to odd lists), and after a 406
+  the request is repeated once with `*/*`.
 
 ## What Weather and Maps decided (8 Dec 2026)
 

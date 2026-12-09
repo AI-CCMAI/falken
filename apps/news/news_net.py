@@ -39,8 +39,10 @@ import zlib
 from datetime import datetime
 
 USER_AGENT = "osyr-news/1 (RSS reader)"
-ACCEPT = "application/rss+xml, application/atom+xml, application/rdf+xml, application/xml;q=0.9, text/xml;q=0.9, " \
-         "text/html;q=0.5, */*;q=0.1"
+# A usual feed Accept: some news sites answer 406 to unusual lists (the earlier one named rdf and text/html). A page
+# is read with the same header (the "*/*" part covers it); fetch() tries once more with "*/*" after a 406.
+ACCEPT = "application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.8, */*;q=0.5"
+ANY = "*/*"
 MAX_FEED = 2 * 1024 * 1024     # bytes of one feed (or page), after decompression
 MAX_REDIRECTS = 4
 FEED_TIMEOUT = 8.0             # seconds for one feed, all of it
@@ -367,6 +369,7 @@ def fetch(url, deadline=None, timeout=FEED_TIMEOUT, user_agent=None, accept=None
         end = min(end, deadline)
     fake = test_server()
     redirects = 0
+    accept = accept or ACCEPT
     while True:
         scheme, host, port, path = split_url(url)
         left = end - time.monotonic()
@@ -385,7 +388,7 @@ def fetch(url, deadline=None, timeout=FEED_TIMEOUT, user_agent=None, accept=None
                 conn.putrequest("GET", target, skip_host=True, skip_accept_encoding=True)
                 conn.putheader("Host", host if port in (80, 443) else f"{host}:{port}")
                 conn.putheader("User-Agent", user_agent or USER_AGENT)
-                conn.putheader("Accept", accept or ACCEPT)
+                conn.putheader("Accept", accept)
                 conn.putheader("Accept-Encoding", "gzip")
                 conn.putheader("Connection", "close")
                 conn.endheaders()
@@ -402,6 +405,10 @@ def fetch(url, deadline=None, timeout=FEED_TIMEOUT, user_agent=None, accept=None
                         raise NewsError("INSECURE_REDIRECT", "The site sends an encrypted request to an unencrypted "
                                                              "address: not followed.")
                     url = nxt
+                    continue
+                if status == 406 and accept != ANY:
+                    resp.close()
+                    accept = ANY  # (a site that dislikes the list may take anything)
                     continue
                 if status != 200:
                     resp.close()
