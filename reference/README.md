@@ -10,27 +10,41 @@ reference/python/falken/
   picture.py  pictures in that window: scaled by ffmpeg, written as sixel
   mcp.py      JSON-RPC over stdio, written by hand (no MCP SDK)
   result.py   the short answer: the contract of `osyr --json` plus say, undo and view
-apps/
-  notes.json            manifest: name, description and the command that starts the application
-  notes/notes_app.py    Notes: Markdown files in ~/Notes
-  agenda.json           manifest of Agenda
-  agenda/agenda_app.py  Agenda: one iCalendar file, ~/Calendar/agenda.ics
-  photos.json           manifest of Photos
-  photos/photos_app.py  Photos: the photos in ~/Pictures, albums as lists in ~/Pictures/Albums
-  browser.json          manifest of Browser
-  browser/browser_app.py  Browser: cog (WPE WebKit) without automation, read and acted on through a web extension
-  mail.json             manifest of Mail
-  mail/mail_app.py      Mail: one IMAP/SMTP account, a Maildir copy in ~/Mail (mail_net.py, mail_text.py)
-  mail/mail_account.py  the account, set up by the person only (in OSYR: osyr mail account)
-  documents.json        manifest of Documents
-  documents/            Documents: OpenDocument text (.odt) in ~/Documents; docodf.py writes and reads it
-  sheets.json           manifest of Sheets
-  sheets/sheets_app.py  Sheets: OpenDocument spreadsheets (.ods) in ~/Documents (sheets_odf.py, sheets_formula.py)
-  slides.json           manifest of Slides
-  slides/slides_app.py  Slides: presentations as OpenDocument files (.odp) in ~/Documents
+  draw.py     the office's own drawing: a canvas written as SVG, PNG or (with pdf.py) PDF
+  ttf.py      reads the system's TrueType font (widths, outlines) and writes a subset for PDF
+  pdf.py      writes PDF pages from a canvas
+apps/         one manifest `<app>.json` (name, description, the command that starts it) and one folder `<app>/`
 bin/falken-host         launcher from the repository
-tests/                  end-to-end tests over real MCP
+tests/                  end-to-end tests over real MCP; tests/apps/demo is a fixture application
 ```
+
+## The applications
+
+Every application is a manifest in `apps/<app>.json` plus a folder `apps/<app>/` with its `<app>_app.py`. The
+manifest's `description` is what a model reads to choose the application. `bin/falken-host caps APP` lists the
+capabilities that are offered to the agent; each application also has some that are `falken/listed: false`
+(plumbing for undo and the checks), which are not in the tables. Details of each are in its own section below.
+
+| Application | What it is | Where its data is | Capabilities offered |
+| --- | --- | --- | --- |
+| Notes | Markdown notes and lists | `~/Notes` | find, list, get, show, create, add, change, remove, rewrite, rename, delete, restore |
+| Agenda | appointments, reminders, birthdays | `~/Calendar/agenda.ics` | list, find, show, add, birthdays, change, delete |
+| Contacts | people: emails, phones, birthday, address, groups | `~/Contacts/contacts.vcf` | find, list, get, show, add, change, delete, merge, duplicates, import, export |
+| Mail | one IMAP/SMTP account | Maildir copy in `~/Mail` | recent, find, open, draft, send, save, move, check |
+| Browser | a plain web browser (cog) | profile in `~/.local/share/falken/browser` | open, follow, read, find, back, forward, reload, tabs, fill, press, autofill |
+| News | a briefing from feeds the user chose | host's state folder | brief, sources, add, remove, section, open, daily, alert, alerts, unalert, check |
+| Weather | now and the forecast (Open-Meteo) | host's state folder | now, forecast, set_home, home, morning |
+| Maps | places and routes (OpenStreetMap) | host's state folder | lookup, open, route, set_home |
+| Music | the user's songs and playlists | `~/Music` | find, play, control, playing, show, playlist, delete |
+| Videos | plays the user's videos with mpv | `~/Videos`, `~/Downloads`, sticks | find, play, control, playing, show |
+| Photos | photos, albums, edits as copies | `~/Pictures` | find, show, albums, album_add, album_remove, album_delete, edit, compare |
+| Documents | letters and reports (`.odt`) | `~/Documents` | find, read, show, new, add, change, remove, layout, export, delete |
+| Sheets | spreadsheets (`.ods`) with charts | `~/Documents` | find, read, show, new, set, add_rows, remove_rows, sort, total, chart, export, delete |
+| Slides | presentations (`.odp`) | `~/Documents` | find, read, show, new, change, add, remove, move, export, delete |
+| Diagrams | draw.io diagrams made from words | `~/Documents` | find, read, show, new, add, change, remove, export, delete |
+
+There is no Passwords application. The password vault belongs to the operating system (OSYR's `osyr passwords`);
+Browser only asks it to sign in (see "What Browser decided"). The agent never sees a password.
 
 ```sh
 bin/falken-host caps notes
@@ -41,7 +55,7 @@ bin/falken-host undo notes                                                   # t
 bin/falken-host call notes.delete --args '{"note": "shopping"}'              # → CONFIRM_REQUIRED + token
 bin/falken-host call notes.delete --args '{"note": "shopping"}' --confirm TOKEN   # after the user's yes
 bin/falken-host log
-python3 -m unittest discover -s tests
+python3 -m unittest discover -s tests -t tests
 ```
 
 ## Decisions (proposed for v0.1)
@@ -104,6 +118,7 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
 - A short line added next to a list item joins the list (the secretary writes "eggs", the note gets "- eggs"); numbered lists are renumbered.
 - A search answers with the parts where it found the words, under their numbers, and still answers when one word too many was given.
 - Showing and reading are two capabilities (`show`, `get`) that answer with the same parts: a model asked to show a note that only got "it is on the screen" back made up what the note said.
+- `delete` moves a note to the trash and `restore` brings it back (it keeps its id, or says `ID_TAKEN`).
 - Names that are also words of the user's content mislead a small model: a capability called `browse` or a parameter called `list` was chosen for "the shopping list". The list to choose from is what `show` does with no note.
 - `say` and `hint` are in English, as in the `osyr` CLI. How what is said aloud is localised is still open (principle 9).
 
@@ -122,6 +137,7 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
 - **An appointment is named by a short id** (a hash of its UID, the same for every day of a repeating one) or by words of its title; `day` picks one of several, and for a repeating one names the one day meant. Changing one day of a repeating one writes it apart as the standard says (`RECURRENCE-ID`); taking one day out, an `EXDATE`; both in the form of the event's own start, so other programs see them.
 - **Reminders are the event's alarm** (`VALARM`); a whole-day one is counted from 9:00 of its day. Showing them is the host's: the application gives `notices(from, to)` to whoever keeps the clock.
 - **Undo per change.** Each change keeps the events it touched as they were (`~/Calendar/.versions/<stamp>.json`); its undo puts them back, and undoing that is a change too.
+- **Seven capabilities offered**: `list`, `find`, `show`, `add`, `change`, `delete` and `birthdays` (see Contacts).
 - Deleting asks, with what will go said whole ("every day it repeats", or the one day); nothing else asks. Two appointments at the same time are allowed: the answer says so.
 
 ## What Music decided (6 Dec 2026)
@@ -198,8 +214,8 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
   remembered (`~/.cache/falken/photos-last.json`), and `album_add` takes them, all or by number. The window's repeated
   calls do not change them: the window starts the application with `FALKEN_CALLER=view` (a rule for any application
   that remembers what the agent asked last). Showing one photo by number keeps "these" as they were.
-- **Six capabilities offered** (`find`, `show`, `albums`, `album_add`, `album_remove`, `album_delete`), names that
-  are not words of the user's photos. Deleting an album asks and says the photos stay. Every album change keeps the
+- **Six capabilities for looking and albums** (`find`, `show`, `albums`, `album_add`, `album_remove`, `album_delete`;
+  `edit` and `compare` come with editing, below), names that are not words of the user's photos. Deleting an album asks and says the photos stay. Every album change keeps the
   album as it was (`~/Pictures/Albums/.versions`), and undo puts it back.
 - **An index** (`~/.cache/falken/photos-index.json`, by path, size and time of the file) so that thousands are
   listed without reading them again. Hidden folders and links are left out; a photo is a regular file.
@@ -252,24 +268,47 @@ They follow from the rules Carlos set for Falken applications in OSYR that day: 
   cookies in `~/.local/share/falken/browser/cookies.sqlite` and the sites' own storage under `data/` there. Open,
   back, forward and reload go through cog's own remote control (`cogctl`, D-Bus), or from inside the page when that
   is not there. Searches go to DuckDuckGo.
-- **Reading and acting: a WebKit web extension** (OSYR's package `falken-browser-ext`, in C), one Unix socket per page
-  in `$XDG_RUNTIME_DIR/falken/browser` (mode 700, checked by both sides; only the same user is answered). It speaks
-  one JSON object per line (`hello`, `read`, `find`, `item`, `fill`, `press`, `go`, `back`, `forward`, `reload`); its
-  reader runs in an isolated script world, so the page cannot see or change it. It refuses password, one-time-code
-  and card fields and never reads their values. Its protocol is described at the top of `browser_app.py`; the tests
-  use a stand-in (`tests/browser_fake.py`).
-- **Ten capabilities**, the plan's names: `open`, `read`, `find`, `follow`, `back`, `forward`, `reload`, `tabs`
-  (list, switch, close), `fill`, `press`. Reading and moving are `read`; `fill` is `modify` and undo clears the field
-  (only on the same page); `press` is `modify`, `delete`, `send` or `spend` by what the extension says it would do: a
-  form that posts, or goes to another site, is `send`, and its preview names the site, the address and every field and
-  value that goes (passwords as dots); a card field or words that pay make it `spend`; words that delete, `delete`; a
-  search on the same site is a plain press. What is pressed is what was shown: the extension gives a ticket with the
-  preview and presses only if the button, its form and the values are still the same.
+- **Reading and acting: a WebKit web extension** (OSYR's package `falken-browser-ext`, in C). Each page's extension
+  connects to the browser's link (`browser_link.py`, started with the first tab, ends when no tab is left) on one
+  socket, the only thing in `$XDG_RUNTIME_DIR/falken/browser-link`, which cog's sandbox shows read-only. The link
+  knows each page by its process (`SO_PEERCRED`), bound to the tab whose cog started it, so a page can only speak
+  for itself. The application asks the link on a socket in its own folder, `$XDG_RUNTIME_DIR/falken/browser` (mode
+  700, with `tabs.json`), which the sandbox never sees; only the same user is answered. A page speaks one JSON object
+  per line (`hello`, `read`, `find`, `item`, `fill`, `press`, `go`, `back`, `forward`, `reload`, and `login` and
+  `autofill` for the vault only); its reader runs in an isolated script world, so the page cannot see or change it.
+  It refuses password, one-time-code and card fields and never reads their values. The protocol is described at the
+  top of `browser_app.py` and `browser_link.py`; the tests use a stand-in (`tests/browser_fake.py`).
+- **Eleven capabilities**: `open`, `read`, `find`, `follow`, `back`, `forward`, `reload`, `tabs` (list, switch,
+  close), `fill`, `press` and `autofill`. Reading and moving are `read`. `fill` and `press` take their risk from
+  their preview (`falken/risk_by_preview`). `fill` is `modify` when it chooses an option or writes words the user
+  typed in this conversation (`FALKEN_TYPED`), and `send` otherwise, because the page's own script reads what is
+  written at once: the question names the site and the whole text. Undo clears the field (only on the same page).
+  `press` is `modify`, `delete`, `send` or `spend` by what the extension says it would do: a form that posts, or
+  goes to another site, is `send`, and its preview names the site, the address and every field and value that goes
+  (passwords as dots; a form with more fields than a question can show is refused); a card field or words that pay
+  make it `spend`; words that delete, `delete`; a search on the same site is a plain press. What is pressed is what
+  was shown: the extension gives a ticket with the preview and presses only if the button, its form and the values
+  are still the same.
+- **Signing in: the agent never sees a password.** `autofill` only asks the operating system's password vault
+  (OSYR's `osyr-vault`, socket `$XDG_RUNTIME_DIR/osyr/passwords/vault.sock`, or `FALKEN_VAULT_SOCKET`) to do it.
+  The vault asks the page's extension for its sign-in form (the page's origin and a ticket bound to its two
+  fields, main frame only), shows the person the site and user names in a window of its own, waits for the key
+  shown there (the person has 60 seconds) and sends the user name and the password to the extension through the
+  link's control socket, which no page sees. It fills only a page whose origin is exactly the entry's, never an
+  iframe. Back to the agent come only the site, the user name and whether it was filled (`VAULT_LOCKED`,
+  `NO_ENTRY_FOR_SITE`, `NO_LOGIN_FORM` and `CANCELLED` come with a hint for the user). Nothing is sent yet: the
+  agent then calls `press` on the sign-in button, which asks like any other form. A field the vault filled stays
+  secret for the reader even if the page turns it into a text field. The link also keeps every password the vault
+  filled while it lives and replaces each copy of it (whole, or any piece of 4 characters or more) by `[hidden]` in
+  every answer of every page, since a page's script may copy it into a text field or its text. That catches plain
+  copies only, so the operating system also marks every result of the browser after a fill, and asks the link
+  (`exposed`) whether a page of a filled site may be on the screen, so that nothing takes a picture of it for the
+  agent. The link reads the vault's list of fills again when it starts; `forget` empties its own list.
 - **Addresses the user did not type** are the operating system's to ask about (`falken/address`): `open` and
   `follow` have a preview that gives the address and whether a link stays on the same site, computed by the same
   function that opens it. Only `http:` and `https:`; a page that went to another scheme is not read.
-- **Later:** bookmarks (`~/Bookmarks.html`), history (`history.tsv`, kept always), downloads (`~/Downloads`), saved
-  passwords (encrypted with the login password, filled only when the user presses a key in the window), `sign_in`.
+- **Later:** bookmarks (`~/Bookmarks.html`), history (`history.tsv`, kept always) and downloads (`~/Downloads`).
+  None of them exists yet.
 
 ## What Mail decided (7 Dec 2026)
 
@@ -324,9 +363,11 @@ before a mail leaves.
 - **Everything but sending can be undone** and asks nothing: a draft (deleted), a move or a mark (put back,
   found again by the UID it got), a saved attachment (removed if unchanged). `draft`, `save` and
   `move` declare `falken/undo`. No forwarding as it is, no deleting for good (Trash only), no rules.
-- **Seven capabilities offered** (`recent`, `find`, `open`, `draft`, `send`,
-  `save`, `move`; the agent sees them as `mail_recent`…), two for the host (`state` for the checks, `restore` for undo). `open` puts the
-  mail on the screen only with `screen`, so its text is always in the answer to be said.
+- **Eight capabilities offered** (`recent`, `find`, `open`, `draft`, `send`, `save`, `move`, `check`), two for the
+  host (`state` for the checks, `restore` for undo). `open` puts the mail on the screen only with `screen`, so its
+  text is always in the answer to be said. `check` is for when mail does not work: it tries the way to the servers
+  step by step (name, connection, encryption, login, folders, list, sending server) and says how long each took and
+  where it failed, and how far the copy is. It never says a mail, an address or a subject.
 - **Tests without an account:** `tests/mail_fake.py` is a small IMAP server and SMTP sink over TLS on 127.0.0.1
   (a test certificate, trusted through `MAIL_CA_FILE`); it also runs as a program for OSYR's benchmark. The test
   switches (`MAIL_CA_FILE`, `MAIL_ACCOUNT`, `MAIL_DIR`, `CONTACTS_FILE`, `MAIL_TODAY`, `MAIL_SYNC_EVERY`) count
@@ -399,8 +440,8 @@ Built to OSYR's office plan (`docs/OFFICE-PLAN.md` there). Proposed, not yet con
 
 ## What Slides decided (7 Dec 2026)
 
-The office plan is OSYR's `docs/OFFICE-PLAN.md`; Slides is the first of its three applications to be built, and for
-now its ODF code is its own (the shared `apps/office/` library comes when Documents and Sheets are merged).
+The office plan is OSYR's `docs/OFFICE-PLAN.md`; Slides was the first of its three applications to be built. Each of the three keeps its own ODF code (there is no
+shared `apps/office/` library); what they share is the drawing code in `falken/` (see "The office draws for itself").
 
 - **ODF, written by hand.** A presentation is `~/Documents/<id>.odp` (OpenDocument 1.3): `mimetype` first and stored,
   `content.xml`, `styles.xml`, `meta.xml`, the manifest and its pictures, written with `zipfile` from templates with
@@ -589,3 +630,67 @@ Limits, after the review of 8 Dec 2026 (each with its test in `tests/test_office
   from the contact's UID, so repeating it changes nothing and a moved birthday moves its event.
 - **Trace.** `contacts.log` in Falken's state folder (0600, rotated at 256 KB): event, code, seconds and counts
   (people found, added, updated, skipped, the vCard version of an import). Never a name, an address or a number.
+
+Contacts offers `find`, `list`, `get`, `show`, `add`, `change`, `delete`, `merge`, `duplicates`, `import` and
+`export`; `revert` is unlisted.
+
+## What News decided (8 Dec 2026)
+
+- **The user chooses the sources.** Nothing is chosen for them: the first time, News proposes a starting set from
+  the system's language and region and the agent asks. The catalogue (`news_catalogue.json`, plain data: one more
+  entry adds a source) has feeds by country or region, language and topic (general, tech, economy, sport, science);
+  each entry was fetched live on its `checked` date. A source can also be any feed by its address, the feed a page
+  names, or, for a site with no feed, its headlines (marked less reliable). At most 30 sources, 8 sections and 10
+  alerts. An address is only one the user gave: never one read in a story or a page (`add` declares
+  `falken/address`).
+- **A briefing, told short.** Feeds are fetched in parallel (8 workers, about 15 seconds in all, a feed read is kept
+  10 minutes), the same story from several sources is told once, stories older than 36 hours are left out, the
+  newest and most covered come first. Sections group it: General, and "Technology and AI" on by default; a section
+  takes the stories of the user's sources on its topic and the stories of the others whose titles have its words
+  (`section`). Stories are numbered; `brief` with a topic keeps only those about it. In conversation mode, or when the
+  user asks to hear it, OSYR reads the model's answer aloud (`aloud`).
+- **Opening a story is the browser's.** `open` calls the Browser application through the host, so the address
+  goes through the operating system's rule for addresses (`falken/address`): one on the source's own site opens,
+  any other is shown and asked about. News never fetches an article's text, never gets round a paywall, and has no
+  cookies; sign-ins are the browser's alone.
+- **A daily briefing and alerts** run from OSYR's minute timer (`osyr remind agenda`, through `tick()`). `daily`
+  prepares the briefing at a time, with one notice on the screen, never spoken unasked; if the computer was off it
+  is prepared at the next start or wake that day, and it is given at once when the user opens the chat or asks.
+  `alert` words: the sources are checked at most every 45 minutes and new stories with the words raise a notice
+  (`alerts` lists them, `unalert` stops one).
+- **Weather in the briefing:** `weather.morning` puts one line of today's weather at the top, for at most 5 seconds;
+  without an answer the briefing goes on without it.
+- **Undo:** adding or removing sources, sections and the daily time keep the settings as they were (an unlisted
+  `put_back` takes them back). `alert` and `unalert` are plain changes.
+- **Everything is on this computer**, in the host's state folder, never synced. `news.log` has a line per step with
+  codes, counts and seconds, never a headline, an address or the words of an alert. `check` fetches every source now
+  and says, for each, whether it answered, how long it took and how many stories it has.
+- **Network safety** (`news_net.py`): http and https only (https first when no scheme is given), every address a
+  server name gives must be public (no loopback, private network or link-local), connection to that address, at most
+  4 redirects and never https to http, 2 MB after decompression, expat for RSS, RDF and Atom (no DOCTYPE, no
+  entities), HTML in titles reduced to plain text.
+
+## What Weather and Maps decided (8 Dec 2026)
+
+Two small applications over free services that need no key. They share `weather_net.py`, which fetches with News'
+limits (above), a User-Agent of OSYR's own (`OSYR/1`, nothing about the person) and a trace. Tests and the benchmark
+send every request to a small server on 127.0.0.1 (`NEWS_TEST_SERVER`): no network.
+
+- **Weather** (Open-Meteo). `now` and `forecast` (today, tomorrow, a weekday, the weekend, the week or a date; it says
+  whether it will rain), at home or at a place the user names. `set_home` keeps a home place by name (`off` forgets
+  it); `home` says it. With no home place the agent asks which town is home and never guesses; nothing is looked up
+  by IP address. Only the coordinates (rounded to about a kilometre) and the unit names go to the forecast service;
+  the place's name goes only to the geocoding service. Units follow the system's locale (Fahrenheit, mph and inches
+  in the United States; Celsius and mm elsewhere). A forecast is kept 30 minutes, a geocoding answer a day. `morning`
+  adds today's weather to the news briefing.
+- **Maps** (Nominatim for places, OSRM of the FOSSGIS association for routes on foot, by bike and by car).
+  `lookup` gives up to five numbered matches, `route` the distance, the time and a link, `open` shows a place or the
+  last route on openstreetmap.org in the browser, through `browser.open` and the rule for addresses (only
+  `https://www.openstreetmap.org` is ever opened). Nominatim's policy is kept: at most one request a second (across
+  processes), results kept a day, no autocomplete. Only coordinates go to OSRM. The names `lookup` and `open` were
+  chosen so that none is a word of the user's own data (`find` and `show` are).
+- **The home address** is kept only if the user asks (`set_home`), and is looked up or used only for a route they
+  ask from or to home (`from_home`, `to_home`), never by itself.
+- Both are kept on this computer only, in the host's state folder. `weather.log` and `maps.log` have a line per step:
+  fixed step names, counts, seconds and an error's class; never a place, an address, a coordinate or a word the
+  person said. `set_home` has no undo: `off` forgets it.
