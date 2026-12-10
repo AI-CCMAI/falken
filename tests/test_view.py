@@ -8,6 +8,7 @@ import io
 import json
 import os
 import pty
+import re
 import select
 import struct
 import subprocess
@@ -213,6 +214,23 @@ class FrameTest(unittest.TestCase):
         row = next(ln for ln in r if "cannot" in ln)
         self.assertEqual(len(row) - len(row.lstrip()), (60 - 21) // 2)
         self.assertIn("\x1b[2m", view.frame(None, 60, 20, message="x"))
+
+    def test_framed_style_moves_only_the_frame(self):
+        """FALKEN_VIEW_STYLE=framed: status beside the title, dim rules under it and above the footer, keys in
+        bold; the body is where the default frame puts it, and only bold, dim, italic and reverse are used."""
+        plain_rows = self.plain(DOC)
+        framed = view.frame(DOC, 60, 20, plain=True, framed=True)
+        assert_fits(self, framed, 60, 20)
+        r = rows(framed)
+        self.assertTrue(r[1].startswith("     Compra") and r[1].endswith(DOC["status"]))
+        self.assertEqual(r[2].strip(), "─" * 58)
+        self.assertEqual(r[18].strip(), "─" * 58)
+        self.assertEqual(r[3:18], plain_rows[3:18])
+        self.assertNotIn(DOC["status"], r[19])
+        styled = view.frame(DOC, 60, 20, framed=True)
+        self.assertIn("\x1b[1mEsc", styled.replace("\x1b[0m", ""))
+        self.assertEqual(set(re.findall(r"\x1b\[([0-9;]*)m", styled)) - {"0", "1", "2", "3", "7", ""}, set())
+        self.assertEqual(view.frame(DOC, 60, 20, plain=True, framed=False), "\n".join(plain_rows))
 
 
 class RuntimeFolderTest(unittest.TestCase):
