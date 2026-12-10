@@ -420,6 +420,24 @@ class NotesTest(Sandbox):
         self.good("notes.add", note="maleta", text="El vuelo sale a las 7:40 de la T4.")
         self.assertEqual(self.text("maleta").split("\n")[-3:], ["", "El vuelo sale a las 7:40 de la T4.", ""])
 
+    def test_short_lines_given_by_the_agent_are_stored_as_items(self):
+        self.good("notes.create", title="Compra", text="pepinos\npollo\ncarne")
+        self.assertEqual(self.text("compra"), "# Compra\n\n- pepinos\n- pollo\n- carne\n")
+        self.good("notes.create", title="Viaje", text="Salimos el sábado.\nVolvemos el lunes.")
+        self.assertEqual(self.text("viaje"), "# Viaje\n\nSalimos el sábado.\nVolvemos el lunes.\n")
+        self.good("notes.add", note="viaje", text="billetes\nmaleta\npasaportes")
+        self.assertEqual(self.parts("viaje")[-3:], ["- billetes", "- maleta", "- pasaportes"])
+        self.sure("notes.rewrite", note="compra", text="Para hoy\n\nleche\nhuevos")
+        self.assertEqual(self.text("compra"), "# Compra\n\nPara hoy\n\n- leche\n- huevos\n")
+
+    def test_what_the_person_wrote_by_hand_is_not_turned_into_a_list(self):
+        self.write("hand", "# Hand\n\nuno\ndos\ntres\n")
+        self.sure("notes.rewrite", note="hand", text="uno\ndos\ntres\n\ncuatro\ncinco")
+        self.assertEqual(self.text("hand"), "# Hand\n\nuno\ndos\ntres\n\n- cuatro\n- cinco\n")
+        prose = "Esta es una frase larga que alguien ajusto a mano\nen varias lineas para que quepa en pantalla"
+        self.good("notes.create", title="Prosa", text=prose)
+        self.assertEqual(self.text("prosa"), "# Prosa\n\n" + prose + "\n")
+
     def test_a_task_list_and_a_numbered_list_go_on_in_their_own_form(self):
         self.good("notes.create", title="Tareas", text="- [x] llamar al banco\n- [ ] pedir cita")
         self.good("notes.add", note="tareas", text="renovar el DNI")
