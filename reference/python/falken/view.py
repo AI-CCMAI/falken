@@ -987,6 +987,7 @@ def cell_pixels(fd=1):
 
 DA1 = re.compile(rb"\x1b\[\?([\d;]*)c")
 CELL = re.compile(rb"\x1b\[6;(\d+);(\d+)t")
+REGISTERS = re.compile(rb"\x1b\[\?1;(\d+)(?:;(\d+))?S")   # XTSMGRAPHICS: CSI ? 1 ; status ; colours S
 
 
 def read_probe(data):
@@ -995,8 +996,16 @@ def read_probe(data):
     sixel = bool(m) and "4" in m.group(1).decode("ascii").split(";")
     c = CELL.search(data)
     cell = (int(c.group(2)), int(c.group(1))) if c and int(c.group(1)) and int(c.group(2)) else None
-    rest = CELL.sub(b"", DA1.sub(b"", data))
+    rest = REGISTERS.sub(b"", CELL.sub(b"", DA1.sub(b"", data)))
     return sixel, cell, rest
+
+
+def read_registers(data):
+    """The colour registers a terminal said it has (XTSMGRAPHICS, `CSI ? 1 ; 0 ; N S`), or None."""
+    m = REGISTERS.search(data)
+    if not m or m.group(1) != b"0" or not m.group(2) or int(m.group(2)) < 2:
+        return None
+    return int(m.group(2))
 
 
 def wants_pictures():
@@ -1031,6 +1040,7 @@ class Screen:
         self.saved = None
         self.wake_r = self.wake_w = None
         self.cell = (10, 20)   # pixels of a character cell
+        self.colors = picture.COLORS   # colour registers a picture may use
         self.pending = b""     # keys read while asking the terminal
         self.pixels = {}       # (path, size, time, box) -> (w, h, rgb) or None
         self.sixels = {}       # (that, top, rows) -> the sixel text
@@ -1041,7 +1051,8 @@ class Screen:
         cell = cell_pixels()
         sixel = said
         if said is not False and picture.ffmpeg():
-            write_all(1, "\x1b[16t\x1b[c")
+            # (the cell's size, the colour registers, then CSI c, which every terminal answers last)
+            write_all(1, "\x1b[16t\x1b[?1;1;0S\x1b[c")
             data, deadline = b"", time.monotonic() + 0.5
             while time.monotonic() < deadline and not DA1.search(data):
                 ready, _, _ = select.select([0], [], [], max(0.0, deadline - time.monotonic()))
@@ -1051,7 +1062,10 @@ class Screen:
                 if not chunk:
                     break
                 data += chunk
+            registers = read_registers(data)
             asked, told, self.pending = read_probe(data)
+            if registers:
+                self.colors = min(picture.COLORS, registers)
             sixel = asked if said is None else said
             cell = cell or told
         self.viewer.sixel = bool(sixel) and bool(picture.ffmpeg())
@@ -1067,7 +1081,7 @@ class Screen:
             if len(self.pixels) > 32:
                 self.pixels.clear()
                 self.sixels.clear()
-            self.pixels[key] = picture.load(path, box_w, box_h)
+            self.pixels[key] = picture.load(path, box_w, box_h, colors=self.colors)
         return key, self.pixels[key]
 
     def _draw_pictures(self):
@@ -1084,7 +1098,7 @@ class Screen:
                     name = cut(cells_of(os.path.basename(str(path)), DIM), tw)
                     out.append(f"\x1b[{row + 1};{LEFT + 1}H" + render_cells(cells_of("▣ ", DIM) + name, False))
                 continue
-            pw, ph, rgb = px
+            pw, ph, idx, palette = px
             top = first * ch
             rows = min(count * ch, ph - top)
             rows -= rows % 6
@@ -1092,7 +1106,7 @@ class Screen:
                 continue
             skey = (key, top, rows)
             if skey not in self.sixels:
-                self.sixels[skey] = picture.sixel(*picture.crop(pw, ph, rgb, top, rows))
+                self.sixels[skey] = picture.sixel(*picture.crop(pw, ph, idx, top, rows), palette)
             out.append(f"\x1b[{row + 1};{LEFT + 1}H" + self.sixels[skey])
         if out:
             write_all(1, "".join(out))

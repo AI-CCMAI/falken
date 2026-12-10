@@ -1,11 +1,15 @@
 """Pictures in the host's window: a photo scaled by ffmpeg, written as sixel for the terminal (foot shows it).
 
-    pixels = load(path, box_w, box_h)       # (w, h, rgb bytes) or None
-    text = sixel(w, h, rgb)                 # what the terminal is sent
+    pixels = load(path, box_w, box_h)       # (w, h, indices, palette) or None
+    text = sixel(*crop(w, h, indices, top, rows), palette)   # what the terminal is sent
 
-Python's standard library only. ffmpeg (which OSYR's image has) reads the photo and scales it into the box; its
-answer is a PPM (a short header with the size, then the pixels). The colours are brought down to a fixed palette
-(6x6x6 colours and 24 greys) and written in sixel bands of six rows, each colour of a band run-length coded.
+Python's standard library only. ffmpeg (which OSYR's image has) reads the photo, scales it into the box and makes
+the photo's own palette: `palettegen` picks the colours this photo has (up to 256, or fewer when the terminal has
+fewer colour registers) and `paletteuse` dithers it with them (sierra2_4a), so that a sky has no bands. Its answer
+is an 8-bit BMP (the palette, then one byte a pixel). When that cannot be done (an ffmpeg without those filters),
+ffmpeg is asked for plain pixels (PPM) and they are brought down here to a fixed palette (6x6x6 colours and 24
+greys), with no dither. Either way the pixels are written in sixel bands of six rows, each colour of a band
+run-length coded. The palette is made once for the whole picture, so the bands drawn one at a time match.
 
 A photo's name is never put on a command line among words: ffmpeg is started with a list of arguments, reads the
 photo from a file this program opened (`pipe:N`), and is told its format from the file's first bytes, so that no other format
@@ -15,11 +19,14 @@ import os
 import re
 import shutil
 import stat
+import struct
 import subprocess
 
 MAX_FILE = 64 * 1024 * 1024   # bytes: a bigger file is not a photo to show
 TIMEOUT = 15                  # seconds ffmpeg has to read and scale one
 MAX_W, MAX_H = 1600, 1200     # pixels drawn at most, whatever the window
+COLORS = 256                  # colours of a photo's own palette at most (ffmpeg's palettes have 256)
+DITHER = "sierra2_4a"         # how paletteuse spreads the error: fine grain, no worms, fast
 
 # What a photo's first bytes say it is, and the ffmpeg reader for it
 FORMATS = [(b"\xff\xd8\xff", "jpeg_pipe"), (b"\x89PNG\r\n\x1a\n", "png_pipe"), (b"GIF8", "gif_pipe"),
@@ -37,13 +44,15 @@ def kind_of(head):
     return next((fmt for magic, fmt in FORMATS if head.startswith(magic)), None)
 
 
-def load(path, box_w, box_h, timeout=TIMEOUT):
-    """(w, h, rgb) of a photo scaled to fit in box_w x box_h pixels (its shape kept), or None
+def load(path, box_w, box_h, timeout=TIMEOUT, colors=COLORS):
+    """(w, h, indices, palette) of a photo scaled to fit in box_w x box_h pixels (its shape kept): one palette
+    index a pixel, and the palette's (r, g, b) colours, at most `colors` of them (the terminal's registers). None
     when it cannot be: no ffmpeg, not a regular file, a link, a format that is not a picture's."""
     exe = ffmpeg()
     if not exe or not isinstance(path, str) or not os.path.isabs(path) or "\0" in path:
         return None
     box_w, box_h = max(1, min(int(box_w), MAX_W)), max(1, min(int(box_h), MAX_H))
+    colors = max(4, min(int(colors or COLORS), COLORS))
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError:
@@ -56,18 +65,62 @@ def load(path, box_w, box_h, timeout=TIMEOUT):
         fmt = kind_of(head)
         if fmt is None:
             return None
-        cmd = [exe, "-nostdin", "-hide_banner", "-v", "error", "-protocol_whitelist", "pipe",
-               "-f", fmt, "-i", f"pipe:{fd}", "-frames:v", "1",
-               "-vf", f"scale={box_w}:{box_h}:force_original_aspect_ratio=decrease,format=rgb24",
-               "-c:v", "ppm", "-f", "image2pipe", "pipe:1"]
-        try:
-            out = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                 pass_fds=(fd,), timeout=timeout).stdout
-        except (OSError, subprocess.SubprocessError):
-            return None
+        scale = f"scale={box_w}:{box_h}:force_original_aspect_ratio=decrease,format=rgb24"
+        adaptive = (f"{scale},split[a][b];[a]palettegen=max_colors={colors}:reserve_transparent=0[p];"
+                    f"[b][p]paletteuse=dither={DITHER}")
+        got = run(exe, fd, fmt, ["-vf", adaptive, "-c:v", "bmp", "-pix_fmt", "pal8"], timeout)
+        px = read_bmp(got)
+        if px is None and got is not None:   # (an ffmpeg without palettegen: the fixed palette)
+            os.lseek(fd, 0, os.SEEK_SET)
+            rgb = read_ppm(run(exe, fd, fmt, ["-vf", scale, "-c:v", "ppm"], timeout))
+            if rgb is not None:
+                w, h, data = rgb
+                px = (w, h, quantize(data), PALETTE)
     finally:
         os.close(fd)
-    return read_ppm(out)
+    return px
+
+
+def run(exe, fd, fmt, out_args, timeout):
+    """What ffmpeg writes for the first frame of the photo it reads from fd; None when it took too long."""
+    cmd = [exe, "-nostdin", "-hide_banner", "-v", "error", "-protocol_whitelist", "pipe",
+           "-f", fmt, "-i", f"pipe:{fd}", "-frames:v", "1", *out_args, "-f", "image2pipe", "pipe:1"]
+    try:
+        return subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              pass_fds=(fd,), timeout=timeout).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def read_bmp(data):
+    """(w, h, indices, palette) of an 8-bit BMP (ffmpeg's: rows bottom up, each padded to 4 bytes), or None."""
+    if not data or len(data) < 54 or data[:2] != b"BM":
+        return None
+    off, dib = struct.unpack_from("<II", data, 10)
+    w, h, planes, bits, comp = struct.unpack_from("<iiHHI", data, 18)
+    used = struct.unpack_from("<I", data, 46)[0]
+    if bits != 8 or comp != 0 or w < 1 or h == 0 or dib < 40:
+        return None
+    n = used or min(256, (off - 14 - dib) // 4)
+    if not 1 <= n <= 256 or 14 + dib + 4 * n > off:
+        return None
+    raw = data[14 + dib:14 + dib + 4 * n]
+    palette = [(raw[i + 2], raw[i + 1], raw[i]) for i in range(0, 4 * n, 4)]
+    stride = (w + 3) & ~3
+    rows = abs(h)
+    if len(data) < off + stride * rows:
+        return None
+    if stride == w:
+        body = data[off:off + w * rows]
+        if h > 0:
+            body = b"".join(body[i * w:(i + 1) * w] for i in range(rows - 1, -1, -1))
+    else:
+        order = range(rows - 1, -1, -1) if h > 0 else range(rows)
+        body = b"".join(data[off + i * stride:off + i * stride + w] for i in order)
+    top = max(body)
+    if top >= n:
+        return None
+    return w, rows, body, palette[:top + 1]   # (ffmpeg writes 256 entries whatever palettegen chose)
 
 
 PPM = re.compile(rb"P6\s+(\d+)\s+(\d+)\s+255\s")
@@ -84,11 +137,12 @@ def read_ppm(data):
     return w, h, rgb
 
 
-def crop(w, h, rgb, top, rows):
-    """The rows top..top+rows of a picture."""
+def crop(w, h, pixels, top, rows):
+    """The rows top..top+rows of a picture (pixels of one byte, an index, or three, rgb)."""
+    size = max(1, len(pixels) // max(1, w * h))
     top = max(0, min(top, h))
     rows = max(0, min(rows, h - top))
-    return w, rows, rgb[top * w * 3:(top + rows) * w * 3]
+    return w, rows, pixels[top * w * size:(top + rows) * w * size]
 
 
 # --- The palette -----------------------------------------------------------------------------
@@ -164,15 +218,19 @@ def _runs(m):
     return b"!%d%c" % (len(run), run[0])
 
 
-def sixel(w, h, rgb):
+def sixel(w, h, pixels, palette=None):
     """The sixel text of a picture (DCS ... ST): its own palette registers, one band of six rows at a time.
+    pixels: palette indices, or rgb (three bytes a pixel) brought to the fixed palette when no palette is given.
     Pixels of no colour are left as they were (the window's background shows)."""
-    idx = quantize(rgb)
+    if palette is None:
+        idx, palette = quantize(pixels), PALETTE
+    else:
+        idx = pixels
     used = sorted(set(idx))
     out = [f'\x1bP0;1;0q"1;1;{w};{h}']
     for c in used:
-        r, g, b = PALETTE[c]
-        out.append(f"#{c};2;{r * 100 // 255};{g * 100 // 255};{b * 100 // 255}")
+        r, g, b = palette[c]
+        out.append(f"#{c};2;{(r * 100 + 127) // 255};{(g * 100 + 127) // 255};{(b * 100 + 127) // 255}")
     for y in range(0, h, 6):
         rows = [idx[(y + k) * w:(y + k + 1) * w] for k in range(min(6, h - y))]
         colors = set()

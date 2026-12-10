@@ -586,6 +586,7 @@ class PictureTest(unittest.TestCase):
                      "data = os.read(fd, 1 << 20)\n"
                      f"json.dump({{'argv': sys.argv[1:], 'start': data[:3].hex()}}, open({argv_file!r}, 'w'))\n"
                      "sys.stdout.buffer.write(b'P6\\n4 2\\n255\\n' + bytes(24))\n")
+        # (an answer that is not the BMP asked for: the fixed palette, from a second, plain PPM run)
         os.chmod(fake, 0o755)
         photo = os.path.join(tmp.name, "-rf name; with spaces.jpg")
         with open(photo, "wb") as fh:
@@ -593,7 +594,8 @@ class PictureTest(unittest.TestCase):
         old = os.environ.get("FALKEN_FFMPEG")
         os.environ["FALKEN_FFMPEG"] = fake
         try:
-            self.assertEqual(picture.load(photo, 40, 20), (4, 2, bytes(24)))
+            self.assertEqual(picture.load(photo, 40, 20), (4, 2, bytes([picture.quantize(bytes(3))[0]]) * 8,
+                                                           picture.PALETTE))
             with open(argv_file) as fh:
                 got = json.load(fh)
             self.assertEqual(got["start"], "ffd8ff")
@@ -621,9 +623,10 @@ class PictureTest(unittest.TestCase):
         photo = os.path.join(tmp.name, "p.jpg")
         with open(photo, "wb") as fh:
             fh.write(jpeg("2025:08:12 10:00:00"))
-        w, h, rgb = picture.load(photo, 64, 64)
+        w, h, idx, palette = picture.load(photo, 64, 64)
         self.assertEqual((w, h), (64, 32))  # its shape kept
-        self.assertTrue(picture.sixel(w, h, rgb).startswith("\x1bP"))
+        self.assertEqual(len(idx), w * h)
+        self.assertTrue(picture.sixel(w, h, idx, palette).startswith("\x1bP"))
 
     def test_layout_leaves_rows_for_pictures_and_the_viewer_places_them(self):
         doc = {"kind": "document", "title": "Playa", "status": "2 photos",
@@ -652,6 +655,154 @@ class PictureTest(unittest.TestCase):
         self.assertEqual(v.placements()[0], (3, "/p/IMG_0001.jpg", 2, 4, 6))  # only the rows on the screen
         self.assertEqual(view.read_probe(b"\x1b[6;20;10t\x1b[?62;4;22cq"), (True, (10, 20), b"q"))
         self.assertEqual(view.read_probe(b"\x1b[?62;22c"), (False, None, b""))
+        self.assertEqual(view.read_probe(b"\x1b[?1;0;1024S\x1b[?62;4c"), (True, None, b""))
+        self.assertEqual(view.read_registers(b"\x1b[6;20;10t\x1b[?1;0;1024S\x1b[?62;4c"), 1024)
+        self.assertIsNone(view.read_registers(b"\x1b[?1;3;0S\x1b[?62;4c"))  # (an error: not known)
+        self.assertIsNone(view.read_registers(b"\x1b[?62;4c"))
+
+
+def bmp24(w, h, pixel):
+    """A 24-bit BMP of w x h whose (x, y) pixel is pixel(x, y) = (r, g, b): a fixture ffmpeg reads (bmp_pipe)."""
+    stride = (w * 3 + 3) & ~3
+    body = bytearray()
+    for y in range(h - 1, -1, -1):
+        row = bytearray()
+        for x in range(w):
+            r, g, b = pixel(x, y)
+            row += bytes((b, g, r))
+        body += row + bytes(stride - len(row))
+    head = struct.pack("<2sIHHI", b"BM", 54 + len(body), 0, 0, 54)
+    dib = struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0, len(body), 2835, 2835, 0, 0)
+    return head + dib + bytes(body)
+
+
+def gradient(x, y, w=192, h=96):
+    """A sky: dark blue to orange, the picture a fixed palette draws in bands."""
+    t = (x / (w - 1) + y / (h - 1)) / 2
+    return (round(16 + 239 * t), round(48 + 96 * t), round(96 - 32 * t))
+
+
+def shown(text):
+    """The rgb (0..255) of every pixel of a sixel text, read back."""
+    w, h, pal, px = unsixel(text)
+    out = bytearray(w * h * 3)
+    for (x, y), c in px.items():
+        out[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes(round(v * 255 / 100) for v in pal[c])
+    return bytes(out)
+
+
+def rms(a, b, w, h, block=1):
+    """The colour error of b against a (0..255): of each pixel, or of the means of block x block squares
+    (what the eye sees, which a dither keeps)."""
+    total = n = 0
+    for by in range(0, h - block + 1, block):
+        for bx in range(0, w - block + 1, block):
+            for c in range(3):
+                sa = sum(a[((by + j) * w + bx + i) * 3 + c] for j in range(block) for i in range(block))
+                sb = sum(b[((by + j) * w + bx + i) * 3 + c] for j in range(block) for i in range(block))
+                total += ((sa - sb) / block / block) ** 2
+                n += 1
+    return (total / n) ** 0.5
+
+
+class PhotoQualityTest(unittest.TestCase):
+    """The photo's own palette, dithered (ffmpeg's palettegen and paletteuse), and the fixed one as a fallback."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def fixture(self, w, h, pixel, name="sky.bmp"):
+        path = os.path.join(self.tmp.name, name)
+        with open(path, "wb") as fh:
+            fh.write(bmp24(w, h, pixel))
+        return path
+
+    def test_read_bmp_bottom_up_and_padded(self):
+        pal = bytes((0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 0))  # BGRA: red, green, blue
+        rows = [bytes((2, 2, 2, 0)), bytes((0, 1, 0, 0))]       # bottom row first, 3 pixels and a pad byte
+        head = struct.pack("<2sIHHI", b"BM", 0, 0, 0, 54 + 12)
+        dib = struct.pack("<IiiHHIIiiII", 40, 3, 2, 1, 8, 0, 8, 0, 0, 3, 0)
+        w, h, idx, palette = picture.read_bmp(head + dib + pal + b"".join(rows))
+        self.assertEqual((w, h, idx), (3, 2, bytes((0, 1, 0, 2, 2, 2))))
+        self.assertEqual(palette, [(255, 0, 0), (0, 255, 0), (0, 0, 255)])
+        self.assertIsNone(picture.read_bmp(head + dib + pal + rows[0]))  # cut short
+        self.assertIsNone(picture.read_bmp(b"P6\n1 1\n255\n\0\0\0"))
+
+    @unittest.skipUnless(picture.ffmpeg(), "no ffmpeg here")
+    def test_the_photo_has_its_own_palette_dithered(self):
+        w, h = 192, 96
+        path = self.fixture(w, h, gradient)
+        got = picture.load(path, w, h)
+        self.assertEqual(len(got), 4)
+        gw, gh, idx, palette = got
+        self.assertEqual((gw, gh), (w, h))
+        self.assertLessEqual(len(palette), picture.COLORS)
+        fixed = len(set(picture.quantize(bmp_rgb(w, h, gradient))))
+        self.assertGreater(len(set(idx)), 3 * fixed)  # many more colours than the fixed palette finds
+        # a terminal with 16 registers: 16 colours at most, dithered (neighbours differ well inside a band)
+        gw, gh, idx16, pal16 = picture.load(path, w, h, colors=16)
+        self.assertLessEqual(len(pal16), 16)
+        self.assertLessEqual(len(set(idx16)), 16)
+        changes = sum(idx16[y * w + x] != idx16[y * w + x + 1] for y in range(h) for x in range(w - 1))
+        self.assertGreater(changes, 20 * h)  # bands would change colour about 16 times a row
+
+    @unittest.skipUnless(picture.ffmpeg(), "no ffmpeg here")
+    def test_colour_error_on_a_gradient_is_lower_than_the_fixed_palette(self):
+        w, h = 192, 96
+        rgb = bmp_rgb(w, h, gradient)
+        before = shown(picture.sixel(w, h, rgb))                      # the fixed palette
+        gw, gh, idx, palette = picture.load(self.fixture(w, h, gradient), w, h)
+        after = shown(picture.sixel(gw, gh, idx, palette))
+        b1, a1 = rms(rgb, before, w, h), rms(rgb, after, w, h)
+        b4, a4 = rms(rgb, before, w, h, 4), rms(rgb, after, w, h, 4)
+        self.assertLess(a1, b1 / 3, (b1, a1))
+        self.assertLess(a4, 2.0, (b4, a4))   # seen from a little away, the sky as it is
+        self.assertGreater(b4, 5.0)
+
+    @unittest.skipUnless(picture.ffmpeg(), "no ffmpeg here")
+    def test_a_window_full_of_photo_is_fast(self):
+        import time
+        w, h = 1000, 700
+        noise = hashlib.sha256(b"grain").digest() * 4
+
+        def pixel(x, y):
+            r, g, b = gradient(x, y, w, h)
+            n = noise[(x * 7 + y * 13) % len(noise)] % 9 - 4
+            return (max(0, min(255, r + n)), max(0, min(255, g + n)), max(0, min(255, b + n)))
+        path = self.fixture(w, h, pixel)
+        t = time.monotonic()
+        pw, ph, idx, palette = picture.load(path, w, h)
+        for top in range(0, ph - 17, 18):   # as the window draws it: a band of rows at a time
+            picture.sixel(*picture.crop(pw, ph, idx, top, 18), palette)
+        self.assertLess(time.monotonic() - t, 6.0)   # about 0.8 s on the server, 2-3 s on a slow laptop
+
+    def test_without_palettegen_the_fixed_palette(self):
+        fake = os.path.join(self.tmp.name, "ffmpeg")
+        with open(fake, "w") as fh:  # an ffmpeg with no palettegen: that run fails, the plain one answers a PPM
+            fh.write(f"#!{sys.executable}\nimport sys\n"
+                     "if any('palettegen' in a for a in sys.argv):\n"
+                     "    sys.stderr.write('No such filter: palettegen'); sys.exit(1)\n"
+                     "sys.stdout.buffer.write(b'P6\\n2 1\\n255\\n' + bytes((255, 0, 0, 0, 0, 255)))\n")
+        os.chmod(fake, 0o755)
+        photo = os.path.join(self.tmp.name, "p.jpg")
+        with open(photo, "wb") as fh:
+            fh.write(BASE_JPEG)
+        old = os.environ.get("FALKEN_FFMPEG")
+        os.environ["FALKEN_FFMPEG"] = fake
+        try:
+            w, h, idx, palette = picture.load(photo, 40, 20)
+        finally:
+            if old is None:
+                os.environ.pop("FALKEN_FFMPEG", None)
+            else:
+                os.environ["FALKEN_FFMPEG"] = old
+        self.assertIs(palette, picture.PALETTE)
+        self.assertEqual([palette[i] for i in idx], [(255, 0, 0), (0, 0, 255)])
+
+
+def bmp_rgb(w, h, pixel):
+    return b"".join(bytes(pixel(x, y)) for y in range(h) for x in range(w))
 
 
 if __name__ == "__main__":
