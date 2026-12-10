@@ -222,7 +222,14 @@ They follow from the rules the owner set for Falken applications in OSYR that da
 - **Pictures in the view.** A part of a document may carry an `image` (an absolute path). When the terminal shows
   sixel (asked with `CSI c`, or `FALKEN_SIXEL=1`/`0`) and ffmpeg is there (`FALKEN_FFMPEG` names another), the window
   leaves rows for it, ffmpeg scales it into them (it also turns it as its Exif says), and the window writes sixel
-  itself: a fixed palette (6x6x6 and 24 greys), only the rows on the screen. Otherwise the part shows its file's name.
+  itself, only the rows on the screen. Since 10 Dec 2026 each photo has its own palette: ffmpeg's `palettegen` picks
+  up to 256 colours from the photo (fewer when the terminal says it has fewer colour registers, asked with
+  XTSMGRAPHICS `CSI ? 1 ; 1 ; 0 S`; foot has more, but ffmpeg's palettes stop at 256) and `paletteuse` dithers it
+  with them (`sierra2_4a`), so that a sky has no bands; the palette is made once for the whole photo, so the bands
+  of rows drawn one at a time match. Before, a fixed palette (6x6x6 and 24 greys, no dither) made photos look like
+  old 256-colour screens; it is still the fallback when ffmpeg has no `palettegen`. A 12-megapixel JPEG in a
+  1000x700 window takes about 0.8 s on the server (0.4 s before: the palette costs 0.2 s, the dithered sixel 0.15 s
+  more; once drawn, its bands are kept). Otherwise the part shows its file's name.
   ffmpeg gets the photo as a file the window opened (`pipe:N`, no link followed) and the reader its first bytes name
   (`jpeg_pipe`, `png_pipe`...): never the name on a command line, never a format that opens other files. Every other
   view is drawn as before.
