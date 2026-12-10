@@ -12,6 +12,9 @@ pictures (sixel: foot does) and ffmpeg is there, the picture is drawn above the 
 (falken.picture); otherwise the part shows the file's name. FALKEN_SIXEL=0 or 1 says it
 instead of asking the terminal.
 
+FALKEN_VIEW_STYLE=framed draws a rule under the title (with the status beside it) and above the footer, whose keys
+are in bold; the body does not move.
+
 A document with `"paged": true` (the slides of a presentation) shows each part's picture as big as the window, and
 PgDn, Space, Right or l go to the next part, PgUp, h or Left (when there is no back) to the previous one.
 
@@ -36,6 +39,9 @@ import unicodedata
 from . import META_RISK, META_VIEW, host, mcp, picture
 
 POLL = 0.3          # seconds between two calls of the capability
+# FALKEN_VIEW_STYLE=framed: the title's row with the status beside it, dim rules under it and above the footer, the
+# footer's keys in bold (the host's choice, e.g. OSYR's look); otherwise the plain frame. Attributes only, always.
+FRAMED = os.environ.get("FALKEN_VIEW_STYLE") == "framed"
 MARK_SECONDS = 4.0  # how long a changed part stays marked
 ESC_WAIT = 0.05     # a lone ESC with nothing after it for this long is the Escape key
 CANNOT = "This cannot be shown."
@@ -474,9 +480,12 @@ def fit_scroll(scroll, rows, body_h, selected_row=None):
 # --- A frame ---------------------------------------------------------------------------
 
 def frame(view, width_, height, *, numbers=True, scroll=0, selected=0, marked=(), back=False,
-          message=None, plain=False, pictures=0):
+          message=None, plain=False, pictures=0, framed=None):
     """The whole window as one string of exactly `height` lines. With plain=True there are no
-    escape sequences at all. The rows of pictures are left empty (Screen draws them)."""
+    escape sequences at all. The rows of pictures are left empty (Screen draws them).
+    framed (default: FRAMED, FALKEN_VIEW_STYLE=framed): the status beside the title, a dim rule under the
+    title and above the footer, and the keys of the footer in bold; the body is where it always is."""
+    framed = FRAMED if framed is None else framed
     width_, height = max(1, width_), max(1, height)
     view = view if isinstance(view, dict) else None
     is_list = bool(view) and view.get("kind") == "list"
@@ -501,7 +510,19 @@ def frame(view, width_, height, *, numbers=True, scroll=0, selected=0, marked=()
 
     tw = width_ - LEFT - RIGHT
     body_h = body_height(height)
-    rows[1] = pad_to_and(rows[1], LEFT, cut(title, tw))
+    status = " ".join(str(view.get("status") or "").split()) if view else ""
+    head_status = framed and status and width(title) + 3 + text_width(status) <= tw
+    if head_status:
+        st = cells_of(status, DIM)
+        rows[1] = pad_to_and([], LEFT, title)
+        pad_to(rows[1], width_ - RIGHT - width(st))
+        rows[1] += st
+    else:
+        rows[1] = pad_to_and(rows[1], LEFT, cut(title, tw))
+    if framed:
+        rule = [("─", DIM)] * max(0, width_ - 2)
+        rows[2] = [(" ", 0)] + rule
+        rows[height - 2] = [(" ", 0)] + rule
     lines = [] if message else (layout(view, width_, numbers, pictures) if view else [])
     if message:
         text = cut(cells_of(" ".join(message.split()), DIM), width_ - 2)
@@ -532,7 +553,8 @@ def frame(view, width_, height, *, numbers=True, scroll=0, selected=0, marked=()
     hints = ("← back · " if back else "") + ("Enter open" if is_list else "N numbers") + " · Esc close"
     if view is None:
         hints = ("← back · " if back else "") + "Esc close"
-    status = " ".join(str(view.get("status") or "").split()) if view else ""
+    if head_status:
+        status = ""
     hw = text_width(hints)
     start = max(0, width_ - RIGHT - hw)
     foot = []
@@ -542,9 +564,20 @@ def frame(view, width_, height, *, numbers=True, scroll=0, selected=0, marked=()
     pad_to(row, LEFT)
     row.extend(foot)
     pad_to(row, start)
-    row.extend(cut(cells_of(hints, DIM), width_ - RIGHT - start))
+    row.extend(cut(hint_cells(hints) if framed else cells_of(hints, DIM), width_ - RIGHT - start))
     rows[height - 1] = row
     return _join(rows, plain)
+
+
+def hint_cells(hints):
+    """The footer's hints, 'Enter open · Esc close': each key in bold, what it does dim."""
+    out = []
+    for k, part in enumerate(hints.split(" · ")):
+        if k:
+            out += cells_of(" · ", DIM)
+        key, _, what = part.partition(" ")
+        out += cells_of(key, BOLD) + (cells_of(" " + what, DIM) if what else [])
+    return out
 
 
 def pad_to_and(row, col, cells):
