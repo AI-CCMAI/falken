@@ -434,6 +434,27 @@ def like_list(text, neighbour, before=False):
     return "\n".join(out)
 
 
+SHORT_LINE = 40  # a line of a list is a few words; prose wrapped by hand runs longer
+
+
+def as_list(text, keep=()):
+    """Text the agent gives, with several short lines in one block (no blank line between, none ending
+    like a sentence, none with a form of its own): each line is an item, "- ". The view joins the lines
+    of a paragraph, so three lines noted as plain text would show as one. A block already in `keep`
+    (what the note says now) stays as it is."""
+    pieces = re.split(r"(\n[ \t]*\n+)", text)
+    for i in range(0, len(pieces), 2):
+        block = pieces[i]
+        lines = block.strip("\n").split("\n")
+        if len(lines) < 2 or block.strip("\n") in keep:
+            continue
+        if any(not ln.strip() or len(ln.strip()) > SHORT_LINE or ln.rstrip()[-1] in ".,;:!?…"
+               or ITEM.match(ln) or OWN_FORM.match(ln) for ln in lines):
+            continue
+        pieces[i] = "\n".join(f"- {ln.strip()}" for ln in lines)
+    return "".join(pieces)
+
+
 def keep_marker(text, old):
     """A list item rewritten as a plain line is still an item of its list."""
     m = ITEM.match(old)
@@ -701,7 +722,7 @@ def create(title, text=""):
                                         f"notes.add, with note {n['id']}. For a separate note, give another title.",
                         {"id": n["id"], "title": n["name"]})
     note_id = unique_id(title)
-    content = compose(title, text)
+    content = compose(title, as_list(text))
     write_text(note_id, content)
     return ok({"id": note_id, "title": shown(title), "rev": rev_of(content)}, say=f"Note '{shown(title)}' created.",
               undo={"call": "delete", "args": {"note": note_id}})
@@ -730,6 +751,7 @@ def add(note, text, after=None):
         text = like_list(text, parts[at - 1])
     elif at < len(parts):
         text = like_list(text, parts[at], before=True)
+    text = as_list(text)
     new, new_gaps = split_parts(text)
     # A numbered list that counted 1, 2, 3 goes on counting after the change
     anchor = at - 1 if at and list_run(parts, at - 1) else at
@@ -761,7 +783,7 @@ def change(note, part, text):
     if not text.strip():
         return fail("BAD_ARGS", f"The text is empty. To take part {part} out: notes.remove.")
     was = parts[part - 1]
-    new, new_gaps = split_parts(keep_marker(text, was))
+    new, new_gaps = split_parts(keep_marker(text if text == was else as_list(text), was))
     if new == [was]:  # the same text: most times a part that was to be taken out
         return fail("NO_CHANGE", f"Part {part} already says that: nothing was changed. To take the part out: "
                                  "notes.remove.")
@@ -832,6 +854,7 @@ def rewrite(note, text):
         return err
     if not text.strip():  # nothing in it: the note stays, with its title
         text = ""
+    text = as_list(text, keep=split_parts(n["body"])[0])
     return saved(n, body=text, total=len(split_parts(text.strip("\n"))[0]),
                  say=f"Note '{n['name']}' rewritten." if text else f"Note '{n['name']}' left with nothing in it.")
 
