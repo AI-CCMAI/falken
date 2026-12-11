@@ -271,6 +271,78 @@ class SendTest(Sandbox):
         self.assertTrue(sent["confirmed"])
         self.assertNotIn("secret", raw)
 
+    def send_once(self):
+        self.inbox()
+        self.good("mail.recent")
+        os.environ["FALKEN_TYPED"] = "mándale a pedro@example.com que llego tarde"
+        args = {"to": "pedro@example.com", "subject": "Llego tarde", "text": "Llego a las nueve."}
+        r = self.call("mail.send", **args)
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        return self.call("mail.send", r.confirm, **args)
+
+    def test_a_check_that_cannot_finish_leaves_the_send_done_unconfirmed(self):
+        """11 Dec 2026: a sent mail's check did not answer in time and the send became NOT_VERIFIED; the agent said
+        nothing went out (and a retry would have sent it twice). The server's yes is what counts."""
+        from unittest import mock
+        from falken import mcp
+        real = mcp.Client.call_tool
+
+        def slow_check(client, name, arguments, meta=None):
+            if name == "state":
+                raise mcp.RPCError(-32603, "the application did not answer within 30 s")
+            return real(client, name, arguments, meta)
+        with mock.patch.object(mcp.Client, "call_tool", slow_check):
+            done = self.send_once()
+        self.assertTrue(done.ok, host.as_dict(done))
+        self.assertEqual(done.code, "OK")
+        self.assertIsNone(done.verified)
+        self.assertTrue(done.unconfirmed)
+        self.assertIn("Do NOT do it again", done.hint)
+        self.assertTrue(host.as_dict(done)["unconfirmed"])
+        self.assertEqual(len(self.srv.sent), 1)
+        with open(os.environ["FALKEN_AUDIT"], encoding="utf-8") as fh:
+            log = [json.loads(x) for x in fh.read().splitlines()]
+        sent = [e for e in log if e["capability"] == "send" and e["event"] == "call"][-1]
+        self.assertTrue(sent["result"]["ok"])
+        self.assertTrue(sent["unconfirmed"])
+        self.assertIn("not confirmed", host.describe(sent))
+
+    def test_the_send_check_is_the_servers_yes_not_the_copy(self):
+        """The check reads the log of mails sent (the server's acceptance): a Sent copy not there (yet) is no
+        failure, a mail whose answer could not be written down is unknown, never failed."""
+        done = self.send_once()
+        self.assertTrue(done.ok and done.verified, host.as_dict(done))
+        mid = done.data["message_id"]
+        sent_dir = os.path.join(self.home, "Mail", "Sent", "cur")
+        for f in os.listdir(sent_dir):
+            os.remove(os.path.join(sent_dir, f))
+        st = self.good("mail.state", sent=mid)
+        self.assertEqual(st.data["sent"], "sent")
+        self.assertNotIn("unknown", st.data)
+        # Written down as leaving, the server's answer not (the disk failed then): not known
+        with open(os.path.join(net.state_dir(), "sent.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": "x", "day": TODAY, "session": "conv-1", "to": [["", "pedro@example.com"]],
+                                 "subject": "s", "text": "t", "chars": 1, "attachments": [], "mid": "<lost@example.com>",
+                                 "status": "sending"}) + "\n")
+        st = self.good("mail.state", sent="<lost@example.com>")
+        self.assertEqual(st.data["sent"], "sending")
+        self.assertTrue(st.data["unknown"])
+        self.assertIsNone(self.good("mail.state", sent="<never@example.com>").data["sent"])
+
+    def test_state_says_it_does_not_know_when_the_copy_takes_too_long(self):
+        self.inbox()
+        self.good("mail.recent")
+        os.environ["MAIL_STATE_BY"] = "0"
+        try:
+            st = self.good("mail.state", message_id="<not-here@example.com>")
+        finally:
+            os.environ.pop("MAIL_STATE_BY", None)
+        self.assertIsNone(st.data["folder"])
+        self.assertTrue(st.data["unknown"])
+        st = self.good("mail.state", message_id="<not-here@example.com>")
+        self.assertIsNone(st.data["folder"])
+        self.assertNotIn("unknown", st.data)
+
     def test_unknown_addresses_never_reach_the_question(self):
         self.inbox()
         self.good("mail.recent")

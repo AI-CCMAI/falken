@@ -13,6 +13,7 @@ class Result:
     def __init__(self, ok=True, code="OK", data=None, hint=None, say=None, undo=None, view=None):
         self.confirm = None   # token, when the action waits for the user's yes (set by the host)
         self.verified = None  # outcome of the postcondition (set by the host)
+        self.unconfirmed = False  # done, but its check could not be completed (set by the host): not to be repeated
         self.ok = ok
         self.code = code
         self.data = data if data is not None else {}

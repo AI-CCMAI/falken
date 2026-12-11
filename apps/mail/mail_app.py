@@ -425,7 +425,11 @@ def find_again(ref):
     return None
 
 
-def by_mid(mid, roles=net.ROLES):
+def by_mid(mid, roles=net.ROLES, deadline=None):
+    """The mail with this Message-ID in the copy, or None. With a deadline (time.monotonic()) a search that has to read
+    folders whole stops there, and CUT says where (None found then means: not known)."""
+    if deadline is not None:
+        CUT["role"] = None
     idx = net.load_index()
     for role in roles:  # (the index knows the copy's mails by their Message-ID: no folder read whole)
         key = net.key_of(idx, role, mid)
@@ -433,10 +437,20 @@ def by_mid(mid, roles=net.ROLES):
         if h and h["mid"] == mid:
             return h
     for role in roles:
-        for h in mails_of(role):
+        for h in mails_of(role, deadline):
             if h["mid"] == mid:
                 return h
+        if deadline is not None and CUT["role"]:
+            return None
     return None
+
+
+def state_by():
+    """Seconds a check (state) may read the copy: it answers before the host's 30 s, saying it does not know."""
+    try:
+        return float(os.environ.get("MAIL_STATE_BY") or 20)
+    except ValueError:
+        return 20.0
 
 
 def recall():
@@ -1243,12 +1257,23 @@ def cap_open(number=None, words=None, screen=False):
     params={"message_id": {"type": "string"}, "ids": {"type": "array", "items": {"type": "string"}},
             "files": {"type": "array", "items": {"type": "string"}},
             "look_in": {"type": "object", "description": "for each id, the folder to look in first (mails can share "
-                                                         "a Message-ID)"}})
-def state(message_id=None, ids=None, files=None, look_in=None):
+                                                         "a Message-ID)"},
+            "first": {"type": "string", "description": "the folder to look in first for message_id"},
+            "sent": {"type": "string", "description": "a Message-ID: what the log of mails sent says of it"}})
+def state(message_id=None, ids=None, files=None, look_in=None, first=None, sent=None):
     data = {}
+    if sent:
+        # The log of mails sent: "sent" is written only once the mail server accepted the mail (its answer kept)
+        marks = [e for e in sent_log() if e.get("mid") == sent]
+        data["sent"] = marks[-1]["status"] if marks else None
+        if data["sent"] == "sending":
+            data["unknown"] = True  # (the server's answer could not be written down: not known, not failed)
     if message_id:
-        h = by_mid(message_id)
+        roles = ((first,) if first in net.ROLES else ()) + tuple(r for r in net.ROLES if r != first)
+        h = by_mid(message_id, roles, time.monotonic() + state_by())
         data["folder"] = h["folder"] if h else None
+        if h is None and CUT["role"]:
+            data["unknown"] = True  # (the copy is too big to be read whole in time: not known, not missing)
     if ids is not None:
         where, seen = {}, {}
         look_in = look_in if isinstance(look_in, dict) else {}
@@ -1313,8 +1338,10 @@ SEND_PARAMS = {"to": TO, "cc": {**TO, "description": "who gets a copy (same rule
     description="send a mail: a new one, an answer (reply) or a draft, with files if the user wants; the user is "
                 "asked with the whole mail shown. To change it before sending, call it again with the new text",
     params=SEND_PARAMS, preview=preview_send,
-    postcondition={"call": "state", "args": {"message_id": "$result.data.message_id"},
-                   "expect": {"ok": True, "data": {"folder": "Sent"}}})
+    # The check is the log of mails sent: the mail server's acceptance, written down. (The copy's Sent folder is not:
+    # finding one mail there could take longer than the host waits, and a "not confirmed" send is repeated.)
+    postcondition={"call": "state", "args": {"sent": "$result.data.message_id"},
+                   "expect": {"ok": True, "data": {"sent": "sent"}}})
 def cap_send(**args):
     mail, err = prepare(**without_sizes(args))
     if err:
@@ -1384,7 +1411,7 @@ def cap_send(**args):
 
 
 def draft_postcondition():
-    return {"call": "state", "args": {"message_id": "$result.data.message_id"},
+    return {"call": "state", "args": {"message_id": "$result.data.message_id", "first": "Drafts"},
             "expect": {"ok": True, "data": {"folder": "Drafts"}}}
 
 
