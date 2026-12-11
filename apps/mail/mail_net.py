@@ -1473,6 +1473,7 @@ def key_of(idx, role, mid):
 def send(acc, msg, recipients):
     """Sends one mail; returns the server's answer ("250 ok: queued as …"). Nothing is retried later."""
     s = smtp_login(acc)
+    given = False  # the mail's bytes were being given to the server (after its 354): from here it may have left
     try:
         data = msg.as_bytes(policy=email.policy.SMTP)
         code, resp = s.mail(acc["address"])
@@ -1486,11 +1487,18 @@ def send(acc, msg, recipients):
         if refused:
             s.rset()
             raise MailError("SEND_REFUSED", "The mail server refused " + ", ".join(refused) + ": nothing was sent.")
+        given = True
         code, resp = s.data(data)
         if code != 250:
             raise MailError("SEND_REFUSED", f"The mail server did not take the mail ({code}): it was not sent.")
         return f"{code} {resp.decode('utf-8', 'replace')[:120]}"
+    except smtplib.SMTPDataError as e:  # (raised only when the server does not answer DATA with 354: nothing given)
+        raise MailError("SEND_REFUSED", f"The mail server did not take the mail ({e.smtp_code}): it was not "
+                                        "sent.") from None
     except (OSError, smtplib.SMTPException) as e:
+        if not given:  # (broken before the mail was given: surely not sent)
+            raise MailError("NOT_SENT", f"The connection to the mail server broke before the mail was given to it "
+                                        f"({type(e).__name__}): it was not sent. Tell the user.") from None
         raise MailError("SEND_FAILED", f"The mail could not be sent ({type(e).__name__}); it may not have left. "
                                        "Tell the user; do not send it again without asking.") from None
     finally:

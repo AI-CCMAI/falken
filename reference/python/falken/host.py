@@ -333,9 +333,9 @@ def _structured(res):
 
 
 def verify(client, tools, post, args, body):
-    """Runs the postcondition's check. Returns True, False, or None when the check could not be completed (it did
-    not answer in time, the application broke, or the check itself says {"data": {"unknown": true}}): an action the
-    application reported done is then done but not confirmed, never a failure (a send would be repeated)."""
+    """Runs the postcondition's check. Returns True, False, or None when the check could not run (it did not answer
+    in time, or the application broke): an action the application reported done is then done but not confirmed,
+    never a failure (a mail the server took would be sent again). What a check answers is never None."""
     check = tools.get(post.get("call"))
     if check is None or (check.get("_meta") or {}).get(META_RISK) != "read":
         return False  # only read capabilities may verify
@@ -346,15 +346,22 @@ def verify(client, tools, post, args, body):
         out = _structured(client.call_tool(post["call"], check_args))
     except mcp.RPCError:
         return None
-    if matches(out, expect):
-        return True
-    if isinstance(out.get("data"), dict) and out["data"].get("unknown") is True:
-        return None
-    return False
+    return matches(out, expect)
 
 
-UNCONFIRMED_HINT = ("It was done (the application reported success), but the check of it could not be completed: "
-                    "tell the user it was done and not confirmed. Do NOT do it again.")
+def unconfirmed_hint(risk):
+    if risk == "send":
+        return ("It was sent (the application reported success), but it could not be confirmed: tell the user it "
+                "was sent, not confirmed. Do NOT send it again.")
+    return ("The application reported it done, but it could not be confirmed: tell the user, and check before "
+            "repeating it.")
+
+
+def not_verified_hint(risk):
+    if risk == "send":
+        return ("The application reported it sent but the check failed: it may have gone out. Tell the user; do NOT "
+                "send it again without asking them.")
+    return "The application reported success but the check failed; tell the user."
 
 
 # --- Views -------------------------------------------------------------------------
@@ -727,10 +734,10 @@ def _call(client, app_name, cap_name, args, token, request, views=True, undoes=N
     r.verified = verified
     if verified is False:
         r.ok, r.code = False, "NOT_VERIFIED"
-        r.hint = "The application reported success but the check failed; tell the user."
+        r.hint = not_verified_hint(risk)
     elif unconfirmed and r.ok:
         r.unconfirmed = True
-        r.hint = UNCONFIRMED_HINT + (" " + r.hint if r.hint else "")
+        r.hint = unconfirmed_hint(risk) + (" " + r.hint if r.hint else "")
     return r
 
 

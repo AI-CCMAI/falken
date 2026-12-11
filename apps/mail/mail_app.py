@@ -641,10 +641,20 @@ def sent_log_path():
     return os.path.join(net.state_dir(), "sent.jsonl")
 
 
-def sent_log():
+class SentLogUnreadable(Exception):
+    """The log of mails sent is there but cannot be read: what it says is not known."""
+
+
+def sent_log(strict=False):
+    """The mails sent, each attempt once with its status: "sending" (written before it leaves; no answer written
+    after), "sent" (the server's 250) or "failed". Unreadable: [] (SentLogUnreadable with strict)."""
     try:
         lines = net.read_private(sent_log_path()).decode("utf-8").splitlines()
+    except FileNotFoundError:
+        return []
     except (OSError, UnicodeDecodeError):
+        if strict:
+            raise SentLogUnreadable() from None
         return []
     out = []
     for ln in lines:
@@ -654,14 +664,17 @@ def sent_log():
             continue
         if isinstance(e, dict):
             out.append(e)
-    # A mail is written down before it is sent ("sending"), then marked "sent" or "failed" by a line of its own
-    # (older logs have only the line of a mail sent)
-    marks = {e.get("mid"): e.get("status") for e in out if "to" not in e and e.get("status") in ("sent", "failed")}
-    attempts = []
+    # A mail is written down before it is sent ("sending"), then marked "sent" or "failed" by a line of its own,
+    # which belongs to the latest attempt with that Message-ID before it (a draft sent again keeps its Message-ID:
+    # a failed first try does not mark the second). Older logs have only the line of a mail sent.
+    attempts, latest = [], {}
     for e in out:
         if "to" in e:
-            e = dict(e, status=marks.get(e.get("mid"), e.get("status") or "sent"))
+            e = dict(e, status=e.get("status") or "sent")
             attempts.append(e)
+            latest[e.get("mid")] = e
+        elif e.get("status") in ("sent", "failed") and e.get("mid") in latest:
+            latest.pop(e.get("mid"))["status"] = e["status"]
     return attempts
 
 
@@ -1264,10 +1277,13 @@ def state(message_id=None, ids=None, files=None, look_in=None, first=None, sent=
     data = {}
     if sent:
         # The log of mails sent: "sent" is written only once the mail server accepted the mail (its answer kept)
-        marks = [e for e in sent_log() if e.get("mid") == sent]
-        data["sent"] = marks[-1]["status"] if marks else None
-        if data["sent"] == "sending":
-            data["unknown"] = True  # (the server's answer could not be written down: not known, not failed)
+        try:
+            marks = [e for e in sent_log(strict=True) if e.get("mid") == sent]
+            data["sent"] = marks[-1]["status"] if marks else None
+            if data["sent"] == "sending":
+                data["unknown"] = True  # (the server's answer could not be written down: not known, not failed)
+        except SentLogUnreadable:
+            data["sent"], data["unknown"] = None, True  # (the log cannot be read now: not known, not failed)
     if message_id:
         roles = ((first,) if first in net.ROLES else ()) + tuple(r for r in net.ROLES if r != first)
         h = by_mid(message_id, roles, time.monotonic() + state_by())
