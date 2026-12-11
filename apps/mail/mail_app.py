@@ -1128,6 +1128,45 @@ UNREAD_DAYS = 3
 UNREAD_NAMED = 5
 
 
+def unread_since(role, idx, since, deadline):
+    """The unread mails of a folder of the copy that arrived since `since` (seconds), newest first. When a mail
+    arrived is the server's INTERNALDATE kept in the index ("arrived"), not its Date header, which the sender wrote;
+    a mail copied before that was kept falls back on its Date. A time in the future counts as now."""
+    try:
+        net.maildir(role)
+        files = net.local_files(role)
+    except OSError:
+        return []
+    arrived = {e.get("key"): e.get("arrived") for e in ((idx.get("folders") or {}).get(role) or {}).get("uids", {}).values()
+               if isinstance(e, dict)}
+    dated = None
+    now_ts = time.time()
+    when = {}
+    for k in files:
+        t = arrived.get(k)
+        if not isinstance(t, (int, float)):
+            if dated is None:
+                dated_keys(role, files)  # (the Date of each mail, cached by key)
+                dated = net.load_json(dates_path(role), {})
+                dated = dated if isinstance(dated, dict) else {}
+            t = dated.get(k)
+        if isinstance(t, (int, float)):
+            when[k] = min(t, now_ts)
+    out = []
+    for k in sorted((k for k, t in when.items() if t >= since), key=lambda k: when[k], reverse=True):
+        if time.monotonic() > deadline:
+            break
+        if "S" in files[k][1]:
+            continue
+        try:
+            h = header_of(role, k, net.read_private(files[k][0]), files[k][1])
+        except Exception:  # noqa: BLE001 — one mail Mail cannot read is left out, never the list
+            h = None
+        if h and not h["seen"]:
+            out.append(h)
+    return out
+
+
 @app.capability(
     risk="read", idempotent=True, network=True, listed=False, name="unread",
     description="the unread mails of the Inbox from the last days, the important ones first and named (flagged on "
@@ -1145,13 +1184,7 @@ def cap_unread(days=None, count=None):
     idx, note = refresh(first=("Inbox",))
     since = datetime.combine(today(), datetime.min.time()) - timedelta(days=max(1, min(int(days or UNREAD_DAYS), 14)) - 1)
     named = max(1, min(int(count or UNREAD_NAMED), 10))
-    deadline = time.monotonic() + 10
-    unread = []
-    for h in mails_of("Inbox", deadline):
-        if h["date"] is not None and h["date"] < since:
-            break  # (newest first: the rest are older)
-        if not h["seen"]:
-            unread.append(h)
+    unread = unread_since("Inbox", idx, since.timestamp(), time.monotonic() + 10)
     if not net.has_account() and not unread:
         return fail("NO_ACCOUNT", NO_ACCOUNT)
     if note and not unread:

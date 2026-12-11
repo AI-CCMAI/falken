@@ -220,6 +220,24 @@ class UnreadTest(Sandbox):
         self.assertEqual([m["subject"] for m in r.data["important"]], ["Reserva confirmada"])
         self.assertEqual(r.data["others"], 1)
 
+    def test_arrival_time_not_the_date_header(self):
+        """The window and the order are the server's arrival time (INTERNALDATE): a sender cannot make an old mail
+        new, or keep theirs at the top, with a Date of their choosing; a Date in the future counts as now."""
+        import email.utils as eu
+        self.world()
+        old = eu.parsedate_to_datetime("Sun, 01 Nov 2026 09:00:00 +0100").timestamp()
+        self.srv.put("INBOX", mail("Juan Pérez <juan@example.com>", "ana@example.com", "Fecha falsa", "x",
+                                   mid="<juan3@example.com>", date="Mon, 07 Dec 2026 07:00:00 +0100"), date=old)
+        arrived = eu.parsedate_to_datetime("Sun, 06 Dec 2026 08:00:00 +0100").timestamp()
+        self.srv.put("INBOX", mail("María López <maria@example.com>", "ana@example.com", "Del futuro", "x",
+                                   mid="<maria2@example.com>", date="Fri, 01 Jan 2100 00:00:00 +0100"), date=arrived)
+        r = self.good("mail.unread", days=7)
+        subjects = [m["subject"] for m in r.data["important"]]
+        self.assertNotIn("Fecha falsa", subjects)
+        self.assertEqual(subjects, ["Reserva confirmada", "Billetes", "Del futuro", "Cena del sábado"])
+        entries = net.load_index()["folders"]["Inbox"]["uids"].values()
+        self.assertTrue(all(isinstance(e.get("arrived"), int) for e in entries))
+
     def test_a_flag_set_later_on_the_server_reaches_the_copy(self):
         self.world()
         self.good("mail.unread", days=7)

@@ -798,10 +798,24 @@ def select(conn, name, readonly):
 FETCH_RE = re.compile(rb"UID (\d+)")
 FLAGS_RE = re.compile(rb"FLAGS \(([^)]*)\)")
 SIZE_RE = re.compile(rb"RFC822\.SIZE (\d+)")
+INTERNALDATE_RE = re.compile(rb'INTERNALDATE "[^"]+"')
+
+
+def arrival_of(head):
+    """The server's arrival time of a mail (its INTERNALDATE), seconds since the epoch, or None. Not the Date header,
+    which whoever wrote the mail chose."""
+    m = INTERNALDATE_RE.search(head)
+    if not m:
+        return None
+    try:
+        t = imaplib.Internaldate2tuple(m.group(0))
+        return time.mktime(t) if t else None
+    except (ValueError, OverflowError, TypeError):
+        return None
 
 
 def fetch(conn, uids, items):
-    """{uid: {"flags": set, "size": int, "data": bytes or None}} of a UID FETCH."""
+    """{uid: {"flags": set, "size": int, "data": bytes or None, "arrived": seconds or None}} of a UID FETCH."""
     out = {}
     for i in range(0, len(uids), 200):
         chunk = ",".join(str(u) for u in uids[i:i + 200])
@@ -818,7 +832,7 @@ def fetch(conn, uids, items):
             fl = FLAGS_RE.search(head)
             sz = SIZE_RE.search(head)
             out[int(m.group(1))] = {"flags": set(fl.group(1).decode().split()) if fl else set(),
-                                    "size": int(sz.group(1)) if sz else 0, "data": body}
+                                    "size": int(sz.group(1)) if sz else 0, "data": body, "arrived": arrival_of(head)}
     return out
 
 
@@ -1210,7 +1224,7 @@ def sync_folder(conn, idx, role, name, quick=False, deadline=None, save=None, at
         big = [u for u in chunk if u not in ws]
         if big:  # the big ones by their header first (cheap), so that the newest are all listed at once
             with step("headers", role) as s:
-                got = fetch(conn, big, "(UID FLAGS BODY.PEEK[HEADER])")
+                got = fetch(conn, big, "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER])")
                 s.n = len(big)
             for u in big:
                 keep_new(idx, role, validity, known, u, got.get(u),
@@ -1221,7 +1235,7 @@ def sync_folder(conn, idx, role, name, quick=False, deadline=None, save=None, at
             if out_of_time():
                 stop("fetch")
             with step("fetch", role, quiet=True) as s:
-                got = fetch(conn, batch, "(UID FLAGS BODY.PEEK[])")
+                got = fetch(conn, batch, "(UID FLAGS INTERNALDATE BODY.PEEK[])")
                 s.n = len(batch)
                 s.extra = {"bytes": sum(sizes.get(u, {}).get("size", 0) for u in batch)}
             for u in batch:
@@ -1247,7 +1261,7 @@ def sync_folder(conn, idx, role, name, quick=False, deadline=None, save=None, at
             if out_of_time():
                 stop("whole")
             with step("whole", role, quiet=True) as s:
-                got = fetch(conn, batch, "(UID FLAGS BODY.PEEK[])")
+                got = fetch(conn, batch, "(UID FLAGS INTERNALDATE BODY.PEEK[])")
                 s.n = len(batch)
             here = local_files(role)
             for u in batch:
@@ -1380,6 +1394,8 @@ def keep_new(idx, role, validity, known, u, g, partial):
     entry = entry_of(role, key, data)
     if partial:
         entry["partial"] = partial
+    if g.get("arrived"):
+        entry["arrived"] = int(g["arrived"])  # (the server's arrival time: mail.unread's window and order)
     known[str(u)] = entry
 
 
