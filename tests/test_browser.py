@@ -108,7 +108,11 @@ class ProfileTest(Sandbox):
             client.close()
         # The names the benchmark's families use: those of the plan (docs/BROWSER-PLAN.md in OSYR)
         self.assertEqual(set(tools), {"open", "read", "find", "follow", "back", "forward", "reload", "tabs", "fill",
-                                      "press", "autofill"})
+                                      "press", "autofill", "bookmark", "bookmarks", "history", "unbookmark"})
+        self.assertEqual(tools["bookmark"]["_meta"]["falken/risk"], "create")
+        for name in ("bookmarks", "history"):
+            self.assertEqual(tools[name]["_meta"]["falken/risk"], "read", name)
+        self.assertFalse(tools["unbookmark"]["_meta"].get("falken/listed", True))
         self.assertEqual(tools["autofill"]["_meta"]["falken/risk"], "modify")
         for name in ("open", "read", "find", "follow", "back", "forward", "reload", "tabs"):
             self.assertEqual(tools[name]["_meta"]["falken/risk"], "read", name)
@@ -641,6 +645,43 @@ class BrowserTest(Sandbox):
         self.assertEqual(self.call("browser.read").code, "BROWSER_NOT_OPEN")
         self.assertNotIn(".sock", " ".join(f for f in os.listdir(os.path.join(self.env["XDG_RUNTIME_DIR"], "falken",
                                                                                 "browser")) if f != "control.sock"))
+
+    def test_bookmark_the_page_on_show_and_undo(self):
+        self.open_shop()
+        r = self.good("browser.bookmark")
+        self.assertEqual(r.data["url"], "https://shop.example")
+        self.assertEqual(r.undo, {"call": "unbookmark", "args": {"url": "https://shop.example"}})
+        path = os.path.join(self.env["HOME"], "Bookmarks.html")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertTrue(text.startswith("<!DOCTYPE NETSCAPE-Bookmark-file-1>"))
+        self.assertIn('HREF="https://shop.example"', text)
+        self.assertIn(">Shop</A>", text)
+        self.assertTrue(self.good("browser.bookmark").data["already"])
+        self.good("browser.bookmark", url="https://news.example/a?x=1&y=<2>", title="News <b>& more</b>")
+        r = self.good("browser.bookmarks", words="news")
+        self.assertEqual(r.data["bookmarks"], [{"title": "News <b>& more</b>", "url": "https://news.example/a?x=1&y=<2>"}])
+        self.assertEqual(self.good("browser.bookmarks").data["total"], 2)
+        self.assertEqual(self.call("browser.bookmark", url="file:///etc/passwd").code, "BAD_ADDRESS")
+        r = host.undo("browser", request="test")
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertEqual([b["url"] for b in self.good("browser.bookmarks").data["bookmarks"]], ["https://shop.example"])
+
+    def test_the_history_keeps_what_the_browser_showed(self):
+        path = os.path.join(self.env["XDG_DATA_HOME"], "falken", "browser", "history.tsv")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("2025-11-28T19:40:00\tLemon cake - Maria's kitchen\thttps://recipes.example/lemon-cake\n")
+        self.assertEqual(self.good("browser.history").data["total"], 1)
+        self.open_shop()
+        r = self.good("browser.history")
+        self.assertEqual([p["url"] for p in r.data["pages"]], ["https://shop.example", "https://recipes.example/lemon-cake"])
+        r = self.good("browser.history", words="the lemon cake recipe")
+        self.assertEqual([p["title"] for p in r.data["pages"]], ["Lemon cake - Maria's kitchen"])
+        r = self.good("browser.history", words="tarta")
+        self.assertEqual(r.data["total"], 0)
+        self.assertIn("browser.bookmarks", r.hint)
+
 
     def test_no_screen_and_unsafe_folders(self):
         os.environ.pop("WAYLAND_DISPLAY")

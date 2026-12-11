@@ -44,6 +44,7 @@ refused (the person presses it in the window). Writing in a field is as risky as
 page's site (its own script reads it at once): it is `send`, asked with the site and the whole text, unless the text
 is words the person typed in this conversation (FALKEN_TYPED, given by the host), or it chooses an option.
 """
+import html as html_mod
 import json
 import os
 import re
@@ -541,6 +542,8 @@ def page_result(v, extra_say=None):
                     "button with browser.press.")
     if any(it.get("sensitive") for it in items):
         hint.append("Fields marked 'typed by the user' are theirs to type in the window: tell them so.")
+    if extra_say is None:
+        remember(url, data["title"])
     say = f"{data['title'] or data['site'] or 'The page'} is open." if extra_say is None else extra_say
     return ok(data, say=say, hint=" ".join(hint) or None)
 
@@ -804,6 +807,173 @@ def tabs(switch=None, close=None):
     say = {"switch": f"Now on tab {tab}: {now['title'] if now else ''}.", "close": f"Tab {tab} closed."}.get(
         action, f"{len(listed)} tab{'s' if len(listed) != 1 else ''} open.")
     return ok({"tabs": listed}, say=say)
+
+
+# --- Bookmarks and history: plain files of the person's, in formats other browsers read -------------------------
+
+HISTORY_MAX = 5000   # lines kept in the history (the oldest go first)
+FOUND_MAX = 10       # pages a bookmarks or history answer names
+BOOKMARK = re.compile(r'<DT><A HREF="([^"]*)"(?: ADD_DATE="(\d*)")?[^>]*>(.*?)</A>', re.I)
+
+
+def bookmarks_path():
+    """~/Bookmarks.html: the Netscape bookmark file that Firefox and Chrome import."""
+    return os.path.expanduser("~/Bookmarks.html")
+
+
+def history_path():
+    return os.path.join(data_dir(), "history.tsv")
+
+
+def plain(text, n=200):
+    return shown(html_mod.unescape(re.sub(r"<[^>]*>", "", str(text or ""))), n)
+
+
+def load_bookmarks():
+    try:
+        with open(bookmarks_path(), encoding="utf-8", errors="replace") as f:
+            text = f.read(LINE_MAX)
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        raise BrowserError("BOOKMARKS_UNREADABLE", "The bookmarks file could not be read.", {"error": str(e)})
+    return [{"url": html_mod.unescape(u), "added": int(d or 0), "title": plain(t)} for u, d, t in BOOKMARK.findall(text)]
+
+
+def save_bookmarks(marks):
+    lines = ["<!DOCTYPE NETSCAPE-Bookmark-file-1>",
+             '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
+             "<TITLE>Bookmarks</TITLE>", "<H1>Bookmarks</H1>", "<DL><p>"]
+    for m in marks:
+        lines.append(f'    <DT><A HREF="{html_mod.escape(m["url"], quote=True)}" ADD_DATE="{int(m.get("added") or 0)}">'
+                     f'{html_mod.escape(m.get("title") or m["url"], quote=False)}</A>')
+    lines.append("</DL><p>")
+    path = bookmarks_path()
+    if os.path.islink(path):
+        raise BrowserError("BOOKMARKS_UNSAFE", "~/Bookmarks.html is a link: the browser does not write through it.")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)
+
+
+def remember(url, title):
+    """One line of the history for a page the browser showed: when, title, address (tab-separated)."""
+    if not url or url == "about:blank" or not url.lower().startswith(WEB_SCHEMES):
+        return
+    try:
+        path = history_path()
+        private_dir(os.path.dirname(path))
+        clean = lambda t: " ".join(str(t or "").split())  # noqa: E731 (no tab or line end inside a field)
+        line = f"{time.strftime('%Y-%m-%dT%H:%M:%S')}\t{clean(title)[:200]}\t{clean(url)[:2000]}\n"
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line)
+        if os.path.getsize(path) > HISTORY_MAX * 300:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                kept = f.readlines()[-HISTORY_MAX:]
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                f.writelines(kept)
+            os.replace(path + ".tmp", path)
+    except (OSError, BrowserError):
+        pass  # the history is a help, never a reason for a page not to be read
+
+
+def load_history():
+    try:
+        with open(history_path(), encoding="utf-8", errors="replace") as f:
+            rows = [line.rstrip("\n").split("\t") for line in f]
+    except (FileNotFoundError, BrowserError):
+        return []
+    except OSError as e:
+        raise BrowserError("HISTORY_UNREADABLE", "The history could not be read.", {"error": str(e)})
+    return [{"when": r[0], "title": shown(r[1], 120), "url": shown(r[2], 300)} for r in rows if len(r) >= 3]
+
+
+def matching(rows, words):
+    """The rows whose title or address has every word (accents and case aside); all of them with no words."""
+    fold = lambda t: unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode().casefold()  # noqa
+    want = [w for w in re.split(r"\W+", fold(words)) if w]
+    if not want:
+        return rows
+    hits = [r for r in rows if all(w in fold(r.get("title")) + " " + fold(r.get("url")) for w in want)]
+    if hits:
+        return hits
+    # Any of the words, when no row has them all ("the lemon cake recipe": the title says "Lemon cake")
+    return [r for r in rows if any(w in fold(r.get("title")) + " " + fold(r.get("url")) for w in want if len(w) > 3)]
+
+
+@app.capability(
+    risk="create", name="bookmark",
+    description="save the page on show (or an address) in the user's bookmarks (~/Bookmarks.html)",
+    params={"url": {"type": "string", "title": "address", "description": "the address to save; nothing for the "
+                                                                          "page on show"},
+            "title": {"type": "string", "title": "name", "description": "the name to save it with; nothing for the "
+                                                                       "page's own title"}})
+@guarded
+def bookmark(url=None, title=None):
+    if url:
+        url = address(str(url)) or ""
+        if not url:
+            return fail("BAD_ADDRESS", "Give a web address (https://...), or nothing for the page on show.")
+        name = title or url
+    else:
+        h = on_show()[1]
+        url = web_only(str(h.get("url") or ""))
+        name = title or h.get("title") or url
+    marks = load_bookmarks()
+    if any(m["url"] == url for m in marks):
+        return ok({"url": url, "title": shown(name, 120), "already": True}, say="It was already in the bookmarks.")
+    marks.append({"url": url, "title": shown(name, 200), "added": int(time.time())})
+    save_bookmarks(marks)
+    return ok({"url": url, "title": shown(name, 120), "file": bookmarks_path()},
+              say=f"Saved '{shown(name, 60)}' in the bookmarks.", undo={"call": "unbookmark", "args": {"url": url}})
+
+
+@app.capability(
+    risk="modify", name="unbookmark", listed=False,
+    description="take an address out of the bookmarks (what undo of a bookmark calls)",
+    params={"url": {"type": "string", "title": "address"}}, required=["url"])
+@guarded
+def unbookmark(url):
+    marks = load_bookmarks()
+    left = [m for m in marks if m["url"] != url]
+    if len(left) == len(marks):
+        return fail("NOT_FOUND", "That address is not in the bookmarks.", {"url": url})
+    save_bookmarks(left)
+    return ok({"url": url}, say="Taken out of the bookmarks.")
+
+
+@app.capability(
+    risk="read", name="bookmarks", idempotent=True,
+    description="the user's saved pages (bookmarks): those whose name or address has some words, or all of them",
+    params={"words": {"type": "string", "title": "words", "description": "words of the name or the address; nothing "
+                                                                         "for all"}})
+@guarded
+def bookmarks(words=None):
+    found = matching(load_bookmarks(), words or "")
+    data = {"bookmarks": [{"title": m["title"], "url": m["url"]} for m in found[-FOUND_MAX:]], "total": len(found)}
+    if not found:
+        return ok(data, say="No saved page matches." if words else "There are no bookmarks yet.",
+                  hint="browser.history finds pages seen before." if words else None)
+    return ok(data, say=f"{len(found)} saved page{'s' if len(found) != 1 else ''}.",
+              hint="browser.open opens one by its address.")
+
+
+@app.capability(
+    risk="read", name="history", idempotent=True,
+    description="pages the browser showed before (the browsing history): those whose title or address has some "
+                "words, the most recent first",
+    params={"words": {"type": "string", "title": "words", "description": "words of the title or the address; nothing "
+                                                                         "for the latest pages"}})
+@guarded
+def history(words=None):
+    found = list(reversed(matching(load_history(), words or "")))
+    data = {"pages": found[:FOUND_MAX], "total": len(found)}
+    if not found:
+        return ok(data, say="No page seen before matches." if words else "The history is empty.",
+                  hint="Try other words, or browser.bookmarks for saved pages." if words else None)
+    return ok(data, say=f"{len(found)} page{'s' if len(found) != 1 else ''} seen before.",
+              hint="browser.open opens one by its address.")
 
 
 WORD = re.compile(r"\w+", re.UNICODE)

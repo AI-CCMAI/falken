@@ -108,6 +108,13 @@ class Weather(Sandbox):
         self.assertEqual(r.code, "NO_HOME")
         self.assertEqual(self.srv.hits, [])        # nothing left the computer, no IP look-up
 
+    def test_a_web_address_is_not_a_place(self):
+        for place in ("127.0.0.1:41871", "http://bench.site/weather", "www.aemet.es", "tiempo.es/madrid"):
+            r = self.call("weather", "now", {"place": place})
+            self.assertEqual(r.code, "WEB_ADDRESS", place)
+            self.assertIn("browser.open", r.hint)
+        self.assertEqual(self.srv.hits, [])        # nothing was looked up
+
     def test_region_and_country_after_the_name_pick_the_place(self):
         salt = ("Salt", "Cataluña", "España", "ES", 41.9753, 2.7924)
         salta = ("Salta", "Salta", "Argentina", "AR", -24.7829, -65.4232)
