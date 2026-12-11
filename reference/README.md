@@ -31,7 +31,7 @@ capabilities that are offered to the agent; each application also has some that 
 | Agenda | appointments, reminders, birthdays | `~/Calendar/agenda.ics` | list, find, show, add, birthdays, change, delete |
 | Contacts | people: emails, phones, birthday, address, groups | `~/Contacts/contacts.vcf` | find, list, get, show, add, change, delete, merge, duplicates, import, export |
 | Mail | one IMAP/SMTP account | Maildir copy in `~/Mail` (read and flagged marks) | recent, find, open, draft, send, save, move, check; unread (not listed: the unread of the last days, flagged or known senders named first, for a morning brief) |
-| Browser | a plain web browser (cog) | profile in `~/.local/share/falken/browser` | open, follow, read, find, back, forward, reload, tabs, fill, press, autofill |
+| Browser | a plain web browser (cog) | profile in `~/.local/share/falken/browser` | open, follow, read, find, back, forward, reload, tabs, fill, press, autofill, bookmark, bookmarks, history |
 | News | a briefing from feeds the user chose | host's state folder | brief, sources, add, remove, section, open, daily, alert, alerts, unalert, check |
 | Weather | now and the forecast (Open-Meteo) | host's state folder | now, forecast, set_home, home, morning |
 | Maps | places and routes (OpenStreetMap) | host's state folder | lookup, open, route, set_home |
@@ -321,8 +321,19 @@ of other tools; any other unknown argument is still an error.
 - **Addresses the user did not type** are the operating system's to ask about (`falken/address`): `open` and
   `follow` have a preview that gives the address and whether a link stays on the same site, computed by the same
   function that opens it. Only `http:` and `https:`; a page that went to another scheme is not read.
-- **Later:** bookmarks (`~/Bookmarks.html`), history (`history.tsv`, kept always) and downloads (`~/Downloads`).
-  None of them exists yet.
+- **Bookmarks and history** (11 Dec 2026): `bookmark` (`create`) saves the page on show, or an address, in
+  `~/Bookmarks.html` (the Netscape file Firefox and Chrome import and export; only `http:` and `https:`). It never
+  rewrites a file another browser wrote: it reads it whole (a file over 32 MB is refused, never cut) and puts one
+  line before the last `</DL>`, every other byte as it was (folders, separators, descriptions, icons); undo
+  (`unbookmark`, unlisted) takes out exactly that line, and nothing if the person changed it. `bookmarks` (`read`)
+  finds saved pages by words of their title or address, in any folder. Every page an `open`, `follow`, `back`,
+  `forward` or `reload` result shows is a line of `~/.local/share/falken/browser/history.tsv` (0600: when, title,
+  address; the last 5,000 kept), **never what was searched**: an address keeps its scheme, site and path only (no
+  query, no fragment, no user name), and a page whose address had a query keeps no title. Reading it (`history`) is
+  asked to the person every time (`falken/confirm`). `history_clear` and `history_pause` are the person's own
+  commands: unlisted, so an agent is not offered them, and asked even then. Pages the person opens by hand in the
+  window are not in it yet.
+- **Later:** downloads (`~/Downloads`). Not built yet.
 
 ## What Mail decided (7 Dec 2026)
 

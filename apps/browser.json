@@ -1,5 +1,5 @@
 {
   "name": "browser",
-  "description": "the user's web browser: to open an address or search the web, read what a page says, follow its links, fill in its fields and press its buttons, and its tabs",
+  "description": "the user's web browser: to open an address or search the web, read what a page says, follow its links, fill in its fields and press its buttons, its tabs, the user's bookmarks and the pages seen before (history)",
   "command": ["python3", "{dir}/browser/browser_app.py"]
 }

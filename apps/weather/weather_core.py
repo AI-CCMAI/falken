@@ -223,7 +223,11 @@ def forecast_raw(p, u, deadline=None):
 
 
 def place_for(place, lang, deadline=None):
-    """(place, note): the one named, or the home. WeatherError NO_HOME / NOT_FOUND."""
+    """(place, note): the one named, or the home. WeatherError NO_HOME / NOT_FOUND / WEB_ADDRESS."""
+    if place and re.match(r"(?i)\s*(https?://|www\.|(\d{1,3}\.){3}\d{1,3}(:\d+)?(/|\s*$)|[\w.-]+\.[a-z]{2,}/)", str(place)):
+        # (a web page the person asked about is the browser's to read: 11 Dec 2026, the 4B called weather.now with
+        # place "127.0.0.1:41871" for "what does http://127.0.0.1:41871/weather say", and answered "no network")
+        raise wn.ServiceError("WEB_ADDRESS", "That is a web address, not a place: browser.open reads that page.")
     if place and wn.nn.one_line(place):
         found = geocode(place, lang, deadline=deadline)
         if not found:
