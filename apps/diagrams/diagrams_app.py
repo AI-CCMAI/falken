@@ -13,8 +13,8 @@ deployment), with draw.io's own shapes for them in the file (diagrams_kinds, dia
 
 A change keeps what the user did not ask to change: the description is kept in the file and changed, and the
 drawing made again from it. When the file was changed in draw.io since (a box moved, a colour, a line), the change is
-made in place instead, keeping what was done there. A .drawio file from elsewhere (Downloads) is read only; new with
-from copies it into Documents.
+made in place instead, keeping what was done there. A .drawio file from elsewhere (Downloads) is read only; copy
+copies it into Documents.
 
 Nothing is lost: every change keeps the file before it in ~/Documents/.versions/<id>.drawio/; delete moves it to
 ~/Documents/.trash (and asks first); an export is a new file and undo takes it away. Each answer says how to undo it.
@@ -46,7 +46,7 @@ app = App("diagrams", "0.1.0", title="Diagrams",
                        "description (one box or arrow per line, no coordinates) and the application draws it. "
                        "diagrams.read gives a diagram's description and the words of its boxes, to name them in a "
                        "change. Write the boxes in the user's language. Files are draw.io's (.drawio): draw.io opens "
-                       "them. Diagrams from elsewhere (Downloads) are read only; diagrams.new with from makes a copy.")
+                       "them. Diagrams from elsewhere (Downloads) are read only; diagrams.copy makes a copy.")
 
 EXT = ".drawio"
 MAX_FILE = drawio.MAX_FILE
@@ -311,7 +311,7 @@ class Opened:
     def notes(self):
         out = []
         if not self.here:
-            out.append("It is not in Documents: it is only read. To work on it: diagrams.new with from makes a copy.")
+            out.append("It is not in Documents: it is only read. To work on it: diagrams.copy makes a copy.")
         elif not self.own:
             out.append("It was changed in draw.io (or made there): changes are made where things are, keeping what "
                        "was done there; a new direction or kind lays it out again.")
@@ -334,7 +334,7 @@ def opened(said, change=False):
         return None, fail("CANNOT_READ", f"'{shown(c['id'])}' cannot be read as a draw.io diagram: {e}",
                           {"diagram": c["id"]})
     if change and not o.here:
-        return None, fail("NOT_HERE", f"'{o.name}' is not in Documents, so it is only read. diagrams.new with from "
+        return None, fail("NOT_HERE", f"'{o.name}' is not in Documents, so it is only read. diagrams.copy "
                                       "makes a copy to work on.", {"diagram": o.id})
     return o, None
 
@@ -613,20 +613,34 @@ def unique_id(title):
     return pid
 
 
-@app.capability(
-    risk="create",
-    description="a new diagram (flowchart, org chart, mind map, sequence, network, infrastructure, C4, UML...): its "
-                "title "
-                "and its description; it is laid out and drawn here and kept as a draw.io file. With from: a copy "
-                "of a draw.io diagram from elsewhere, to work on",
-    params={"title": {"type": "string", "description": "the diagram's title"}, "description": DESCRIPTION,
-            "kind": KIND, "direction": DIRECTION,
-            "from": {"type": "string", "description": "a .drawio diagram from elsewhere to copy (its name or path)"}},
-    required=["title"],
-    postcondition={"call": "state", "args": {"id": "$result.data.id"},
-                   "expect": {"ok": True, "data": {"exists": True, "rev": "$result.data.rev"}}}, undo=True)
-def new(title, description="", kind=None, direction=None, **kw):
-    source = kw.get("from")
+# The tools' own example for a description that is missing, one tiny line set per kind: the BAD_ARGS hint of
+# diagrams_new says only this (11 Dec 2026, pilot 3: the whole grammar in the hint did not make the 4B write one)
+EXAMPLES = {
+    "c4": "Customer [person]: books a table\nBookings [system]: takes the bookings\nCustomer -> Bookings: books",
+    "tree": "CEO\n  CTO\n  CFO",
+    "mindmap": "Plan\n  Goals\n  Budget",
+    "sequence": "Ana -> Server: hello\nServer --> Ana: hi",
+    "timeline": "2024: started\n2025: launched",
+    "network": "router [router]\nrouter -> pc1 [pc]\nrouter -> pc2 [pc]",
+    "infrastructure": "lb [load balancer]\nlb -> web1 [server]\nweb1 -> db [database]",
+    "class": "class Order { +id: int; +pay() }\nclass Item\nOrder *-- Item",
+    "usecase": "actor Ana\nAna -> (Book a table)",
+    "state": "Idle -> Running: start\nRunning -> Idle: stop",
+    "activity": "(Start) -> [Take the order]\nTake the order -> (End)",
+    "component": "Web -> API\nAPI -> Database",
+}
+EXAMPLE_FLOW = "(Start) -> [Take the order]\nTake the order -> {In stock?}\nIn stock? -> [Send it]: yes\nSend it -> (End)"
+
+
+def missing_description_hint(kind):
+    """What a diagrams_new call without a description is told: to call it again with one, and a tiny example."""
+    k = dtext.kind_of(kind) if kind else None
+    example = EXAMPLES.get(k, EXAMPLE_FLOW)
+    return ("Call diagrams_new again with description (the diagram as lines; every box and arrow the user asked "
+            f"for), for example: {example}")
+
+
+def _make(title, description, kind, direction, source):
     title = one_line(title).lstrip("# ").strip()[:200]
     if not title:
         return fail("BAD_ARGS", "title must not be empty")
@@ -662,7 +676,7 @@ def new(title, description="", kind=None, direction=None, **kw):
         hint = "A copy to work on; changes are made where things are." if not o.own else None
     else:
         if not str(description or "").strip():
-            return fail("BAD_ARGS", "The diagram needs a description. " + DESCRIPTION["description"])
+            return fail("BAD_ARGS", missing_description_hint(kind), {"missing": "description"})
         try:
             dg, _ = dtext.parse(description, kind=k, direction=dirn)
             if k:
@@ -690,6 +704,34 @@ def new(title, description="", kind=None, direction=None, **kw):
                   "screen: diagrams.show puts it there.",
               hint=" ".join(h for h in (hint, untyped_hint(o.dg, k)) if h) or None,
               undo={"call": "delete", "args": {"diagram": pid}})
+
+
+@app.capability(
+    risk="create",
+    description="a new diagram (flowchart, org chart, mind map, sequence, network, infrastructure, C4, UML...): its "
+                "title and its description (always both); it is laid out and drawn here and kept as a draw.io file",
+    params={"title": {"type": "string", "description": "the diagram's title"}, "description": DESCRIPTION,
+            "kind": KIND, "direction": DIRECTION},
+    required=["title", "description"],
+    on_missing=lambda name, args: (missing_description_hint(args.get("kind")) if name == "description"
+                                   else f"missing argument: {name}"),
+    postcondition={"call": "state", "args": {"id": "$result.data.id"},
+                   "expect": {"ok": True, "data": {"exists": True, "rev": "$result.data.rev"}}}, undo=True)
+def new(title, description, kind=None, direction=None):
+    return _make(title, description, kind, direction, None)
+
+
+@app.capability(
+    risk="create",
+    description="a copy, in Documents, of a draw.io diagram from elsewhere (Downloads...), to work on: its new "
+                "title and the diagram to copy (its name or path)",
+    params={"title": {"type": "string", "description": "the copy's title"},
+            "from": {"type": "string", "description": "a .drawio diagram from elsewhere to copy (its name or path)"}},
+    required=["title", "from"],
+    postcondition={"call": "state", "args": {"id": "$result.data.id"},
+                   "expect": {"ok": True, "data": {"exists": True, "rev": "$result.data.rev"}}}, undo=True)
+def copy(title, **kw):
+    return _make(title, "", None, None, kw.get("from"))
 
 
 def upper_first(words):

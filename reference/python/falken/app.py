@@ -44,7 +44,7 @@ JSON_TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": 
 class Capability:
     def __init__(self, fn, name, description, risk, params, required, postcondition,
                  preview, network, secrets, idempotent, view=False, listed=True, confirm=False, undo=False,
-                 risk_by_preview=False, address=False):
+                 risk_by_preview=False, address=False, on_missing=None):
         if risk not in RISKS:
             raise ValueError(f"unknown risk {risk!r}; use one of {RISKS}")
         if view and risk != "read":
@@ -68,6 +68,7 @@ class Capability:
         self.undo = undo
         self.risk_by_preview = risk_by_preview
         self.address = address
+        self.on_missing = on_missing   # function(name, args) -> the hint for a missing required argument
 
     def tool(self):
         annotations = dict(ANNOTATIONS[self.risk])
@@ -109,7 +110,7 @@ class Capability:
             return "arguments must be an object"
         for name in self.required:
             if name not in args:
-                return f"missing argument: {name}"
+                return self.on_missing(name, args) if self.on_missing else f"missing argument: {name}"
         for name, value in args.items():
             spec = self.params.get(name)
             if spec is None:
@@ -132,11 +133,12 @@ class App:
 
     def capability(self, risk, description, params=None, required=None, postcondition=None,
                    preview=None, network=False, secrets=None, idempotent=None, name=None,
-                   view=False, listed=True, confirm=False, undo=False, risk_by_preview=False, address=False):
+                   view=False, listed=True, confirm=False, undo=False, risk_by_preview=False, address=False,
+                   on_missing=None):
         def wrap(fn):
             cap = Capability(fn, name or fn.__name__, description, risk, params, required,
                              postcondition, preview, network, secrets, idempotent, view, listed, confirm, undo,
-                             risk_by_preview, address)
+                             risk_by_preview, address, on_missing)
             self.caps[cap.name] = cap
             return fn
         return wrap
@@ -183,6 +185,10 @@ class App:
         if cap is None:
             raise mcp.RPCError(mcp.INVALID_PARAMS, f"unknown tool: {params.get('name')}")
         args = params.get("arguments") or {}
+        if isinstance(args, dict):
+            # an argument this tool does not have, given empty ("from": ""), is an argument not given (pilot 3:
+            # a small model fills in parameters of other tools); any other unknown one is still an error
+            args = {k: v for k, v in args.items() if k in cap.params or v not in ("", None)}
         dry_run = bool((params.get("_meta") or {}).get(META_DRY_RUN))
         err = cap.check_args(args)
         if err:

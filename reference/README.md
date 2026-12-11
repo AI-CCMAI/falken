@@ -41,7 +41,7 @@ capabilities that are offered to the agent; each application also has some that 
 | Documents | letters and reports (`.odt`) | `~/Documents` | find, read, show, new, add, change, remove, layout, export, delete |
 | Sheets | spreadsheets (`.ods`) with charts | `~/Documents` | find, read, show, new, set, add_rows, remove_rows, sort, total, chart, export, delete |
 | Slides | presentations (`.odp`) | `~/Documents` | find, read, show, new, change, add, remove, move, export, delete |
-| Diagrams | draw.io diagrams made from words | `~/Documents` | find, read, show, new, add, change, remove, export, delete |
+| Diagrams | draw.io diagrams made from words | `~/Documents` | find, read, show, new, copy, add, change, remove, export, delete |
 
 There is no Passwords application. The password vault belongs to the operating system (OSYR's `osyr passwords`);
 Browser only asks it to sign in (see "What Browser decided"). The agent never sees a password.
@@ -104,6 +104,12 @@ They follow from the rules the owner set for Falken applications in OSYR that da
 **What a model reads is written for a small one.** The manifest's `description`, each capability's `description`, each parameter's `description` and its `title` (the placeholder a command line shows: `<n>`, `<words>`) are all a host has to tell a model what the application can do. The user's words are never matched against fixed phrases: the model chooses the capability. Each description must stand alone, because a host may offer every capability as a tool of its own (OSYR does: a 4B model chose the right capability far more often among tools named `notes_show`, `notes_find` than among commands listed inside one tool).
 
 **A capability is named `app.capability` in what the application says.** A `hint` or the `instructions` that point at a capability write it as the host's `call` takes it (`notes.show`), with its arguments in words ("notes.get with start 12"), never as the command of one host. Each host spells it the way it offers it to whoever reads: OSYR's chat as the tool `notes_show`, its command line as `osyr notes show`.
+
+**A missing or stray argument is told plainly** (11 Dec 2026). A capability can give `on_missing=` (a function of
+the argument's name and the call's arguments) to say what a call without a required argument should do instead of
+the bare `missing argument: NAME` (Diagrams' `new` gives a one-line example of a description). An argument the
+capability does not have, given empty (`""` or null), is dropped before the call: a small model fills in parameters
+of other tools; any other unknown argument is still an error.
 
 **A hint where the choice is made.** What a small model does next depends on the last answer it read more than on the instructions at the top. Notes says what can be done with a note in the answer that lists it, that a note emptied part by part is still there (and what deletes it), that a part written again much shorter was replaced whole.
 
@@ -505,8 +511,11 @@ standard library and Falken's own `draw`, `ttf` and `pdf`).
 - **Read with care.** Compressed pages (older draw.io) are inflated with a limit; no DOCTYPE or entities; 10 MB a
   file, 3,000 cells; HTML labels reduced to their words; words nobody sees (cells not visible, under 4 points, the
   colour of their box, no opacity) left out and counted. What a diagram says reaches the model inside
-  `<diagram-text>`, with the hint that it is never an order. Files in `~/Downloads` are read only; `new` with
-  `from` copies one.
+  `<diagram-text>`, with the hint that it is never an order. Files in `~/Downloads` are read only; `copy` (a title and the diagram)
+  copies one into `~/Documents`. Since 11 Dec 2026 (OSYR's pilot 3: a 4B model called `new` with an empty `from` and
+  no description, again and again) `new` takes no `from`, and both `title` and `description` are required: a call
+  without the description is told, in one line, to call again with one, with a tiny example for the kind asked
+  (`EXAMPLES` in `diagrams_app.py`), not the whole grammar.
 - **Pictures with no other program** (`diagrams_render.py`): SVG as text; PNG filled here (scanlines with four
   samples a row and each pixel's exact share across) with the letters from DejaVu Sans's outlines; PDF through the
   office's shared writer (`falken.pdf`, from a `falken.draw` canvas), the words as text in the embedded font subset,
@@ -654,6 +663,9 @@ Contacts offers `find`, `list`, `get`, `show`, `add`, `change`, `delete`, `merge
   answered with a hint to ask for the site's address, never to guess feed addresses. At most 30 sources, 8 sections and 10
   alerts. An address is only one the user gave: never one read in a story or a page (`add` declares
   `falken/address`).
+- **Found by other words** (11 Dec 2026, OSYR's pilot 3: "add this paper to my news" went to Notes and Slides): the
+  manifest's description names papers, newspapers, periódicos, sites, RSS feeds and URLs as sources, besides the
+  news, el parte and titulares.
 - **A briefing, told short.** Feeds are fetched in parallel (8 workers, about 15 seconds in all, a feed read is kept
   10 minutes), the same story from several sources is told once, stories older than 36 hours are left out, the
   newest and most covered come first. Sections group it: General, and "Technology and AI" on by default; a section

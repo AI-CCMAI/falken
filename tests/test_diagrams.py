@@ -771,6 +771,17 @@ class Sandbox(unittest.TestCase):
         self.assertTrue(text.startswith("<diagram-text>") and text.endswith("</diagram-text>"))
         return text[len("<diagram-text>"):-len("</diagram-text>")]
 
+    def test_new_needs_its_description_and_ignores_an_empty_from(self):
+        """11 Dec 2026 (OSYR pilot 3): a model sent title, kind, direction and from="" with no description."""
+        r = self.call("diagrams.new", title="Bookings", kind="c4", direction="down", **{"from": ""})
+        self.assertEqual(r.code, "BAD_ARGS")
+        self.assertTrue(r.hint.startswith("Call diagrams_new again with description"), r.hint)
+        self.assertIn("[person]", r.hint)
+        self.assertLess(len(r.hint), 300)
+        r = self.good("diagrams.new", title="Bookings", kind="c4", description="Ana [person]: books\nApp [system]: takes them\nAna -> App: books",
+                      **{"from": ""})
+        self.assertTrue(r.data["boxes"] >= 2)
+
     def flow(self):
         return self.good("diagrams.new", title="Order handling", description=FLOW)
 
@@ -779,7 +790,7 @@ class AppTest(Sandbox):
     def test_profile(self):
         info = host.describe_app("diagrams")
         listed = [t["name"] for t in info["tools"] if (t.get("_meta") or {}).get("falken/listed", True)]
-        self.assertEqual(listed, ["find", "read", "show", "new", "add", "change", "remove", "export", "delete"])
+        self.assertEqual(listed, ["find", "read", "show", "new", "copy", "add", "change", "remove", "export", "delete"])
         risks = {t["name"]: t["_meta"]["falken/risk"] for t in info["tools"]}
         self.assertEqual(risks["delete"], "delete")
         self.assertEqual(risks["new"], "create")
@@ -1001,7 +1012,7 @@ class AppTest(Sandbox):
         self.assertEqual(r.data["from"], "elsewhere (read only)")
         self.assertEqual(self.call("diagrams.change", diagram="history", item="Founded", to="x").code, "NOT_HERE")
         self.assertEqual(self.call("diagrams.delete", diagram="history").code, "NOT_HERE")
-        r = self.good("diagrams.new", title="Our history", **{"from": "history"})
+        r = self.good("diagrams.copy", title="Our history", **{"from": "history"})
         self.assertTrue(os.path.exists(self.path("Documents", "our-history.drawio")))
         self.good("diagrams.change", diagram="our history", item="Founded", to="Founded in Madrid")
         self.assertIn("Founded in Madrid", self.description("our history"))
@@ -1022,7 +1033,7 @@ class AppTest(Sandbox):
         r = self.good("diagrams.read", diagram="web")
         self.assertNotIn("OBEY", r.data["description"])
         self.assertIn("<diagram-text>", r.data["title"])          # a title from elsewhere is fenced too
-        self.good("diagrams.new", title="Copy of web", **{"from": "web"})
+        self.good("diagrams.copy", title="Copy of web", **{"from": "web"})
         self.assertNotIn("OBEY", self.description("copy of web"))
         self.assertFalse(drawio.File(slurp(self.path("Documents", "copy-of-web.drawio"))).meta.get("source"))
 
