@@ -798,10 +798,24 @@ def select(conn, name, readonly):
 FETCH_RE = re.compile(rb"UID (\d+)")
 FLAGS_RE = re.compile(rb"FLAGS \(([^)]*)\)")
 SIZE_RE = re.compile(rb"RFC822\.SIZE (\d+)")
+INTERNALDATE_RE = re.compile(rb'INTERNALDATE "[^"]+"')
+
+
+def arrival_of(head):
+    """The server's arrival time of a mail (its INTERNALDATE), seconds since the epoch, or None. Not the Date header,
+    which whoever wrote the mail chose."""
+    m = INTERNALDATE_RE.search(head)
+    if not m:
+        return None
+    try:
+        t = imaplib.Internaldate2tuple(m.group(0))
+        return time.mktime(t) if t else None
+    except (ValueError, OverflowError, TypeError):
+        return None
 
 
 def fetch(conn, uids, items):
-    """{uid: {"flags": set, "size": int, "data": bytes or None}} of a UID FETCH."""
+    """{uid: {"flags": set, "size": int, "data": bytes or None, "arrived": seconds or None}} of a UID FETCH."""
     out = {}
     for i in range(0, len(uids), 200):
         chunk = ",".join(str(u) for u in uids[i:i + 200])
@@ -818,7 +832,7 @@ def fetch(conn, uids, items):
             fl = FLAGS_RE.search(head)
             sz = SIZE_RE.search(head)
             out[int(m.group(1))] = {"flags": set(fl.group(1).decode().split()) if fl else set(),
-                                    "size": int(sz.group(1)) if sz else 0, "data": body}
+                                    "size": int(sz.group(1)) if sz else 0, "data": body, "arrived": arrival_of(head)}
     return out
 
 
@@ -911,7 +925,7 @@ def parse(data):
     return email.message_from_bytes(data, policy=email.policy.default)
 
 
-def add_local(role, data, seen, key=None):
+def add_local(role, data, seen, key=None, flagged=False):
     """Puts a mail in the copy; returns its key. With a key (a server's mail: "u<uidvalidity>-<uid>"), the file is
     named by it and a mail already there under that key is kept, not added twice: a copy brought up to date halfway
     (the file written, the index not) is put right by the next update."""
@@ -921,12 +935,15 @@ def add_local(role, data, seen, key=None):
         msg.set_subdir("cur")
         if seen:
             msg.add_flag("S")
+        if flagged:
+            msg.add_flag("F")
         return md.add(msg)
     if not re.fullmatch(r"u\d+-\d+", key):
         raise ValueError("not a key of the copy")
     if key in local_files(role):  # (the real file: a left-over .tmp is not one)
         return key
-    write_private(os.path.join(folder_path(role), "cur", key + ":2," + ("S" if seen else "")), data,
+    write_private(os.path.join(folder_path(role), "cur", key + ":2," + ("F" if flagged else "") + ("S" if seen else "")),
+                  data,
                   tmp_dir=os.path.join(folder_path(role), "tmp"))
     return key
 
@@ -989,15 +1006,20 @@ def local_flags(role, key):
 
 
 def set_local_seen(role, key, seen):
+    set_local_flag(role, key, "S", seen)
+
+
+def set_local_flag(role, key, letter, on):
+    """A Maildir flag of one mail of the copy: S read, F flagged (starred) on the server."""
     md = maildir(role)
     try:
         msg = md.get_message(key)
     except (KeyError, OSError):
         return
-    if seen:
-        msg.add_flag("S")
+    if on:
+        msg.add_flag(letter)
     else:
-        msg.remove_flag("S")
+        msg.remove_flag(letter)
     md[key] = msg
 
 
@@ -1202,7 +1224,7 @@ def sync_folder(conn, idx, role, name, quick=False, deadline=None, save=None, at
         big = [u for u in chunk if u not in ws]
         if big:  # the big ones by their header first (cheap), so that the newest are all listed at once
             with step("headers", role) as s:
-                got = fetch(conn, big, "(UID FLAGS BODY.PEEK[HEADER])")
+                got = fetch(conn, big, "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER])")
                 s.n = len(big)
             for u in big:
                 keep_new(idx, role, validity, known, u, got.get(u),
@@ -1213,7 +1235,7 @@ def sync_folder(conn, idx, role, name, quick=False, deadline=None, save=None, at
             if out_of_time():
                 stop("fetch")
             with step("fetch", role, quiet=True) as s:
-                got = fetch(conn, batch, "(UID FLAGS BODY.PEEK[])")
+                got = fetch(conn, batch, "(UID FLAGS INTERNALDATE BODY.PEEK[])")
                 s.n = len(batch)
                 s.extra = {"bytes": sum(sizes.get(u, {}).get("size", 0) for u in batch)}
             for u in batch:
@@ -1239,7 +1261,7 @@ def sync_folder(conn, idx, role, name, quick=False, deadline=None, save=None, at
             if out_of_time():
                 stop("whole")
             with step("whole", role, quiet=True) as s:
-                got = fetch(conn, batch, "(UID FLAGS BODY.PEEK[])")
+                got = fetch(conn, batch, "(UID FLAGS INTERNALDATE BODY.PEEK[])")
                 s.n = len(batch)
             here = local_files(role)
             for u in batch:
@@ -1275,6 +1297,8 @@ def sync_folder(conn, idx, role, name, quick=False, deadline=None, save=None, at
             e = known.get(str(u))
             if e and ("S" in here.get(e["key"], "")) != ("\\Seen" in v["flags"]):
                 set_local_seen(role, e["key"], "\\Seen" in v["flags"])
+            if e and ("F" in here.get(e["key"], "")) != ("\\Flagged" in v["flags"]):
+                set_local_flag(role, e["key"], "F", "\\Flagged" in v["flags"])
         if full_flags:
             f["flags_from"] = chunk[-1]
     else:
@@ -1366,10 +1390,12 @@ def keep_new(idx, role, validity, known, u, g, partial):
     elif partial:
         data = data.rstrip(b"\r\n") + b"\r\nX-Falken-Partial: yes\r\n\r\n(This mail is bigger than 25 MB: " \
             b"only its header was copied.)\r\n"
-    key = add_local(role, data, "\\Seen" in g["flags"], server_key(validity, u))
+    key = add_local(role, data, "\\Seen" in g["flags"], server_key(validity, u), flagged="\\Flagged" in g["flags"])
     entry = entry_of(role, key, data)
     if partial:
         entry["partial"] = partial
+    if g.get("arrived"):
+        entry["arrived"] = int(g["arrived"])  # (the server's arrival time: mail.unread's window and order)
     known[str(u)] = entry
 
 

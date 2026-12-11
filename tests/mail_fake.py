@@ -527,11 +527,11 @@ class MailServers:
     def smtp_port(self):
         return self.smtp.server_address[1]
 
-    def put(self, folder, data, seen=False, date=None):
+    def put(self, folder, data, seen=False, date=None, flags=()):
         if isinstance(data, str):
             data = data.encode("utf-8")
         data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
-        return self.store.put(folder, data, seen, date)
+        return self.store.put(folder, data, seen, date, flags)
 
     def folder(self, name):
         """The mails of a folder now: [{"uid", "flags", "msg"}]."""
