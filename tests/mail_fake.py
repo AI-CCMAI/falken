@@ -450,9 +450,14 @@ class SMTPHandler(socketserver.StreamRequestHandler):
                 rcpt = []
                 self.send("250 ok")
             elif verb == "RCPT":
+                if srv.drop == "RCPT":
+                    return
                 rcpt.append(re.search(r"<([^>]*)>", text).group(1))
                 self.send("250 ok")
             elif verb == "DATA":
+                if srv.drop == "DATA":
+                    self.send("554 no data today")
+                    continue
                 self.send("354 end with .")
                 data = b""
                 while True:
@@ -461,6 +466,8 @@ class SMTPHandler(socketserver.StreamRequestHandler):
                         break
                     data += ln[1:] if ln.startswith(b"..") else ln
                 srv.deliver({"from": mail_from, "to": rcpt, "data": data})
+                if srv.drop == "AFTER_DATA":  # (taken, the answer lost: the mail left)
+                    return
                 self.send("250 ok: queued as test")
             elif verb == "RSET":
                 mail_from, rcpt = None, []
@@ -503,6 +510,7 @@ class MailServers:
         self.smtp = TLSServer(SMTPHandler, ctx, wrap=not starttls)
         self.smtp.user, self.smtp.password, self.smtp.starttls = user, password, starttls
         self.smtp.deliver = self.deliver
+        self.smtp.drop = None  # "RCPT" (connection closed there), "DATA" (554 instead of 354), "AFTER_DATA" (no answer)
         self.on_sent = None
         self.threads = []
 

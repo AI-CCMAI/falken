@@ -265,6 +265,8 @@ def describe(e):
         s += ", verified"
     elif e.get("verified") is False:
         s += ", VERIFICATION FAILED"
+    elif e.get("unconfirmed"):
+        s += ", not confirmed (the check could not be completed)"
     if e.get("undo"):
         s += f" (undo: {e['app']}.{e['undo']['call']})"
     if e.get("request"):
@@ -331,7 +333,9 @@ def _structured(res):
 
 
 def verify(client, tools, post, args, body):
-    """Runs the postcondition's check. Returns True or False."""
+    """Runs the postcondition's check. Returns True, False, or None when the check could not run (it did not answer
+    in time, or the application broke): an action the application reported done is then done but not confirmed,
+    never a failure (a mail the server took would be sent again). What a check answers is never None."""
     check = tools.get(post.get("call"))
     if check is None or (check.get("_meta") or {}).get(META_RISK) != "read":
         return False  # only read capabilities may verify
@@ -341,8 +345,23 @@ def verify(client, tools, post, args, body):
     try:
         out = _structured(client.call_tool(post["call"], check_args))
     except mcp.RPCError:
-        return False
+        return None
     return matches(out, expect)
+
+
+def unconfirmed_hint(risk):
+    if risk == "send":
+        return ("It was sent (the application reported success), but it could not be confirmed: tell the user it "
+                "was sent, not confirmed. Do NOT send it again.")
+    return ("The application reported it done, but it could not be confirmed: tell the user, and check before "
+            "repeating it.")
+
+
+def not_verified_hint(risk):
+    if risk == "send":
+        return ("The application reported it sent but the check failed: it may have gone out. Tell the user; do NOT "
+                "send it again without asking them.")
+    return "The application reported success but the check failed; tell the user."
 
 
 # --- Views -------------------------------------------------------------------------
@@ -687,14 +706,15 @@ def _call(client, app_name, cap_name, args, token, request, views=True, undoes=N
     except mcp.RPCError as e:
         body = {"ok": False, "code": "APP_ERROR", "data": {}, "hint": e.message}
 
-    verified = None
+    verified, unconfirmed = None, False
     post = meta.get(META_POSTCONDITION)
     if body.get("ok") and post:
         verified = verify(client, tools, post, args, body)
+        unconfirmed = verified is None
 
     audit({"event": "call", **entry, "confirmed": confirmed,
            "result": {"ok": bool(body.get("ok")), "code": body.get("code")},
-           "verified": verified, "undo": body.get("undo")})
+           "verified": verified, "undo": body.get("undo"), **({"unconfirmed": True} if unconfirmed else {})})
 
     # A view is for the user's eyes: the window shows it, the agent gets the short answer
     view = body.get("view")
@@ -714,7 +734,10 @@ def _call(client, app_name, cap_name, args, token, request, views=True, undoes=N
     r.verified = verified
     if verified is False:
         r.ok, r.code = False, "NOT_VERIFIED"
-        r.hint = "The application reported success but the check failed; tell the user."
+        r.hint = not_verified_hint(risk)
+    elif unconfirmed and r.ok:
+        r.unconfirmed = True
+        r.hint = unconfirmed_hint(risk) + (" " + r.hint if r.hint else "")
     return r
 
 
@@ -813,6 +836,8 @@ def as_dict(r):
             d[k] = getattr(r, k)
     if r.verified is not None:
         d["verified"] = r.verified
+    if getattr(r, "unconfirmed", False):
+        d["unconfirmed"] = True
     return d
 
 

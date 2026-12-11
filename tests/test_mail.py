@@ -116,6 +116,37 @@ class Sandbox(unittest.TestCase):
         return self.call("mail.send", r.confirm, **args), r
 
 
+class HostCheckTest(unittest.TestCase):
+    """The host's check, apart: only a check that could not run is 'not confirmed'; what it answers counts."""
+
+    class Client:
+        def __init__(self, answer=None, error=False):
+            self.answer, self.error = answer, error
+
+        def call_tool(self, name, args):
+            from falken import mcp
+            if self.error:
+                raise mcp.RPCError(-32603, "the application did not answer within 30 s")
+            return {"structuredContent": self.answer}
+
+    TOOLS = {"state": {"name": "state", "_meta": {"falken/risk": "read"}}}
+    POST = {"call": "state", "args": {}, "expect": {"ok": True, "data": {"sent": "sent"}}}
+
+    def test_three_answers(self):
+        self.assertIs(host.verify(self.Client({"ok": True, "data": {"sent": "sent"}}), self.TOOLS, self.POST, {}, {}),
+                      True)
+        self.assertIsNone(host.verify(self.Client(error=True), self.TOOLS, self.POST, {}, {}))
+        # A check that answers "I do not know" has answered: it is not a way out of the check
+        self.assertIs(host.verify(self.Client({"ok": True, "data": {"sent": None, "unknown": True}}), self.TOOLS,
+                                  self.POST, {}, {}), False)
+
+    def test_hints_by_risk(self):
+        self.assertIn("Do NOT send it again", host.unconfirmed_hint("send"))
+        self.assertIn("check before repeating", host.unconfirmed_hint("modify"))
+        self.assertNotIn("Do NOT", host.unconfirmed_hint("create"))
+        self.assertIn("do NOT send it again", host.not_verified_hint("send"))
+
+
 class ProfileTest(Sandbox):
     def test_tools(self):
         client = host.connect(host.load_manifests()["mail"])
@@ -270,6 +301,126 @@ class SendTest(Sandbox):
         self.assertEqual(sent["args"]["text"]["chars"], len("Llego a las nueve."))
         self.assertTrue(sent["confirmed"])
         self.assertNotIn("secret", raw)
+
+    def send_once(self):
+        self.inbox()
+        self.good("mail.recent")
+        os.environ["FALKEN_TYPED"] = "mándale a pedro@example.com que llego tarde"
+        args = {"to": "pedro@example.com", "subject": "Llego tarde", "text": "Llego a las nueve."}
+        r = self.call("mail.send", **args)
+        self.assertEqual(r.code, "CONFIRM_REQUIRED")
+        return self.call("mail.send", r.confirm, **args)
+
+    def test_a_check_that_cannot_finish_leaves_the_send_done_unconfirmed(self):
+        """11 Dec 2026: a sent mail's check did not answer in time and the send became NOT_VERIFIED; the agent said
+        nothing went out (and a retry would have sent it twice). The server's yes is what counts."""
+        from unittest import mock
+        from falken import mcp
+        real = mcp.Client.call_tool
+
+        def slow_check(client, name, arguments, meta=None):
+            if name == "state":
+                raise mcp.RPCError(-32603, "the application did not answer within 30 s")
+            return real(client, name, arguments, meta)
+        with mock.patch.object(mcp.Client, "call_tool", slow_check):
+            done = self.send_once()
+        self.assertTrue(done.ok, host.as_dict(done))
+        self.assertEqual(done.code, "OK")
+        self.assertIsNone(done.verified)
+        self.assertTrue(done.unconfirmed)
+        self.assertIn("Do NOT send it again", done.hint)
+        self.assertTrue(host.as_dict(done)["unconfirmed"])
+        self.assertEqual(len(self.srv.sent), 1)
+        with open(os.environ["FALKEN_AUDIT"], encoding="utf-8") as fh:
+            log = [json.loads(x) for x in fh.read().splitlines()]
+        sent = [e for e in log if e["capability"] == "send" and e["event"] == "call"][-1]
+        self.assertTrue(sent["result"]["ok"])
+        self.assertTrue(sent["unconfirmed"])
+        self.assertIn("not confirmed", host.describe(sent))
+
+    def test_the_send_check_is_the_servers_yes_not_the_copy(self):
+        """The check reads the log of mails sent (the server's acceptance): a Sent copy not there (yet) is no
+        failure, a mail whose answer could not be written down is unknown, never failed."""
+        done = self.send_once()
+        self.assertTrue(done.ok and done.verified, host.as_dict(done))
+        mid = done.data["message_id"]
+        sent_dir = os.path.join(self.home, "Mail", "Sent", "cur")
+        for f in os.listdir(sent_dir):
+            os.remove(os.path.join(sent_dir, f))
+        st = self.good("mail.state", sent=mid)
+        self.assertEqual(st.data["sent"], "sent")
+        self.assertNotIn("unknown", st.data)
+        # Written down as leaving, the server's answer not (the disk failed then): not known
+        with open(os.path.join(net.state_dir(), "sent.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": "x", "day": TODAY, "session": "conv-1", "to": [["", "pedro@example.com"]],
+                                 "subject": "s", "text": "t", "chars": 1, "attachments": [], "mid": "<lost@example.com>",
+                                 "status": "sending"}) + "\n")
+        st = self.good("mail.state", sent="<lost@example.com>")
+        self.assertEqual(st.data["sent"], "sending")
+        self.assertTrue(st.data["unknown"])
+        self.assertIsNone(self.good("mail.state", sent="<never@example.com>").data["sent"])
+
+    def test_state_says_it_does_not_know_when_the_copy_takes_too_long(self):
+        self.inbox()
+        self.good("mail.recent")
+        os.environ["MAIL_STATE_BY"] = "0"
+        try:
+            st = self.good("mail.state", message_id="<not-here@example.com>")
+        finally:
+            os.environ.pop("MAIL_STATE_BY", None)
+        self.assertIsNone(st.data["folder"])
+        self.assertTrue(st.data["unknown"])
+        st = self.good("mail.state", message_id="<not-here@example.com>")
+        self.assertIsNone(st.data["folder"])
+        self.assertNotIn("unknown", st.data)
+
+    def sent_lines(self, *entries):
+        path = os.path.join(net.state_dir(), "sent.jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            for e in entries:
+                fh.write(json.dumps(e) + "\n")
+
+    def test_a_mark_belongs_to_its_own_attempt(self):
+        """A draft sent again keeps its Message-ID: a failed first try never marks the second, the latest wins."""
+        self.good("mail.recent")
+        one = {"ts": "x", "day": TODAY, "session": "conv-1", "to": [["", "pedro@example.com"]], "subject": "s",
+               "text": "t", "chars": 1, "attachments": [], "mid": "<d1@example.com>", "status": "sending"}
+        self.sent_lines(one, {"mid": "<d1@example.com>", "status": "failed"}, one,
+                        {"mid": "<d1@example.com>", "status": "sent"})
+        self.assertEqual(self.good("mail.state", sent="<d1@example.com>").data["sent"], "sent")
+        two = dict(one, mid="<d2@example.com>")
+        self.sent_lines(two, {"mid": "<d2@example.com>", "status": "failed"}, two)
+        st = self.good("mail.state", sent="<d2@example.com>")
+        self.assertEqual(st.data["sent"], "sending")  # (not the first try's "failed")
+        self.assertTrue(st.data["unknown"])
+
+    def test_an_unreadable_log_is_not_known_not_failed(self):
+        self.good("mail.recent")
+        path = os.path.join(net.state_dir(), "sent.jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(b"\xff\xfe not utf-8\n")
+        st = self.good("mail.state", sent="<d1@example.com>")
+        self.assertIsNone(st.data["sent"])
+        self.assertTrue(st.data["unknown"])
+
+    def test_a_broken_connection_before_the_data_is_not_sent(self):
+        os.environ["FALKEN_TYPED"] = "pedro@example.com"
+        for drop, code, left in (("RCPT", "NOT_SENT", False), ("DATA", "SEND_REFUSED", False),
+                                 ("AFTER_DATA", "SEND_FAILED", True)):
+            self.srv.smtp.drop = drop
+            n = len(self.srv.sent)
+            done, _ = self.send(to="pedro@example.com", text="hola " + drop)
+            self.assertEqual(done.code, code, (drop, host.as_dict(done)))
+            self.assertEqual(len(self.srv.sent) - n, 1 if left else 0, drop)
+            with open(os.path.join(net.state_dir(), "sent.jsonl"), encoding="utf-8") as fh:
+                mid = [e for e in map(json.loads, fh) if "to" in e][-1]["mid"]
+            st = self.good("mail.state", sent=mid).data["sent"]
+            self.assertEqual(st, "sending" if left else "failed", drop)  # (one that may have left counts)
+        self.srv.smtp.drop = None
 
     def test_unknown_addresses_never_reach_the_question(self):
         self.inbox()
