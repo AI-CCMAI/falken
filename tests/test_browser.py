@@ -108,7 +108,8 @@ class ProfileTest(Sandbox):
             client.close()
         # The names the benchmark's families use: those of the plan (docs/BROWSER-PLAN.md in OSYR)
         self.assertEqual(set(tools), {"open", "read", "find", "follow", "back", "forward", "reload", "tabs", "fill",
-                                      "press", "autofill", "bookmark", "bookmarks", "history", "unbookmark"})
+                                      "press", "autofill", "bookmark", "bookmarks", "history", "unbookmark",
+                                      "history_clear", "history_pause"})
         self.assertEqual(tools["bookmark"]["_meta"]["falken/risk"], "create")
         for name in ("bookmarks", "history"):
             self.assertEqual(tools[name]["_meta"]["falken/risk"], "read", name)
@@ -646,12 +647,18 @@ class BrowserTest(Sandbox):
         self.assertNotIn(".sock", " ".join(f for f in os.listdir(os.path.join(self.env["XDG_RUNTIME_DIR"], "falken",
                                                                                 "browser")) if f != "control.sock"))
 
+    def asked(self, cap, **args):
+        """A capability the host asks about first: it is asked, then run with the person's yes."""
+        r = self.call(cap, **args)
+        self.assertEqual(r.code, "CONFIRM_REQUIRED", host.as_dict(r))
+        return self.good(cap, r.confirm, **args)
+
     def test_bookmark_the_page_on_show_and_undo(self):
         self.open_shop()
+        path = os.path.join(self.env["HOME"], "Bookmarks.html")
         r = self.good("browser.bookmark")
         self.assertEqual(r.data["url"], "https://shop.example")
-        self.assertEqual(r.undo, {"call": "unbookmark", "args": {"url": "https://shop.example"}})
-        path = os.path.join(self.env["HOME"], "Bookmarks.html")
+        self.assertEqual(r.undo["call"], "unbookmark")
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
         self.assertTrue(text.startswith("<!DOCTYPE NETSCAPE-Bookmark-file-1>"))
@@ -666,22 +673,98 @@ class BrowserTest(Sandbox):
         r = host.undo("browser", request="test")
         self.assertTrue(r.ok, host.as_dict(r))
         self.assertEqual([b["url"] for b in self.good("browser.bookmarks").data["bookmarks"]], ["https://shop.example"])
+        # The first bookmark made the file: its undo takes the file away again
+        r = host.undo("browser", request="test")
+        self.assertTrue(r.ok, host.as_dict(r))
+        self.assertFalse(os.path.exists(path))
 
-    def test_the_history_keeps_what_the_browser_showed(self):
+    def test_a_bookmarks_file_another_browser_wrote_keeps_every_byte(self):
+        # A Firefox export: folders, separators, descriptions, icons, tags, a byte that is not UTF-8
+        firefox = (b'<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<!-- This is an automatically generated file. -->\n'
+                   b'<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">\n'
+                   b'<meta http-equiv="Content-Security-Policy" content="default-src \'self\'; script-src \'none\'">\n'
+                   b'<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks Menu</H1>\n\n<DL><p>\n'
+                   b'    <DT><H3 ADD_DATE="1700000000" LAST_MODIFIED="1700000001" PERSONAL_TOOLBAR_FOLDER="true">'
+                   b'Bookmarks Toolbar</H3>\n    <DL><p>\n'
+                   b'        <DT><A HREF="https://trains.example/valencia" ADD_DATE="1700000002" ICON="data:image/png;'
+                   b'base64,iVBORw0KGgo=" TAGS="travel">Train times to Valencia</A>\n'
+                   b'        <DD>Timetables \xff and prices\n    </DL><p>\n    <HR>\n'
+                   b'    <DT><A HREF="https://recipes.example/lemon-cake" ADD_DATE="1700000003">Lemon cake</A>\n'
+                   b'</DL>\n')
+        path = os.path.join(self.env["HOME"], "Bookmarks.html")
+        os.makedirs(self.env["HOME"], exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(firefox)
+        os.chmod(path, 0o644)
+        r = self.good("browser.bookmarks", words="trains")
+        self.assertEqual(r.data["bookmarks"], [{"title": "Train times to Valencia", "url": "https://trains.example/valencia"}])
+        self.assertEqual(self.good("browser.bookmarks").data["total"], 2)
+        self.good("browser.bookmark", url="https://tides.example/varela", title="Tides")
+        with open(path, "rb") as fh:
+            after = fh.read()
+        added = [l for l in after.split(b"\n") if b"tides.example" in l]
+        self.assertEqual(len(added), 1)
+        self.assertEqual(after.replace(added[0] + b"\n", b"", 1), firefox)       # everything else, byte for byte
+        self.assertLess(after.index(b"tides.example"), after.rindex(b"</DL>"))   # inside the top list
+        self.assertGreater(after.index(b"tides.example"), after.index(b"lemon-cake"))
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o644)
+        r = host.undo("browser", request="test")
+        self.assertTrue(r.ok, host.as_dict(r))
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), firefox)
+        # An undo after the person changed that line takes nothing else out
+        self.good("browser.bookmark", url="https://tides.example/varela", title="Tides")
+        with open(path, "rb") as fh:
+            changed = fh.read().replace(b">Tides</A>", b">Tide tables</A>")
+        with open(path, "wb") as fh:
+            fh.write(changed)
+        self.assertEqual(host.undo("browser", request="test").code, "NOT_FOUND")
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), changed)
+
+    def test_the_history_keeps_what_the_browser_showed_and_asks_before_it_is_read(self):
         path = os.path.join(self.env["XDG_DATA_HOME"], "falken", "browser", "history.tsv")
         os.makedirs(os.path.dirname(path))
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("2025-11-28T19:40:00\tLemon cake - Maria's kitchen\thttps://recipes.example/lemon-cake\n")
-        self.assertEqual(self.good("browser.history").data["total"], 1)
+        self.assertEqual(self.asked("browser.history").data["total"], 1)
         self.open_shop()
-        r = self.good("browser.history")
+        r = self.asked("browser.history")
         self.assertEqual([p["url"] for p in r.data["pages"]], ["https://shop.example", "https://recipes.example/lemon-cake"])
-        r = self.good("browser.history", words="the lemon cake recipe")
+        r = self.asked("browser.history", words="the lemon cake recipe")
         self.assertEqual([p["title"] for p in r.data["pages"]], ["Lemon cake - Maria's kitchen"])
-        r = self.good("browser.history", words="tarta")
+        r = self.asked("browser.history", words="tarta")
         self.assertEqual(r.data["total"], 0)
         self.assertIn("browser.bookmarks", r.hint)
 
+    def test_the_history_never_keeps_what_was_searched_and_the_person_clears_or_pauses_it(self):
+        self.good("browser.open", target="weather in Madrid")      # a search: the words are in its address
+        browser.remember("https://user:pw@shop.example/cart?item=mug&token=abc#pay", "Cart for ana")
+        path = os.path.join(self.env["XDG_DATA_HOME"], "falken", "browser", "history.tsv")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        for secret in ("weather", "Madrid", "mug", "token", "abc", "pay", "ana", "pw"):
+            self.assertNotIn(secret, text, secret)
+        self.assertIn("\thttps://duckduckgo.com/\n", text)
+        self.assertIn("\t\thttps://shop.example/cart\n", text)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        # Clear and pause are the person's: not offered to an agent, and asked even then
+        client = host.connect(host.load_manifests()["browser"])
+        try:
+            tools = {t["name"]: t for t in client.list_tools()}
+        finally:
+            client.close()
+        for name in ("history_clear", "history_pause"):
+            self.assertFalse(tools[name]["_meta"].get("falken/listed", True), name)
+            self.assertTrue(tools[name]["_meta"].get("falken/confirm"), name)
+        self.assertTrue(tools["history"]["_meta"].get("falken/confirm"))
+        self.asked("browser.history_pause", on=True)
+        self.good("browser.open", target="https://shop.example/")
+        with open(path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), text)
+        self.asked("browser.history_pause", on=False)
+        self.asked("browser.history_clear")
+        self.assertFalse(os.path.exists(path))
 
     def test_no_screen_and_unsafe_folders(self):
         os.environ.pop("WAYLAND_DISPLAY")

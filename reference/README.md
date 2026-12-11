@@ -322,11 +322,17 @@ of other tools; any other unknown argument is still an error.
   `follow` have a preview that gives the address and whether a link stays on the same site, computed by the same
   function that opens it. Only `http:` and `https:`; a page that went to another scheme is not read.
 - **Bookmarks and history** (11 Dec 2026): `bookmark` (`create`) saves the page on show, or an address, in
-  `~/Bookmarks.html` (the Netscape file Firefox and Chrome import; only `http:` and `https:`); undo takes it out
-  (`unbookmark`, unlisted). `bookmarks` and `history` (`read`) find saved pages and pages seen before by words of
-  their title or address. Every page an `open`, `follow`, `back`, `forward` or `reload` result shows is a
-  line of `~/.local/share/falken/browser/history.tsv` (when, title, address; the last 5,000 kept). Pages the person
-  opens by hand in the window are not in it yet.
+  `~/Bookmarks.html` (the Netscape file Firefox and Chrome import and export; only `http:` and `https:`). It never
+  rewrites a file another browser wrote: it reads it whole (a file over 32 MB is refused, never cut) and puts one
+  line before the last `</DL>`, every other byte as it was (folders, separators, descriptions, icons); undo
+  (`unbookmark`, unlisted) takes out exactly that line, and nothing if the person changed it. `bookmarks` (`read`)
+  finds saved pages by words of their title or address, in any folder. Every page an `open`, `follow`, `back`,
+  `forward` or `reload` result shows is a line of `~/.local/share/falken/browser/history.tsv` (0600: when, title,
+  address; the last 5,000 kept), **never what was searched**: an address keeps its scheme, site and path only (no
+  query, no fragment, no user name), and a page whose address had a query keeps no title. Reading it (`history`) is
+  asked to the person every time (`falken/confirm`). `history_clear` and `history_pause` are the person's own
+  commands: unlisted, so an agent is not offered them, and asked even then. Pages the person opens by hand in the
+  window are not in it yet.
 - **Later:** downloads (`~/Downloads`). Not built yet.
 
 ## What Mail decided (7 Dec 2026)
