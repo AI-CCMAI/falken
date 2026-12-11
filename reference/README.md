@@ -30,7 +30,7 @@ capabilities that are offered to the agent; each application also has some that 
 | Notes | Markdown notes and lists | `~/Notes` | find, list, get, show, create, add, change, remove, rewrite, rename, delete, restore |
 | Agenda | appointments, reminders, birthdays | `~/Calendar/agenda.ics` | list, find, show, add, birthdays, change, delete |
 | Contacts | people: emails, phones, birthday, address, groups | `~/Contacts/contacts.vcf` | find, list, get, show, add, change, delete, merge, duplicates, import, export |
-| Mail | one IMAP/SMTP account | Maildir copy in `~/Mail` | recent, find, open, draft, send, save, move, check |
+| Mail | one IMAP/SMTP account | Maildir copy in `~/Mail` (read and flagged marks) | recent, find, open, draft, send, save, move, check; unread (not listed: the unread of the last days, flagged or known senders named first, for a morning brief) |
 | Browser | a plain web browser (cog) | profile in `~/.local/share/falken/browser` | open, follow, read, find, back, forward, reload, tabs, fill, press, autofill |
 | News | a briefing from feeds the user chose | host's state folder | brief, sources, add, remove, section, open, daily, alert, alerts, unalert, check |
 | Weather | now and the forecast (Open-Meteo) | host's state folder | now, forecast, set_home, home, morning |

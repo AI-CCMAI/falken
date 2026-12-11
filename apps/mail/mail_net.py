@@ -911,7 +911,7 @@ def parse(data):
     return email.message_from_bytes(data, policy=email.policy.default)
 
 
-def add_local(role, data, seen, key=None):
+def add_local(role, data, seen, key=None, flagged=False):
     """Puts a mail in the copy; returns its key. With a key (a server's mail: "u<uidvalidity>-<uid>"), the file is
     named by it and a mail already there under that key is kept, not added twice: a copy brought up to date halfway
     (the file written, the index not) is put right by the next update."""
@@ -921,12 +921,15 @@ def add_local(role, data, seen, key=None):
         msg.set_subdir("cur")
         if seen:
             msg.add_flag("S")
+        if flagged:
+            msg.add_flag("F")
         return md.add(msg)
     if not re.fullmatch(r"u\d+-\d+", key):
         raise ValueError("not a key of the copy")
     if key in local_files(role):  # (the real file: a left-over .tmp is not one)
         return key
-    write_private(os.path.join(folder_path(role), "cur", key + ":2," + ("S" if seen else "")), data,
+    write_private(os.path.join(folder_path(role), "cur", key + ":2," + ("F" if flagged else "") + ("S" if seen else "")),
+                  data,
                   tmp_dir=os.path.join(folder_path(role), "tmp"))
     return key
 
@@ -989,15 +992,20 @@ def local_flags(role, key):
 
 
 def set_local_seen(role, key, seen):
+    set_local_flag(role, key, "S", seen)
+
+
+def set_local_flag(role, key, letter, on):
+    """A Maildir flag of one mail of the copy: S read, F flagged (starred) on the server."""
     md = maildir(role)
     try:
         msg = md.get_message(key)
     except (KeyError, OSError):
         return
-    if seen:
-        msg.add_flag("S")
+    if on:
+        msg.add_flag(letter)
     else:
-        msg.remove_flag("S")
+        msg.remove_flag(letter)
     md[key] = msg
 
 
@@ -1275,6 +1283,8 @@ def sync_folder(conn, idx, role, name, quick=False, deadline=None, save=None, at
             e = known.get(str(u))
             if e and ("S" in here.get(e["key"], "")) != ("\\Seen" in v["flags"]):
                 set_local_seen(role, e["key"], "\\Seen" in v["flags"])
+            if e and ("F" in here.get(e["key"], "")) != ("\\Flagged" in v["flags"]):
+                set_local_flag(role, e["key"], "F", "\\Flagged" in v["flags"])
         if full_flags:
             f["flags_from"] = chunk[-1]
     else:
@@ -1366,7 +1376,7 @@ def keep_new(idx, role, validity, known, u, g, partial):
     elif partial:
         data = data.rstrip(b"\r\n") + b"\r\nX-Falken-Partial: yes\r\n\r\n(This mail is bigger than 25 MB: " \
             b"only its header was copied.)\r\n"
-    key = add_local(role, data, "\\Seen" in g["flags"], server_key(validity, u))
+    key = add_local(role, data, "\\Seen" in g["flags"], server_key(validity, u), flagged="\\Flagged" in g["flags"])
     entry = entry_of(role, key, data)
     if partial:
         entry["partial"] = partial

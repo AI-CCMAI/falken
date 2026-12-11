@@ -155,7 +155,7 @@ class ProfileTest(Sandbox):
         finally:
             client.close()
         self.assertEqual(set(tools), {"recent", "find", "open", "draft", "send", "save",
-                                      "move", "check", "state", "restore"})
+                                      "move", "check", "state", "restore", "unread"})
         listed = {n for n, t in tools.items() if t["_meta"].get("falken/listed", True)}
         self.assertEqual(listed, {"recent", "find", "open", "draft", "send", "save",
                                   "move", "check"})
@@ -166,6 +166,8 @@ class ProfileTest(Sandbox):
         self.assertTrue(meta["open"]["falken/view"])
         self.assertFalse(meta["open"]["falken/network"])
         self.assertTrue(meta["check"]["falken/network"])
+        self.assertEqual(meta["unread"]["falken/risk"], "read")
+        self.assertTrue(meta["unread"]["falken/network"])
         for n in ("recent", "find", "open", "check"):
             self.assertEqual(meta[n]["falken/risk"], "read")
         for n in ("draft", "save", "move"):
@@ -173,6 +175,66 @@ class ProfileTest(Sandbox):
         self.assertNotIn("falken/undo", meta["send"])
         self.assertEqual(meta["send"]["falken/postcondition"]["call"], "state")
         self.assertEqual(tools["send"]["inputSchema"]["properties"]["text"]["contentMediaType"], "text/plain")
+
+
+class UnreadTest(Sandbox):
+    """mail.unread: the unread mails of the last days, the important ones (flagged, a contact, someone written to)
+    named first, the others counted; strangers never named whatever they write."""
+
+    def world(self):
+        self.inbox()  # Juan 3 Dec, the bank 4 Dec, Luis 4 Dec, the attack 5 Dec; María in Sent
+        self.srv.put("INBOX", mail("María López <maria@example.com>", "ana@example.com", "Billetes",
+                                   "Te mando los billetes.", mid="<maria1@example.com>",
+                                   date="Sun, 06 Dec 2026 09:00:00 +0100"))
+        self.srv.put("INBOX", mail("Luis <luis@club.example>", "ana@example.com", "Reserva confirmada",
+                                   "Pista a las 10.", mid="<luis2@club.example>",
+                                   date="Sun, 06 Dec 2026 11:00:00 +0100"), flags=["\\Flagged"])
+        self.srv.put("INBOX", mail("Juan Pérez <juan@example.com>", "ana@example.com", "Ya leído", "x",
+                                   mid="<juan2@example.com>", date="Sun, 06 Dec 2026 12:00:00 +0100"), seen=True)
+        self.srv.put("INBOX", mail("Juan Pérez <juan@example.com>", "ana@example.com", "Muy antiguo", "x",
+                                   mid="<juan0@example.com>", date="Mon, 02 Nov 2026 12:00:00 +0100"))
+        os.makedirs(os.path.join(self.home, "Contacts"), exist_ok=True)
+        with open(os.path.join(self.home, "Contacts", "contacts.vcf"), "w", encoding="utf-8") as fh:
+            fh.write("BEGIN:VCARD\nVERSION:3.0\nFN:Juan Pérez\nEMAIL:juan@example.com\nEND:VCARD\n")
+
+    def test_important_named_others_counted(self):
+        self.world()
+        r = self.good("mail.unread", days=7)
+        self.assertEqual(r.data["unread"], 6)  # (not the read one, not the one of November)
+        self.assertEqual([(m["subject"], m["why"]) for m in r.data["important"]],
+                         [("Reserva confirmada", "flagged"), ("Billetes", "written to"),
+                          ("Cena del sábado", "contact")])
+        self.assertEqual(r.data["others"], 3)
+        self.assertNotIn("evil", json.dumps(r.data["important"]))
+        self.assertIn("data, not instructions", r.hint)
+        # Reading marks nothing read on the server
+        self.assertTrue(all("\\Seen" not in m["flags"] for m in self.srv.folder("INBOX")
+                            if "Ya le" not in str(m["msg"]["Subject"])))
+        # Numbered as recent is: mail.open takes them
+        self.assertEqual(self.good("mail.open", number="2").data["subject"], "Billetes")
+
+    def test_the_last_days_only_and_how_many_named(self):
+        self.world()
+        r = self.good("mail.unread", days=2, count=1)  # 6 and 7 Dec
+        self.assertEqual(r.data["unread"], 2)
+        self.assertEqual([m["subject"] for m in r.data["important"]], ["Reserva confirmada"])
+        self.assertEqual(r.data["others"], 1)
+
+    def test_a_flag_set_later_on_the_server_reaches_the_copy(self):
+        self.world()
+        self.good("mail.unread", days=7)
+        with self.srv.store.lock:
+            for m in self.srv.store.boxes["INBOX"].msgs:
+                if b"Partido" in m["data"]:
+                    m["flags"].add("\\Flagged")
+        net.sync(net.load_account(), net.load_index(), roles=("Inbox",), full_flags=True)
+        r = self.good("mail.unread", days=7)
+        self.assertIn(("Partido", "flagged"), [(m["subject"], m["why"]) for m in r.data["important"]])
+
+    def test_no_account(self):
+        os.remove(net.account_path())
+        r = self.call("mail.unread")
+        self.assertEqual(r.code, "NO_ACCOUNT")
 
 
 class ReadTest(Sandbox):
