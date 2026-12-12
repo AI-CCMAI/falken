@@ -661,10 +661,51 @@ class BrowserTest(Sandbox):
             time.sleep(0.05)
         for _ in range(2):  # the first call finds the tab listed and dead, the next one no tab: the same answer
             r = self.call("browser.read")
-            self.assertEqual(r.code, "BROWSER_STOPPED", host.as_dict(r))
+            self.assertEqual(r.code, "BROWSER_NOT_OPEN", host.as_dict(r))
             self.assertIn("browser.open", r.hint)
+            self.assertNotIn("crash", str(host.as_dict(r)))  # (a closed window looks the same)
         self.assertEqual(self.good("browser.open", target="shop.example").data["title"], "Shop")
         self.assertEqual(self.good("browser.read").data["title"], "Shop")
+
+    def test_an_engine_that_dies_while_the_page_loads_ends_the_wait(self):
+        import subprocess
+        from unittest import mock
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()  # (reaped: no process, no zombie)
+        os.makedirs(os.path.dirname(browser.tabs_path()), exist_ok=True)
+        browser.save_tabs({"next": 2, "current": "t1", "tabs": [{"id": "t1", "pid": gone.pid}]})
+        with mock.patch.object(browser, "pages", lambda tab: []):
+            with self.assertRaises(browser.BrowserError) as c:
+                browser.on_show("t1")  # the engine_gone() branch
+            self.assertEqual(c.exception.code, "BROWSER_NOT_OPEN")
+            t0 = time.monotonic()
+            with self.assertRaises(browser.BrowserError) as c:
+                browser.settled("t1", wait=5)  # re-raised at once, not after the wait
+            self.assertEqual(c.exception.code, "BROWSER_NOT_OPEN")
+            self.assertLess(time.monotonic() - t0, 2)
+            # an engine still there is a page still coming
+            live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+            self.addCleanup(lambda: (live.kill(), live.wait()))
+            browser.save_tabs({"next": 2, "current": "t1", "tabs": [{"id": "t1", "pid": live.pid}]})
+            with self.assertRaises(browser.BrowserError) as c:
+                browser.on_show("t1")
+            self.assertEqual(c.exception.code, "PAGE_NOT_READY")
+
+    def test_a_window_closed_by_the_user_does_not_leave_a_crash_flag(self):
+        self.open_shop()
+        tabs = os.path.join(self.env["XDG_RUNTIME_DIR"], "falken", "browser", "tabs.json")
+        with open(tabs) as fh:
+            pid = json.load(fh)["tabs"][0]["pid"]
+        os.killpg(pid, signal.SIGTERM)  # (the X of the window)
+        for _ in range(100):
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.call("browser.read").code, "BROWSER_NOT_OPEN")
+        with open(tabs) as fh:
+            self.assertNotIn("stopped", json.load(fh))
 
     def asked(self, cap, **args):
         """A capability the host asks about first: it is asked, then run with the person's yes."""

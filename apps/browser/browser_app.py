@@ -415,17 +415,18 @@ def engine_gone(tab):
 
 
 def stopped_error():
-    # 12 Dec 2026 (pilot 5): a dead engine was told as PAGE_NOT_READY ("try again in a moment") and then as
-    # BROWSER_NOT_OPEN, which hid an engine crash for four pilots. It has its own code, and the way out.
-    return BrowserError("BROWSER_STOPPED", "The browser engine stopped (it crashed): reading again does not help. "
-                                            "browser.open with the address opens the page again.")
+    # 12 Dec 2026 (pilot 5): a dead engine was told as PAGE_NOT_READY ("try again in a moment"), which hid it. It is
+    # BROWSER_NOT_OPEN now, in words that do not say why: a window the user closed with its X and an engine that crashed
+    # look the same from here (cog is not our child: no exit status to read), so neither is claimed.
+    return BrowserError("BROWSER_NOT_OPEN", "The browser is not open (its window is gone: closed, or the engine "
+                                            "stopped): reading again does not help. browser.open with the address "
+                                            "opens the page again.")
 
 
 def live_tabs():
     st = load_tabs()
     tabs = [t for t in st["tabs"] if isinstance(t, dict) and alive(t.get("pid"))]
     if len(tabs) != len(st["tabs"]):
-        st["stopped"] = True  # (closing a tab takes it out of the list by itself: a tab that is still listed and gone died)
         st["tabs"] = tabs
         if st.get("current") not in {t["id"] for t in tabs}:
             st["current"] = tabs[-1]["id"] if tabs else None
@@ -436,8 +437,6 @@ def live_tabs():
 def current_tab():
     st = live_tabs()
     if not st["current"]:
-        if st.get("stopped"):
-            raise stopped_error()
         raise BrowserError("BROWSER_NOT_OPEN", "The browser is not open: browser.open opens it.")
     return st["current"]
 
@@ -472,7 +471,6 @@ def start_tab(url):
     finally:
         if err is not None:
             os.close(err)
-    st.pop("stopped", None)
     st["tabs"].append({"id": tab, "pid": proc.pid, "start": start_time(proc.pid)})
     st["next"] = int(st.get("next") or 1) + 1
     st["current"] = tab
@@ -513,7 +511,7 @@ def settled(tab, before=None, wait=LOAD_WAIT):
         try:
             last = on_show(tab)
         except BrowserError as e:
-            if e.code == "BROWSER_STOPPED":
+            if e.code == "BROWSER_NOT_OPEN":
                 raise
             last = None
         if last:
