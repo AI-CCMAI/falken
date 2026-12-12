@@ -8,11 +8,12 @@ pictures (on the screen, PNG, SVG, PDF) are drawn here with the standard library
 
 By hand (12 Dec 2026: the detail a person wants in an architecture diagram is not reached by words): edit ("open it
 so I can edit it") opens the diagram in draw.io itself, offline, in the system's browser engine, for the person to
-change with the mouse (diagrams_editor: a helper on 127.0.0.1 only, a token per launch, confined with Landlock; OSYR
-installs draw.io as package/drawio). Their save goes through save_by_hand: only that file, read back as a file from
+change with the mouse (diagrams_editor: a helper on 127.0.0.1 only, a one-time address then a session cookie,
+Landlock; OSYR installs draw.io as package/drawio). Their save goes through save_by_hand: only that file, read back as a file from
 elsewhere is, the version before kept. While the editor is open the assistant's changes are refused (EDITOR_OPEN:
 the person's next save would undo them); afterwards read says whether they saved, and changes are made in place
-from what they left.
+from what they left. Unsaved changes of a closed window are kept apart (.versions/<id>.drawio/unsaved.recovery) and
+brought back by the next edit.
 
 Kinds: flowchart, tree (org chart), mind map, sequence diagram, network or architecture (boxes in groups),
 timeline, any boxes and arrows (graph); infrastructure (servers, databases, firewalls... with their pictures, in
@@ -368,25 +369,82 @@ def editor_open(pid, name=None):
     return None
 
 
-def by_hand(pid):
-    """What the person did with this diagram in the editor, in words for the agent, or None."""
+def by_hand(pid, rev=None):
+    """What the person did with this diagram in the editor, in words for the agent, or None. rev: the file's mark
+    now (when the last save by hand is not it, the diagram was changed since)."""
     try:
         st = editor.status(pid)
     except OSError:
         return None
+    left = recovery_of(pid) is not None
+    keep = (" Unsaved changes made by hand are kept apart (the window was closed before saving): diagrams.edit "
+            "opens the editor with them, for the user to save or drop.") if left else ""
     if not st:
-        return None
+        return keep.strip() or None
     if st.get("open"):
         return "It is open in the editor now: the user is changing it by hand (what they do is in the file once " \
                "they save)."
-    when = time.strftime("%H:%M", time.localtime(st.get("ended") or st.get("started") or 0))
+    when = time.strftime("%H:%M", time.localtime(st.get("ended") or st.get("saved_at") or st.get("started") or 0))
     n = int(st.get("saves") or 0)
     if n:
+        if rev is not None and st.get("rev") and st.get("rev") != rev:
+            return (f"The user changed it by hand in the editor and saved it ({n} time{'' if n == 1 else 's'}; the "
+                    f"editor closed at {when}); it was changed again since then." + keep)
         return (f"The user changed it by hand in the editor and saved it ({n} time{'' if n == 1 else 's'}; the editor "
-                f"closed at {when}): this is the diagram as they left it.")
+                f"closed at {when}): this is the diagram as they left it." + keep)
     if st.get("phase") == "failed" or st.get("error"):
-        return f"The editor did not work ({st.get('error') or 'it failed'}); the diagram is as it was."
-    return f"The user closed the editor at {when} without saving: the diagram is as it was."
+        return f"The editor did not work ({st.get('error') or 'it failed'}); the diagram is as it was." + keep
+    return f"The user closed the editor at {when} without saving: the diagram is as it was." + keep
+
+
+def recovery_paths(pid):
+    folder = versions_dir(pid)
+    return os.path.join(folder, "unsaved.recovery"), os.path.join(folder, "unsaved.json")
+
+
+def recovery_of(pid):
+    """The drawing the person had not saved when the editor's window closed, kept apart: (bytes, meta) or None."""
+    if not valid_id(pid):
+        return None
+    data_p, meta_p = recovery_paths(pid)
+    if not regular(data_p):
+        return None
+    try:
+        data = read_bytes(data_p)
+        meta = json.loads(read_bytes(meta_p, 4096).decode("utf-8")) if regular(meta_p) else {}
+    except (OSError, ValueError, drawio.DrawioError):
+        return None
+    return data, meta if isinstance(meta, dict) else {}
+
+
+def keep_recovery(pid, data):
+    """What the editor's helper writes as the person draws (draw.io's autosave): a recovery copy beside the kept
+    versions, never over the diagram. Read back first as a save is. A Result."""
+    if not isinstance(data, (bytes, bytearray)) or not valid_id(pid) or not regular(path_of(pid)):
+        return fail("BAD_ARGS", "Nothing was kept: not a diagram of Documents.")
+    data = bytes(data)
+    if len(data) > MAX_FILE:
+        return fail("TOO_BIG", f"The drawing is too big to keep ({MAX_FILE >> 20} MB at most).")
+    try:
+        Opened({"id": pid, "path": path_of(pid)}, data).counts()
+    except Exception as e:  # noqa: BLE001 (not kept; the drawing is still in the editor)
+        return fail("CANNOT_READ", f"The drawing could not be read back ({type(e).__name__}); not kept.")
+    real_dir(versions_dir())
+    real_dir(versions_dir(pid))
+    data_p, meta_p = recovery_paths(pid)
+    write_file(data_p, data)
+    write_file(meta_p, json.dumps({"time": time.time(), "base": sha(read_bytes(path_of(pid)))}).encode())
+    return ok({"id": pid}, say="Kept.")
+
+
+def drop_recovery(pid):
+    if not valid_id(pid):
+        return
+    for p in recovery_paths(pid):
+        try:
+            os.remove(p)
+        except FileNotFoundError:
+            pass
 
 
 # --- Making and keeping ----------------------------------------------------------------------------
@@ -567,7 +625,7 @@ def read(diagram):
     elif not o.own:
         data["changed_in_drawio"] = True
     hints = o.notes() + [DATA_HINT]
-    hand = by_hand(o.id) if o.here else None
+    hand = by_hand(o.id, o.rev) if o.here else None
     if hand:
         data["by_hand"] = hand
         hints.insert(0, hand)
@@ -1450,13 +1508,26 @@ def edit(diagram):
                                    "and closes it first. Nothing was changed.", {"open": now.get("id")})
     import falken
     lib = os.path.dirname(os.path.dirname(os.path.abspath(falken.__file__)))
+    back = recovery_of(c["id"]) is not None
     st, why = editor.start(c["id"], lib)
+    if why == "BUSY":
+        return fail("EDITOR_BUSY", "The editor already has another diagram open: the user saves and closes it first. "
+                                   "Nothing was changed.", {"diagram": c["id"]})
     if why:
         print(f"diagrams.edit: the editor did not open: {why}", file=sys.stderr, flush=True)
         return fail("EDITOR_FAILED", f"The editor did not open: {why}. Nothing was changed.", {"diagram": c["id"]})
     say = (f"'{name}' is opening in the editor (it is slow to start)" if st.get("slow")
            else f"'{name}' is open in the editor") + ", for the user to change by hand. Nothing has changed yet."
-    return ok({"id": c["id"], "title": name, "editor": "open"}, say=say, hint=EDIT_HINT)
+    if back:
+        say += " It shows the changes they made by hand last time and did not save, for them to save or drop."
+    data = {"id": c["id"], "title": name, "editor": "open", "recovered": back}
+    if "landlock" in st:
+        data["confined"] = st["landlock"]
+    hint = EDIT_HINT
+    if st.get("landlock") == 0:
+        print("diagrams.edit: the editor's helper is not confined (no Landlock)", file=sys.stderr, flush=True)
+        hint += " (This system's kernel does not confine the editor's helper: it still only listens on this computer.)"
+    return ok(data, say=say, hint=hint)
 
 
 EDIT_HINT = ("The user changes it themself: you did not change it. What they do is in the file once they save in the "

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A stand-in for cog in the Diagrams editor's live test (tests/test_diagrams.py, EditorLiveTest): started by the
-helper exactly as cog would be (--gapplication-app-id=... --proxy=URL --ignore-host=127.0.0.1 URL), it opens the URL
+helper exactly as cog would be (--gapplication-app-id=... --proxy=URL --ignore-host=127.0.0.1:PORT URL), it opens the URL
 in headless Chromium (OSYR_CHROME, or Playwright's chrome-headless-shell) driven over the DevTools pipe, and plays a
 person: waits for draw.io to show the diagram, clicks the drawing, selects everything, duplicates it (Ctrl+A,
 Ctrl+D), saves (Ctrl+S), tries to reach another site from the page, then presses draw.io's Exit. What it saw goes
@@ -147,6 +147,13 @@ def main(argv):
         key("a", "KeyA", 65)
         key("d", "KeyD", 68)
         LOG["steps"].append("duplicated")
+        rec = os.path.join(os.environ.get("DOCUMENTS_DIR") or "", ".versions", "order-handling.drawio",
+                           "unsaved.recovery")
+        for _ in range(20):   # draw.io's autosave, kept apart by the helper
+            if os.path.exists(rec):
+                break
+            time.sleep(0.3)
+        LOG["recovery_kept"] = os.path.exists(rec)
         key("s", "KeyS", 83)
         time.sleep(2.5)
         LOG["steps"].append("saved")
@@ -154,6 +161,20 @@ def main(argv):
                                                         "e => 'blocked: ' + e)", "awaitPromise": True,
                                           "returnByValue": True}, session=s)
         LOG["fetch_outside"] = res.get("result", {}).get("value")
+        # the address in this process's command line, used again (as another process reading it would)
+        res = c.call("Runtime.evaluate", {"expression": f"fetch({json.dumps(url)}, {{credentials: 'omit', "
+                                                        "redirect: 'manual'}).then(r => r.status, e => 'error ' + e)",
+                                          "awaitPromise": True, "returnByValue": True}, session=s)
+        LOG["argv_again"] = res.get("result", {}).get("value")
+        # a link in the diagram: window.open and draw.io's openLink open nothing, the page stays
+        ev("(function(){var w = document.getElementById('editor').contentWindow; w.open('http://example.com/x', "
+           "'_blank'); if (w.Graph) { w.Graph.prototype.openLink('http://example.com/y', '_self'); } "
+           "var a = w.document.createElement('a'); a.href = 'http://example.com/z'; w.document.body.appendChild(a); "
+           "a.click(); return 1;})()")
+        time.sleep(1.5)
+        LOG["after_link"] = ev("location.pathname === '/' && "
+                               "document.getElementById('editor').contentWindow.location.pathname"
+                               ".endsWith('/drawio/index.html') ? 'same page' : location.href")
         LOG["status"] = ev("(document.getElementById('editor').contentDocument.querySelector('.geStatus') || "
                            "{}).textContent")
         ev("document.getElementById('editor').contentWindow.postMessage(JSON.stringify({action: 'exit'}), "

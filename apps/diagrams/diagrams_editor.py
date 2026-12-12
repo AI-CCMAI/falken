@@ -1,34 +1,48 @@
 """Diagrams' editor: one diagram of Documents in draw.io, for the person to change by hand with the mouse.
 
 diagrams.edit starts this helper (python3 -I -B diagrams_editor.py --diagram ID --lib FALKEN_LIB) and returns once
-the editor shows the diagram. The helper:
+the editor shows the diagram. What protects what:
 
-- listens on 127.0.0.1 only, on a port the kernel picks, and answers only paths under /<token>/, a secret made for
-  this launch (32 random bytes) and given to the engine in its address; a Host header that is not that address, a
-  request through the proxy (an absolute address), a POST whose Origin is not that address, anything else: 403;
-- serves draw.io's static files (FALKEN_DRAWIO_DIR, default /usr/share/drawio: OSYR's package/drawio) inside their
-  folder only (no '..', no hidden names, no link out of it, regular files only), the bridge page and its script, and
-  the diagram it was started for, as it is in the file now;
-- starts the browser engine (FALKEN_DIAGRAMS_ENGINE, default cog: OSYR's WPE WebKit) on the bridge page, with this
-  helper as the engine's proxy for every address but 127.0.0.1 (so a link to anywhere else gets a 403 and the
-  engine resolves no name), a profile of its own in the runtime folder (taken away at the end), and an app id
-  falken-diagrams-editor.<random> (OSYR's sway rules: windows named falken- are never typed into by the assistant);
-- every answer carries a Content-Security-Policy that lets the page load and connect to nothing but this address
-  (with data: and blob: for its own pictures), and draw.io runs with lockdown, stealth, no plugins, no service
-  worker and no storage services (embed=1&proto=json, and package/drawio's PreConfig.js);
-- confines itself, after the engine has started, with Landlock (when the kernel has it; a kernel without it is
-  logged and the rest still holds): it may read the system's files, draw.io's and its own code, and write only in
-  Documents (the diagram and its kept versions) and its runtime folder; it may make no new TCP connection and bind
-  no other port (Landlock ABI 4 and later);
-- writes a save only through diagrams_app.save_by_hand, the application's own path: only the file it was started
-  for, read back first as any draw.io file from elsewhere is (size, no DOCTYPE or entity, a drawing that can be
-  read), the version before kept in Documents/.versions;
-- ends when the engine ends (the window closed) or draw.io says exit (its Exit button), and records what
-  happened (saves, errors) in its state file, which diagrams.read and diagrams.edit report.
+- Who may talk to it. It listens on 127.0.0.1 only, on a port the kernel picks. Every connection must come from a
+  socket of this user (the kernel's table of TCP sockets, /proc/net/tcp, says whose the other end is: another user
+  of the machine is refused before anything is read). The engine is given a one-time address (/open/<token>): its
+  first request trades it for a session secret in an HttpOnly, SameSite=Strict cookie, and the address is dead
+  after that one use, so the token another process may read in the engine's command line is worth nothing. Every
+  other request needs the cookie; a Host that is not this address, a POST whose Origin is not this address, a
+  request through the proxy for another address, CONNECT or any other method, a path outside draw.io's folder (no
+  '..', no hidden names, no link out of it, regular files only): 403, logged.
+- What the page may reach. Every answer carries a Content-Security-Policy that lets the page load and connect to
+  nothing but this address (with data: and blob: for its own pictures); draw.io runs with lockdown, stealth, no
+  plugins, no service worker and no storage services (embed=1&proto=json, and package/drawio's PreConfig.js); this
+  helper serves its own js/PostConfig.js, which opens no link (window.open, a link's click, draw.io's openLink: the
+  person is told the address instead), so a link in a diagram cannot replace the editor's page.
+- The engine (FALKEN_DIAGRAMS_ENGINE, default cog: OSYR's WPE WebKit) gets this helper as its proxy for every
+  address but this one (--ignore-host=127.0.0.1:<port>; a request for another local port goes to the proxy and gets
+  a 403), only the environment it needs (its display, its runtime folder, its session bus, the language, and a
+  profile of its own in the runtime folder, removed by the next launch), and, when the kernel has Landlock ABI 4 or
+  later, a domain of its own that lets it connect by TCP to this helper's port only and bind none. Its files are NOT
+  confined: Landlock's file rules stop WebKit's own bubblewrap sandbox (it may not write its user namespace's maps
+  or mount), which matters more; its web processes stay in WebKit's sandbox.
+- The helper itself, once the engine has started, confines itself with Landlock (a kernel without it is logged and
+  shown in edit's answer as confined: 0): it may read the system's files, draw.io's and its own code, write only in
+  Documents and its runtime folder, make no TCP connection and bind no port (ABI 4), and with ABI 6 neither reach an
+  abstract unix socket nor signal a process outside its domain. It keeps no address of the compositor or the bus:
+  the one connection to sway it needs (the workspace it goes back to) is opened before and kept. A small process
+  started before the helper confines itself ends the engine when the helper ends, whatever way.
+- What may be written. A save goes only through diagrams_app.save_by_hand, the application's own path: only the
+  file it was started for, at most 10 MB, read back first as any draw.io file from elsewhere is (no DOCTYPE or
+  entity, a drawing that can be read), the version before kept in Documents/.versions. The state (saves, the mark
+  of the file saved) is written at every save, so it is right even if the helper is killed.
+- What is never lost. draw.io's autosave events keep the unsaved drawing in a recovery file beside the kept
+  versions (Documents/.versions/<id>.drawio/unsaved.recovery, never over the diagram); a save or a deliberate
+  discard takes it away. If the window is closed with unsaved changes, the next edit of that diagram brings them
+  back, unsaved, and says so; diagrams.read tells the agent they are there.
 
-The bridge page holds draw.io in a frame and speaks its embed protocol: init -> load (the xml), save -> POST save
--> status (saved) or dialog (refused: the person sees why; the change stays in the editor), exit -> POST event.
-What goes wrong is shown to the person in the editor and written on stderr (Falken's diagrams-editor.err).
+The bridge page holds draw.io in a frame and speaks its embed protocol: init -> load (the xml), autosave -> POST
+recover, save -> POST save -> status (saved) or dialog (refused: the person sees why; the change stays in the
+editor), exit -> POST event. It ends when the engine ends (the window closed) or draw.io says exit (its Exit
+button), and records what happened in its state file, which diagrams.read and diagrams.edit report. What goes wrong
+is shown to the person in the editor and written on stderr (Falken's diagrams-editor.err).
 """
 import argparse
 import ctypes
@@ -40,7 +54,9 @@ import os
 import secrets
 import shutil
 import signal
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -54,6 +70,10 @@ DEFAULT_DRAWIO = "/usr/share/drawio"
 READY_WAIT = 20.0          # seconds diagrams.edit waits for the editor to show the diagram (a request has 30)
 FIRST_WORKSPACE = 3        # (1 is the assistant's, 2 the browser's)
 MAX_BODY = (10 << 20) + 4096
+MAX_CONNECTIONS = 24       # at once: draw.io loads a few dozen files at start
+SOCKET_TIMEOUT = 30
+BUSY = 3                   # the helper's exit status when another editor is open
+COOKIE = "falken_editor"
 LANGS = {"es": "es", "en": "en", "ca": "ca", "de": "de", "fr": "fr", "it": "it", "pt": "pt"}
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8", ".json": "application/json", ".xml": "application/xml",
@@ -67,6 +87,11 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "frame-ancestors 'self'")
 PARAMS = ("embed=1&proto=json&spin=1&saveAndExit=0&lockdown=1&stealth=1&pwa=0&plugins=0&gapi=0&od=0&db=0&gh=0&gl=0"
           "&tr=0&libraries=1")
+# What the engine is given of the environment (and its profile's folders); FALKEN_DIAGRAMS_ENGINE_ENV names more
+# (the tests' stand-in for cog)
+ENGINE_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TZ", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
+              "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS", "FONTCONFIG_FILE", "FONTCONFIG_PATH",
+              "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS")
 
 
 def log(*words):
@@ -166,12 +191,16 @@ def status(pid=None):
 
 def focus(st):
     if st.get("app_id") and shutil.which("swaymsg") and os.environ.get("SWAYSOCK"):
-        sway('[app_id="^' + st["app_id"].replace(".", "\\.") + '$"]', "focus")
+        try:
+            subprocess.run(["swaymsg", '[app_id="^' + st["app_id"].replace(".", "\\.") + '$"]', "focus"],
+                           capture_output=True, timeout=5, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
 
 def start(pid, lib):
-    """Starts the helper for the diagram pid and waits for the editor to show it. (state, None) or (None, why)."""
-    st0 = read_state()
+    """Starts the helper for the diagram pid and waits for the editor to show it. (state, None) or (None, why);
+    why is "BUSY" when another editor holds the lock."""
     err = None
     try:
         from falken import host
@@ -187,67 +216,107 @@ def start(pid, lib):
     finally:
         if err is not None:
             os.close(err)
+
+    def mine():
+        st = read_state()
+        return st if st.get("helper") == proc.pid else {}
     deadline = time.monotonic() + READY_WAIT
     while time.monotonic() < deadline:
-        st = read_state()
-        fresh = st.get("helper") == proc.pid and st != st0
-        if fresh and st.get("phase") == "open":
+        st = mine()
+        if st.get("phase") == "open":
             return st, None
-        if fresh and st.get("phase") in ("failed", "closed"):
+        if st.get("phase") in ("failed", "closed"):
             return None, st.get("error") or "the editor closed at once"
         code = proc.poll()
         if code is not None:
-            st = read_state()
-            if st.get("helper") == proc.pid and st.get("phase") == "open":
+            st = mine()
+            if st.get("phase") == "open":
                 return st, None
-            return None, (st.get("error") if st.get("helper") == proc.pid else None) or \
-                f"the editor's helper stopped (exit status {code})"
+            if code == BUSY:
+                return None, "BUSY"
+            return None, st.get("error") or f"the editor's helper stopped (exit status {code})"
         time.sleep(0.15)
-    st = read_state()
+    st = mine() or {"helper": proc.pid, "id": pid}
     st["slow"] = True   # alive, but draw.io has not shown the diagram yet
     return st, None
 
 
-# --- sway ------------------------------------------------------------------------------------------
+# --- sway, over one connection opened before the helper confines itself ---------------------------
 
-def sway(*args):
-    if not (os.environ.get("SWAYSOCK") and shutil.which("swaymsg")):
-        return None
-    try:
-        p = subprocess.run(["swaymsg", *args], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return p.stdout if p.returncode == 0 else None
+class Sway:
+    """sway's IPC (i3's protocol): connected once, while the helper may still reach the compositor's socket; the
+    helper keeps the connection and forgets the address. Every call is None without sway."""
 
+    def __init__(self):
+        self.sock = None
+        path = os.environ.get("SWAYSOCK")
+        if path:
+            try:
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s.settimeout(5)
+                s.connect(path)
+                self.sock = s
+            except OSError:
+                self.sock = None
 
-def workspaces():
-    try:
-        return json.loads(sway("-t", "get_workspaces") or "")
-    except ValueError:
-        return []
+    def ask(self, kind, payload=""):
+        if self.sock is None:
+            return None
+        try:
+            body = payload.encode()
+            self.sock.sendall(b"i3-ipc" + struct.pack("<II", len(body), kind) + body)
+            head = b""
+            while len(head) < 14:
+                chunk = self.sock.recv(14 - len(head))
+                if not chunk:
+                    return None
+                head += chunk
+            n = struct.unpack("<II", head[6:])[0]
+            data = b""
+            while len(data) < n:
+                chunk = self.sock.recv(n - len(data))
+                if not chunk:
+                    return None
+                data += chunk
+            return json.loads(data)
+        except (OSError, ValueError, struct.error):
+            return None
 
+    def workspaces(self):
+        return self.ask(1) or []
 
-def to_free_workspace():
-    """Goes to the first workspace without windows from 3 on, so the editor has a screen of its own (as `osyr app
-    run` opens a program). (the workspace it was on, the one it went to), or (None, None) without sway."""
-    ws = workspaces()
-    if not ws:
-        return None, None
-    before = next((w.get("num") for w in ws if w.get("focused")), None)
-    used = {w.get("num") for w in ws}
-    n = next(i for i in range(FIRST_WORKSPACE, 100) if i not in used)
-    return (before, n) if sway("workspace", "number", str(n)) is not None else (None, None)
+    def command(self, text):
+        return self.ask(0, text)
+
+    def to_free_workspace(self):
+        """Goes to the first workspace without windows from 3 on, so the editor has a screen of its own (as `osyr
+        app run` opens a program). (the workspace it was on, the one it went to), or (None, None)."""
+        ws = self.workspaces()
+        if not ws:
+            return None, None
+        before = next((w.get("num") for w in ws if w.get("focused")), None)
+        used = {w.get("num") for w in ws}
+        n = next(i for i in range(FIRST_WORKSPACE, 100) if i not in used)
+        return (before, n) if self.command(f"workspace number {n}") is not None else (None, None)
+
+    def back(self, before, ws):
+        """Back to the workspace it was on, if the person is still on the editor's."""
+        if before is None or ws is None:
+            return
+        now = next((w.get("num") for w in self.workspaces() if w.get("focused")), None)
+        if now == ws:
+            self.command(f"workspace number {before}")
 
 
 # --- Landlock --------------------------------------------------------------------------------------
 
 LL_CREATE, LL_ADD, LL_RESTRICT = 444, 445, 446
 LL_VERSION = 1
+RULE_PATH_BENEATH, RULE_NET_PORT = 1, 2
 FS_EXECUTE, FS_WRITE_FILE, FS_READ_FILE, FS_READ_DIR = 1, 2, 4, 8
-FS_REMOVE_DIR, FS_REMOVE_FILE, FS_MAKE_CHAR, FS_MAKE_DIR, FS_MAKE_REG = 16, 32, 64, 128, 256
-FS_MAKE_SOCK, FS_MAKE_FIFO, FS_MAKE_BLOCK, FS_MAKE_SYM, FS_REFER, FS_TRUNCATE, FS_IOCTL_DEV = \
-    512, 1024, 2048, 4096, 8192, 16384, 32768
+FS_MAKE_SYM, FS_REFER, FS_TRUNCATE, FS_IOCTL_DEV = 4096, 8192, 16384, 32768
 NET_BIND_TCP, NET_CONNECT_TCP = 1, 2
+SCOPE_ABSTRACT_UNIX_SOCKET, SCOPE_SIGNAL = 1, 2
 
 
 class _PathBeneath(ctypes.Structure):
@@ -256,14 +325,64 @@ class _PathBeneath(ctypes.Structure):
     _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
 
 
-def confine(read_only, read_write):
-    """Landlock: reading (and running) only under read_only and read_write, writing only under read_write, and with
-    ABI 4 or later no TCP bind or connect at all (the listening socket is already bound). Returns the ABI used, or 0
-    when the kernel has no Landlock (logged; the helper still listens on 127.0.0.1 only)."""
+class _NetPort(ctypes.Structure):
+    _fields_ = [("allowed_access", ctypes.c_uint64), ("port", ctypes.c_uint64)]
+
+
+def _libc():
     libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    return libc
+
+
+def landlock_abi():
+    return _libc().syscall(LL_CREATE, None, ctypes.c_size_t(0), ctypes.c_uint32(LL_VERSION))
+
+
+def _restrict(fs, net, scoped, paths=(), ports=()):
+    """Builds a ruleset (fs, net, scoped: the access it handles), adds the rules and restricts this thread (and
+    what it starts) to it. paths: (path, access); ports: (port, access)."""
+    libc = _libc()
     syscall = libc.syscall
-    syscall.restype = ctypes.c_long
-    abi = syscall(LL_CREATE, None, ctypes.c_size_t(0), ctypes.c_uint32(LL_VERSION))
+    abi = landlock_abi()
+    attr = (ctypes.c_uint64 * 3)(fs, net, scoped)
+    size = 8 if abi < 4 else (16 if abi < 6 else 24)
+    rfd = syscall(LL_CREATE, ctypes.byref(attr), ctypes.c_size_t(size), ctypes.c_uint32(0))
+    if rfd < 0:
+        raise OSError(ctypes.get_errno(), "landlock_create_ruleset")
+    try:
+        for p, access in paths:
+            try:
+                fd = os.open(p, os.O_PATH | os.O_CLOEXEC)
+            except OSError:
+                continue
+            try:
+                allowed = access if stat.S_ISDIR(os.fstat(fd).st_mode) else \
+                    access & (FS_EXECUTE | FS_READ_FILE | FS_WRITE_FILE | FS_TRUNCATE | FS_IOCTL_DEV)
+                rule = _PathBeneath(allowed & fs, fd)
+                if syscall(LL_ADD, ctypes.c_int(rfd), ctypes.c_int(RULE_PATH_BENEATH), ctypes.byref(rule),
+                           ctypes.c_uint32(0)):
+                    raise OSError(ctypes.get_errno(), f"landlock_add_rule {p}")
+            finally:
+                os.close(fd)
+        for port, access in ports:
+            rule = _NetPort(access, port)
+            if syscall(LL_ADD, ctypes.c_int(rfd), ctypes.c_int(RULE_NET_PORT), ctypes.byref(rule), ctypes.c_uint32(0)):
+                raise OSError(ctypes.get_errno(), f"landlock_add_rule port {port}")
+        if libc.prctl(38, 1, 0, 0, 0):   # PR_SET_NO_NEW_PRIVS
+            raise OSError(ctypes.get_errno(), "PR_SET_NO_NEW_PRIVS")
+        if syscall(LL_RESTRICT, ctypes.c_int(rfd), ctypes.c_uint32(0)):
+            raise OSError(ctypes.get_errno(), "landlock_restrict_self")
+    finally:
+        os.close(rfd)
+
+
+def confine(read_only, read_write):
+    """Landlock for the helper: reading (and running) only under read_only and read_write, writing only under
+    read_write; with ABI 4 no TCP bind or connect at all (the listening socket is already bound); with ABI 6 no
+    abstract unix socket and no signal outside its domain. Returns the ABI used, or 0 when the kernel has no
+    Landlock (logged; the helper still listens on 127.0.0.1 only)."""
+    abi = landlock_abi()
     if abi < 1:
         log("no Landlock in this kernel: the helper is not confined (it still listens on 127.0.0.1 only)")
         return 0
@@ -275,43 +394,107 @@ def confine(read_only, read_write):
     if abi >= 5:
         fs |= FS_IOCTL_DEV
     net = NET_BIND_TCP | NET_CONNECT_TCP if abi >= 4 else 0
-    attr = (ctypes.c_uint64 * 3)(fs, net, 0)
-    size = 8 if abi < 4 else 16
-    rfd = syscall(LL_CREATE, ctypes.byref(attr), ctypes.c_size_t(size), ctypes.c_uint32(0))
-    if rfd < 0:
-        raise OSError(ctypes.get_errno(), "landlock_create_ruleset")
-    try:
-        read = FS_EXECUTE | FS_READ_FILE | FS_READ_DIR
-        write = fs
-        for paths, access in ((read_only, read), (read_write, write)):
-            for p in paths:
-                try:
-                    fd = os.open(p, os.O_PATH | os.O_CLOEXEC)
-                except OSError:
-                    continue
-                try:
-                    allowed = access if stat.S_ISDIR(os.fstat(fd).st_mode) else \
-                        access & (FS_EXECUTE | FS_READ_FILE | FS_WRITE_FILE | FS_TRUNCATE | FS_IOCTL_DEV)
-                    rule = _PathBeneath(allowed, fd)
-                    if syscall(LL_ADD, ctypes.c_int(rfd), ctypes.c_int(1), ctypes.byref(rule), ctypes.c_uint32(0)):
-                        raise OSError(ctypes.get_errno(), f"landlock_add_rule {p}")
-                finally:
-                    os.close(fd)
-        if libc.prctl(38, 1, 0, 0, 0):   # PR_SET_NO_NEW_PRIVS
-            raise OSError(ctypes.get_errno(), "PR_SET_NO_NEW_PRIVS")
-        if syscall(LL_RESTRICT, ctypes.c_int(rfd), ctypes.c_uint32(0)):
-            raise OSError(ctypes.get_errno(), "landlock_restrict_self")
-    finally:
-        os.close(rfd)
+    scoped = SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL if abi >= 6 else 0
+    read = FS_EXECUTE | FS_READ_FILE | FS_READ_DIR
+    _restrict(fs, net, scoped, [(p, read) for p in read_only] + [(p, fs) for p in read_write])
     return abi
+
+
+def confine_engine(port):
+    """Landlock for the engine, in its process before it runs (a preexec): TCP connections to this helper's port
+    only, no bind; nothing else (file rules would stop WebKit's bubblewrap). True when applied."""
+    try:
+        if landlock_abi() < 4:
+            return False
+        _restrict(0, NET_BIND_TCP | NET_CONNECT_TCP, 0, ports=[(port, NET_CONNECT_TCP)])
+        return True
+    except OSError:
+        return False
+
+
+# --- Who is at the other end ------------------------------------------------------------------------
+
+def _hex_addr(ip, port):
+    return "".join(f"{int(x):02X}" for x in reversed(ip.split("."))) + f":{port:04X}"
+
+
+class TcpTable:
+    """The kernel's table of TCP sockets, opened once (before the helper confines itself: Landlock would refuse
+    /proc afterwards) and read again from its start for every connection."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        try:
+            self.fd = os.open("/proc/self/net/tcp", os.O_RDONLY | os.O_CLOEXEC)
+        except OSError:
+            self.fd = None
+
+    def text(self):
+        if self.fd is None:
+            return ""
+        with self.lock:
+            os.lseek(self.fd, 0, os.SEEK_SET)
+            parts = []
+            while True:
+                chunk = os.read(self.fd, 1 << 16)
+                if not chunk:
+                    break
+                parts.append(chunk)
+        return b"".join(parts).decode("ascii", "replace")
+
+    def __del__(self):
+        if getattr(self, "fd", None) is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
+def peer_uid(client, server_port, table=None):
+    """The user of the socket at the other end of a connection from 127.0.0.1 (the kernel's TCP table: the
+    client's socket is the one whose local address is the client's and whose remote is this server), or None."""
+    want_local, want_remote = _hex_addr(client[0], client[1]), _hex_addr("127.0.0.1", server_port)
+    try:
+        for line in (table or TcpTable()).text().splitlines()[1:]:
+            f = line.split()
+            if len(f) > 7 and f[1] == want_local and f[2] == want_remote:
+                return int(f[7])
+    except (OSError, ValueError):
+        return None
+    return None
 
 
 # --- The bridge ----------------------------------------------------------------------------------
 
+POSTCONFIG_JS = r"""/**
+ * Falken Diagrams (diagrams_editor.py): served in place of draw.io's js/PostConfig.js, loaded after app.min.js.
+ * No icon search (a web service), and no link is opened: a link would replace the editor's page in the engine
+ * (and its unsaved work). The person is told the address instead (the bridge shows it).
+ */
+window.ICONSEARCH_PATH = null;
+window.ICON_SERVICE_PATH = null;
+(function () {
+  function tell(url) {
+    try {
+      window.parent.postMessage(JSON.stringify({event: 'falken-link', url: String(url || '').slice(0, 300)}),
+                                location.origin);
+    } catch (e) { /* nothing to tell */ }
+  }
+  window.open = function (url) { tell(url); return null; };
+  if (window.EditorUi) { EditorUi.prototype.openLink = function (href) { tell(href); return null; }; }
+  if (window.Graph) { Graph.prototype.openLink = function (href) { tell(href); return null; }; }
+  document.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (a && !/^#/.test(a.getAttribute('href') || '')) { e.preventDefault(); e.stopPropagation(); tell(a.href); }
+  }, true);
+})();
+"""
+
 BRIDGE_JS = r"""'use strict';
 // Falken Diagrams: the bridge between draw.io (embed=1, proto=json, in the frame) and the helper that serves it.
 (function () {
-  var frame = null, shown = false, title = document.documentElement.getAttribute('data-title') || '';
+  var frame = null, shown = false, dirty = false, pending = null, timer = null;
+  var root = document.documentElement;
+  var title = root.getAttribute('data-title') || '';
+  window.open = function () { return null; };
   function post(path, body, type) {
     return fetch(path, {method: 'POST', cache: 'no-store', credentials: 'same-origin',
                         headers: {'Content-Type': type || 'application/json'}, body: body});
@@ -324,6 +507,12 @@ BRIDGE_JS = r"""'use strict';
     var m = document.getElementById('msg'); m.textContent = text; m.hidden = false;
   }
   function send(msg) { frame.contentWindow.postMessage(JSON.stringify(msg), location.origin); }
+  function keep() {   // the unsaved drawing, to the recovery file (never over the diagram)
+    timer = null;
+    if (pending === null) { return; }
+    var xml = pending; pending = null;
+    post('recover', xml, 'application/xml').catch(function () {});
+  }
   function save(xml, exit) {
     if (typeof xml !== 'string') { return; }
     send({action: 'spinner', show: true, message: 'Saving'});
@@ -332,6 +521,7 @@ BRIDGE_JS = r"""'use strict';
     }).then(function (a) {
       send({action: 'spinner', show: false});
       if (a.ok) {
+        dirty = false; pending = null;
         send({action: 'status', message: a.message || 'Saved', modified: false});
         if (exit) { tell('exit', {modified: false}); }
       } else {
@@ -345,6 +535,9 @@ BRIDGE_JS = r"""'use strict';
                      'Your changes are still here: keep this window open and ask for help.'});
     });
   }
+  window.addEventListener('beforeunload', function (e) {
+    if (dirty) { e.preventDefault(); e.returnValue = ''; return ''; }
+  });
   window.addEventListener('message', function (e) {
     if (!frame || e.source !== frame.contentWindow || e.origin !== location.origin || typeof e.data !== 'string') {
       return;
@@ -355,19 +548,36 @@ BRIDGE_JS = r"""'use strict';
     if (m.event === 'init') {
       fetch('diagram', {cache: 'no-store', credentials: 'same-origin'}).then(function (r) {
         if (!r.ok) { throw new Error('the helper answered ' + r.status); }
-        return r.text();
-      }).then(function (xml) {
-        send({action: 'load', xml: xml, autosave: 0, title: title, modified: 'unsavedChanges'});
+        var recovered = r.headers.get('X-Falken-Recovered');
+        return r.text().then(function (xml) { return [xml, recovered]; });
+      }).then(function (got) {
+        send({action: 'load', xml: got[0], autosave: 1, title: title, modified: 'unsavedChanges'});
+        if (got[1]) {
+          dirty = true;
+          send({action: 'status', message: 'Unsaved changes brought back', modified: true});
+          send({action: 'dialog', title: 'Unsaved changes brought back', button: 'OK', modified: true,
+                message: got[1]});
+        }
       }).catch(function (err) {
         show('The diagram could not be opened: ' + err + '. Close this window and ask again.');
         tell('error', {message: 'load: ' + err});
       });
     } else if (m.event === 'load') {
       if (!shown) { shown = true; tell('ready'); }
+    } else if (m.event === 'autosave') {
+      if (typeof m.xml === 'string') {
+        dirty = true; pending = m.xml;
+        if (timer === null) { timer = setTimeout(keep, 1500); }
+      }
     } else if (m.event === 'save') {
       save(m.xml, !!m.exit);
     } else if (m.event === 'exit') {
+      dirty = false;
       tell('exit', {modified: !!m.modified});
+    } else if (m.event === 'falken-link') {
+      send({action: 'dialog', title: 'Link not opened', button: 'OK',
+            message: 'Links are not opened from the diagram editor (it works offline). The link goes to: ' +
+                     String(m.url || '')});
     }
   });
   window.addEventListener('DOMContentLoaded', function () {
@@ -402,33 +612,60 @@ def person_lang():
 
 
 class Bridge(http.server.ThreadingHTTPServer):
-    """The helper's web server: one diagram, one token, 127.0.0.1 only. save(bytes) -> {"ok", "code", "message"}
-    writes (diagrams_app.save_by_hand); events land in self.events and on_event."""
+    """The helper's web server: one diagram, one launch, 127.0.0.1 only, the sockets of one user only (owner: a
+    uid, this user's by default). read() -> the diagram's bytes, or (bytes, message) to load a recovered drawing;
+    save(bytes) and recover(bytes) -> {"ok", "code", "message"}; events land in self.events and on_event."""
     daemon_threads = True
 
-    def __init__(self, pid, title, root, read, save, token=None, lang="en", on_event=None):
+    def __init__(self, pid, title, root, read, save, recover=None, lang="en", on_event=None, owner=None):
         super().__init__(("127.0.0.1", 0), Handler)
         self.pid, self.title, self.root, self.read, self.save_fn = pid, title, os.path.realpath(root), read, save
-        self.token = token or secrets.token_urlsafe(32)
+        self.recover_fn = recover
+        self.boot = secrets.token_urlsafe(32)
+        self.session = secrets.token_urlsafe(32)
+        self.boot_used = False
         self.lang, self.on_event = lang, on_event
+        self.owner = os.getuid() if owner is None else owner
         self.port = self.server_address[1]
         self.origin = f"http://127.0.0.1:{self.port}"
         self.saves, self.refused, self.events = 0, 0, []
         self.lock = threading.Lock()
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self.tcp = TcpTable()
 
     def url(self):
-        return f"{self.origin}/{self.token}/"
+        """The one-time address the engine is started with."""
+        return f"{self.origin}/open/{self.boot}"
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            with self.lock:
+                self.refused += 1
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "falken-diagrams"
     sys_version = ""
     protocol_version = "HTTP/1.0"
+    timeout = SOCKET_TIMEOUT
 
     def log_message(self, fmt, *args):   # (every page load is no news; refusals and errors are logged apart)
         pass
 
-    def send(self, code, body=b"", ctype="text/plain; charset=utf-8", cache="no-store"):
+    def send(self, code, body=b"", ctype="text/plain; charset=utf-8", cache="no-store", headers=()):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -436,6 +673,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", cache)
+        for k, v in headers:
+            self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -446,40 +685,71 @@ class Handler(http.server.BaseHTTPRequestHandler):
             s.refused += 1
             n = s.refused
         if n <= 20:
-            log(f"refused {self.command} ({why})")
+            log(f"refused {str(self.command)[:10]} ({why})")
         self.send(403, b"refused")
 
     def route(self):
-        """The part of the path after /<token>/, or None (refused: answered here)."""
+        """The path, once the request is known to be the engine's (else None: refused, or answered, here)."""
         s = self.server
+        if s.owner is not None and peer_uid(self.client_address, s.port, s.tcp) != s.owner:
+            self.refuse("a connection of another user")
+            return None
+        path = self.path
+        if "://" in path:   # through the proxy: only this address itself, as if asked directly
+            if not path.startswith(s.origin + "/"):
+                host = urllib.parse.urlsplit(path).hostname
+                self.refuse(f"another site: {str(host)[:80]}")
+                return None
+            path = path[len(s.origin):]
         if self.headers.get("Host") != f"127.0.0.1:{s.port}":
-            host = urllib.parse.urlsplit(self.path).hostname if "://" in self.path else self.headers.get("Host")
-            self.refuse(f"another site: {str(host)[:80]}")
+            self.refuse(f"another site: {str(self.headers.get('Host'))[:80]}")
             return None
-        path = self.path.split("?", 1)[0].split("#", 1)[0]
-        parts = path.split("/", 2)
-        if len(parts) < 3 or parts[0] != "" or not secrets.compare_digest(parts[1].encode(), s.token.encode()):
-            self.refuse("no token")
+        path = path.split("?", 1)[0].split("#", 1)[0]
+        if path.startswith("/open/") and self.command == "GET":
+            given = path[len("/open/"):].encode()
+            with s.lock:
+                good = not s.boot_used and secrets.compare_digest(given, s.boot.encode())
+                if good:
+                    s.boot_used = True
+            if not good:
+                self.refuse("a used or wrong opening address")
+                return None
+            self.send(303, b"", headers=(("Location", "/"), (
+                "Set-Cookie", f"{COOKIE}={s.session}; Path=/; HttpOnly; SameSite=Strict")))
             return None
-        return parts[2]
+        cookie = None
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == COOKIE:
+                cookie = v
+        if cookie is None or not secrets.compare_digest(cookie.encode(), s.session.encode()):
+            self.refuse("no session")
+            return None
+        return path
 
     def do_HEAD(self):
         self.do_GET()
 
     def do_GET(self):
-        rest = self.route()
-        if rest is None:
+        path = self.route()
+        if path is None:
             return
         s = self.server
         try:
-            if rest == "":
+            if path == "/":
                 return self.send(200, bridge_html(s.title, s.lang), "text/html; charset=utf-8")
-            if rest == "bridge.js":
+            if path == "/bridge.js":
                 return self.send(200, BRIDGE_JS.encode("utf-8"), MIME[".js"])
-            if rest == "diagram":
-                return self.send(200, s.read(), "application/xml")
-            if rest.startswith("drawio/"):
-                return self.static(rest[len("drawio/"):])
+            if path == "/diagram":
+                got = s.read()
+                if isinstance(got, tuple):
+                    return self.send(200, got[0], "application/xml",
+                                     headers=(("X-Falken-Recovered", got[1].encode("ascii", "replace").decode()),))
+                return self.send(200, got, "application/xml")
+            if path == "/drawio/js/PostConfig.js":
+                return self.send(200, POSTCONFIG_JS.encode("utf-8"), MIME[".js"])
+            if path.startswith("/drawio/"):
+                return self.static(path[len("/drawio/"):])
             return self.send(404, b"not here")
         except Exception as e:  # noqa: BLE001 (told, with its frames in the log, never raised into the server)
             log(f"GET failed: {type(e).__name__}: {e}")
@@ -519,34 +789,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.rfile.read(n), None
 
     def do_POST(self):
-        rest = self.route()
-        if rest is None:
+        path = self.route()
+        if path is None:
             return
         s = self.server
         if self.headers.get("Origin") != s.origin:
             return self.refuse("a POST from another origin")
         data, err = self.body()
-        if rest == "save":
+        if path in ("/save", "/recover"):
             if err:
                 msg = ("The diagram is too big to keep (10 MB at most). Nothing was written." if err[0] == 413
                        else "The editor sent no diagram. Nothing was written.")
-                log(f"save refused: {err[1]}")
+                log(f"{path[1:]} refused: {err[1]}")
                 return self.answer({"ok": False, "code": "TOO_BIG" if err[0] == 413 else "BAD_REQUEST",
                                     "message": msg}, err[0])
+            fn = s.save_fn if path == "/save" else s.recover_fn
+            if fn is None:
+                return self.send(404, b"not here")
             try:
-                a = s.save_fn(data)
+                a = fn(data)
             except Exception as e:  # noqa: BLE001
-                log(f"save failed: {type(e).__name__}: {e}")
+                log(f"{path[1:]} failed: {type(e).__name__}: {e}")
                 traceback.print_exc(file=sys.stderr)
                 a = {"ok": False, "code": "CANNOT_WRITE",
                      "message": f"The diagram could not be written ({type(e).__name__}). Nothing changed."}
-            if a.get("ok"):
+            if a.get("ok") and path == "/save":
                 with s.lock:
                     s.saves += 1
-            else:
-                log(f"save refused: {a.get('code')}: {a.get('message')}")
+            elif not a.get("ok"):
+                log(f"{path[1:]} refused: {a.get('code')}: {a.get('message')}")
             return self.answer(a)
-        if rest == "event":
+        if path == "/event":
             if err:
                 return self.send(err[0], b"refused")
             try:
@@ -565,8 +838,60 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def answer(self, obj, code=200):
         self.send(code, json.dumps(obj).encode("utf-8"), "application/json")
 
+    def _refuse_method(self):
+        self.refuse(f"method {str(self.command)[:10]}")
+
+    do_CONNECT = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_TRACE = _refuse_method
+
 
 # --- The helper ------------------------------------------------------------------------------------
+
+def engine_env(profile):
+    env = {k: v for k, v in os.environ.items() if k in ENGINE_ENV or k.startswith("LC_")}
+    for k in (os.environ.get("FALKEN_DIAGRAMS_ENGINE_ENV") or "").split():
+        if k in os.environ:
+            env[k] = os.environ[k]
+    env.update(XDG_DATA_HOME=os.path.join(profile, "data"), XDG_CACHE_HOME=os.path.join(profile, "cache"),
+               XDG_CONFIG_HOME=os.path.join(profile, "config"))
+    return env
+
+
+def reaper(engine_pid):
+    """A small process apart, not confined, that ends the engine when the helper ends (its pipe closes), whatever
+    way the helper ends: the confined helper may not signal a process outside its domain. Returns the write end
+    of its pipe, to keep open."""
+    pidfd = os.pidfd_open(engine_pid)
+    r, w = os.pipe()
+    child = os.fork()
+    if child == 0:
+        try:
+            os.close(w)
+            for fd in range(3, 1024):
+                if fd not in (r, pidfd):
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+            while os.read(r, 1):
+                pass
+            try:
+                signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+                for _ in range(50):
+                    time.sleep(0.1)
+                    try:
+                        signal.pidfd_send_signal(pidfd, 0)
+                    except ProcessLookupError:
+                        break
+                else:
+                    signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+            except OSError:
+                pass
+        finally:
+            os._exit(0)
+    os.close(r)
+    os.close(pidfd)
+    return w
+
 
 def run(pid, lib):
     sys.path.insert(0, lib)
@@ -579,14 +904,22 @@ def run(pid, lib):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         log("another editor is open")
-        return 3
+        return BUSY
+    for old in os.listdir(folder()):   # a profile a launch before left (killed): nobody uses it now
+        if old.startswith("profile-"):
+            shutil.rmtree(os.path.join(folder(), old), ignore_errors=True)
     st = {"id": pid, "helper": os.getpid(), "phase": "starting", "started": time.time(), "saves": 0}
-    write_state(st)
+    st_lock = threading.Lock()
+
+    def put(**kw):
+        with st_lock:
+            st.update(kw)
+            write_state(st)
+    put()
 
     def fail(why):
         log(why)
-        st.update(phase="failed", error=why, ended=time.time())
-        write_state(st)
+        put(phase="failed", error=why, ended=time.time())
         return 1
 
     if not D.valid_id(pid) or not D.regular(D.path_of(pid)):
@@ -599,82 +932,106 @@ def run(pid, lib):
     if why:
         return fail(why)
 
+    recovered = D.recovery_of(pid)
+    offered = {"done": False}
+
     def read():
+        if recovered and not offered["done"]:
+            data, meta = recovered
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(meta.get("time") or 0))
+            note = (f"These are the changes made by hand on {when} that were not saved (the window was closed). "
+                    "Save keeps them; Exit and discard them drops them.")
+            if meta.get("base") and meta.get("base") != D.sha(D.read_bytes(D.path_of(pid))):
+                note += " The diagram was changed since then: saving these replaces those changes (a version is kept)."
+            return data, note
         return D.read_bytes(D.path_of(pid))
 
     def save(data):
         r = D.save_by_hand(pid, data)
+        if r.ok:
+            offered["done"] = True
+            D.drop_recovery(pid)
+            with st_lock:
+                st["saves"] = int(st.get("saves") or 0) + 1
+            put(rev=r.data.get("rev"), saved_at=time.time(), recovery=False)
+        return {"ok": r.ok, "code": r.code, "message": r.say if r.ok else r.hint}
+
+    def recover(data):
+        r = D.keep_recovery(pid, data)
+        if r.ok and not st.get("recovery"):
+            put(recovery=True)
         return {"ok": r.ok, "code": r.code, "message": r.say if r.ok else r.hint}
 
     done = threading.Event()
 
     def on_event(name, ev):
         if name == "ready" and st["phase"] == "starting":
-            st["phase"] = "open"
-            write_state(st)
+            put(phase="open")
         elif name == "exit":
+            # (draw.io's Exit: saved, or the person chose to discard their changes: nothing is kept to recover)
+            offered["done"] = True
+            D.drop_recovery(pid)
+            put(recovery=False)
             done.set()
 
-    srv = Bridge(pid, title, drawio_dir(), read, save, lang=person_lang(), on_event=on_event)
+    srv = Bridge(pid, title, drawio_dir(), read, save, recover, lang=person_lang(), on_event=on_event)
     profile = os.path.join(folder(), "profile-" + secrets.token_hex(6))
     os.mkdir(profile, 0o700)
     for sub in ("data", "cache", "config"):
         os.mkdir(os.path.join(profile, sub), 0o700)
-    env = dict(os.environ, XDG_DATA_HOME=os.path.join(profile, "data"), XDG_CACHE_HOME=os.path.join(profile, "cache"),
-               XDG_CONFIG_HOME=os.path.join(profile, "config"))
     app_id = f"{APP_ID}.e{secrets.token_hex(4)}"
-    before, ws = to_free_workspace()
+    sway = Sway()
+    before, ws = sway.to_free_workspace()
     err = host.error_pipe("diagrams-engine")
+    port = srv.port
 
     def child():
-        ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0)   # PR_SET_PDEATHSIG: it goes when the helper goes
+        ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0)   # PR_SET_PDEATHSIG
+        if not confine_engine(port):
+            os.write(2, b"diagrams-editor: the engine is not confined to the helper's port (no Landlock ABI 4)\n")
 
     try:
         proc = subprocess.Popen([shutil.which(engine()), f"--gapplication-app-id={app_id}",
-                                 f"--proxy={srv.origin}/", "--ignore-host=127.0.0.1", srv.url()],
+                                 f"--proxy={srv.origin}/", f"--ignore-host=127.0.0.1:{port}", srv.url()],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL if err is None else err, env=env, preexec_fn=child)
+                                stderr=subprocess.DEVNULL if err is None else err, env=engine_env(profile),
+                                preexec_fn=child, cwd=profile)
     except OSError as e:
-        shutil.rmtree(profile, ignore_errors=True)
         return fail(f"the browser engine did not start ({e})")
     finally:
         if err is not None:
             os.close(err)
-    st.update(app_id=app_id, engine=proc.pid, workspace=ws)
-    write_state(st)
+    keep_alive = reaper(proc.pid)
+    for k in ("SWAYSOCK", "I3SOCK", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY"):
+        os.environ.pop(k, None)
+    put(app_id=app_id, engine=proc.pid, workspace=ws, engine_net_confined=landlock_abi() >= 4)
     time.localtime()   # (the time zone, read before the files are closed to this process)
     docs = os.path.realpath(D.documents_dir())
     stdlib = os.path.dirname(os.__file__)
     try:
         abi = confine([d for d in ("/usr", "/lib", "/lib64", "/etc/localtime", stdlib, sys.prefix,
-                                   os.path.realpath(drawio_dir()), HERE, lib) if os.path.exists(d)],
-                      [docs, folder()])
-        st["landlock"] = abi
+                                   os.path.realpath(drawio_dir()), HERE, lib)
+                       if os.path.exists(d)], [docs, folder()])
     except OSError as e:
         log(f"Landlock refused ({e}): the helper is not confined (it still listens on 127.0.0.1 only)")
-        st["landlock"] = 0
-    write_state(st)
+        abi = 0
+    put(landlock=abi)
+    signal.signal(signal.SIGTERM, lambda *_: done.set())   # (ended from outside: closed as the window is)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     while proc.poll() is None and not done.is_set():
         done.wait(0.25)
-    if proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
     srv.shutdown()
     if st["phase"] == "starting":
-        st["error"] = f"the editor closed before it showed the diagram (engine exit status {proc.returncode})"
+        put(error=f"the editor closed before it showed the diagram (engine exit status {proc.poll()})")
         log(st["error"])
-    st.update(phase="closed", saves=srv.saves, ended=time.time())
-    write_state(st)
-    shutil.rmtree(profile, ignore_errors=True)
-    if before is not None and ws is not None:
-        now = next((w.get("num") for w in workspaces() if w.get("focused")), None)
-        if now == ws:
-            sway("workspace", "number", str(before))
+    put(phase="closed", ended=time.time(), recovery=D.recovery_of(pid) is not None)
+    sway.back(before, ws)
+    os.close(keep_alive)   # the reaper ends the engine, if it still runs
+    try:
+        proc.wait(timeout=8)
+        shutil.rmtree(profile, ignore_errors=True)
+    except subprocess.TimeoutExpired:
+        pass   # (the next launch takes it away)
     log(f"closed: {srv.saves} save(s), {srv.refused} request(s) refused")
     return 0
 
