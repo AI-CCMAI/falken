@@ -121,6 +121,26 @@ class WhenTest(unittest.TestCase):
         w = agenda.read_when(text, T0)
         return w["day"], w["time"]
 
+    def test_parts_of_the_day_in_seven_languages(self):
+        """12 Dec 2026: 'a les 5 de la tarda', 'alle 5 del pomeriggio' and the like were 'could not read'."""
+        tue, mon = date(2026, 12, 8), date(2026, 12, 7)
+        cases = {
+            "a les 5 de la tarda": (None, (17, 0)), "dimarts a les 5 de la tarda": (tue, (17, 0)),
+            "a les 9 del matí": (None, (9, 0)), "demà a les 9 de la nit": (mon, (21, 0)),
+            "alle 5 del pomeriggio": (None, (17, 0)), "alle 9 di sera": (None, (21, 0)),
+            "domani alle 9 di mattina": (mon, (9, 0)), "martedì alle 5 del pomeriggio": (tue, (17, 0)),
+            "às 5 da tarde": (None, (17, 0)), "às 9 da manhã": (None, (9, 0)), "às 9 da noite": (None, (21, 0)),
+            "amanhã às 5 da tarde": (mon, (17, 0)),
+            "à 5 heures de l'après-midi": (None, (17, 0)), "à 5h de l'après-midi": (None, (17, 0)),
+            "à 9h du soir": (None, (21, 0)), "à 9h du matin": (None, (9, 0)), "demain à 9h du matin": (mon, (9, 0)),
+            "um 5 Uhr nachmittags": (None, (17, 0)), "um 9 Uhr abends": (None, (21, 0)),
+            "um 9 Uhr morgens": (None, (9, 0)), "um 9 Uhr vormittags": (None, (9, 0)),
+            "a las 9 de la noche": (None, (21, 0)), "a las 5 de la tarde": (None, (17, 0)),
+        }
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.day_time(text), want)
+
     def test_days_and_times_in_four_languages(self):
         tue, mon = date(2026, 12, 8), date(2026, 12, 7)
         cases = {

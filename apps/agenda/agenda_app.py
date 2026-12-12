@@ -614,18 +614,26 @@ MONTH_ALT = "|".join(sorted(MONTH_WORDS, key=len, reverse=True))
 NEXT_ALT = "next|proximo|proxima|prochain|prochaine|nachsten|naechsten|nachster|naechster|kommenden|kommender"
 # Parts of the day: (words, afternoon?, the day they also say)
 PARTS_OF_DAY = [
-    (r"tonight|this evening|esta noche|esta tarde|ce soir|heute abend", True, 0),
-    (r"this morning|esta manana|ce matin|heute morgen|heute fruh|heute frueh", False, 0),
+    (r"tonight|this evening|esta noche|esta tarde|ce soir|cet apres midi|cet apres-midi|heute abend|heute nachmittag|"
+     r"aquesta nit|aquesta tarda|aquest vespre|stasera|stanotte|questa sera|questo pomeriggio|esta noite", True, 0),
+    (r"this morning|esta manana|ce matin|heute morgen|heute fruh|heute frueh|heute vormittag|aquest mati|"
+     r"stamattina|stamani|questa mattina|esta manha", False, 0),
     (r"in the afternoon|in the evening|at night|por la tarde|de la tarde|por la noche|de la noche|en la tarde|"
-     r"en la noche|de l apres midi|l apres midi|apres midi|du soir|le soir|am nachmittag|am abend|nachmittags|"
-     r"abends", True, None),
-    (r"in the morning|por la manana|de la manana|en la manana|du matin|le matin|am morgen|morgens|fruh|frueh",
-     False, None)]
+     r"en la noche|de l apres midi|de l apres-midi|l apres midi|l apres-midi|apres midi|apres-midi|du soir|le soir|"
+     r"de la nuit|am nachmittag|am abend|nachmittags|abends|nachts|in der nacht|"
+     r"de la tarda|a la tarda|per la tarda|de la nit|a la nit|per la nit|"
+     r"del pomeriggio|di pomeriggio|nel pomeriggio|della sera|di sera|alla sera|della notte|di notte|"
+     r"da tarde|de tarde|a tarde|da noite|de noite|a noite|a noite", True, None),
+    (r"in the morning|por la manana|de la manana|en la manana|du matin|le matin|am morgen|morgens|fruh|frueh|"
+     r"am vormittag|vormittags|"
+     r"del mati|de mati|al mati|pel mati|per la mati|"
+     r"di mattina|della mattina|del mattino|al mattino|la mattina|nella mattina|"
+     r"da manha|de manha|pela manha|na manha|de madrugada", False, None)]
 FILLER = {"the", "on", "at", "a", "an", "of", "in", "this", "for", "from", "to", "by", "around", "about",
           "el", "la", "los", "las", "lo", "de", "del", "en", "al", "este", "esta", "por", "para", "que", "viene",
           "sobre", "hacia", "dia", "y", "o", "le", "les", "du", "des", "ce", "cette", "au", "aux", "vers", "et",
           "um", "den", "dem", "der", "die", "das", "im", "an", "ab", "gegen", "und", "am", "day", "jour", "tag",
-          "and", "or", "h", "hrs", "uhr", "feira", "o'clock", "oclock", "clock", "st", "nd", "rd", "th", "er", "o"}
+          "and", "or", "h", "hrs", "heure", "heures", "uhr", "feira", "o'clock", "oclock", "clock", "st", "nd", "rd", "th", "er", "o"}
 
 
 def dated(y, mo, d, today):
@@ -711,10 +719,11 @@ def read_when(text, t0):
                 out["time"] = (0, 0)
                 t = cut(t, m)
     # Days said with words
-    rel = [(r"pasado manana|day after tomorrow|apres demain|ubermorgen|uebermorgen", 2),
-           (r"manana|tomorrow|demain|morgen", 1),
-           (r"hoy|today|aujourd hui|aujourdhui|heute", 0),
-           (r"ayer|yesterday|gestern", -1)]
+    rel = [(r"pasado manana|day after tomorrow|apres demain|ubermorgen|uebermorgen|despres dema|dopodomani|"
+            r"depois de amanha", 2),
+           (r"manana|tomorrow|demain|morgen|dema|domani|amanha", 1),
+           (r"hoy|today|aujourd hui|aujourdhui|heute|avui|oggi|hoje", 0),
+           (r"ayer|yesterday|gestern|ahir|ieri|ontem", -1)]
     for words, days in rel:
         m = re.search(r"(?<![a-z])(" + words + r")(?![a-z])", t)
         if m:
