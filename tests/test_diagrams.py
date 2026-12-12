@@ -790,10 +790,12 @@ class AppTest(Sandbox):
     def test_profile(self):
         info = host.describe_app("diagrams")
         listed = [t["name"] for t in info["tools"] if (t.get("_meta") or {}).get("falken/listed", True)]
-        self.assertEqual(listed, ["find", "read", "show", "new", "copy", "add", "change", "remove", "export", "delete"])
+        self.assertEqual(listed, ["find", "read", "show", "new", "copy", "add", "change", "remove", "export", "delete",
+                                  "edit"])
         risks = {t["name"]: t["_meta"]["falken/risk"] for t in info["tools"]}
         self.assertEqual(risks["delete"], "delete")
         self.assertEqual(risks["new"], "create")
+        self.assertEqual(risks["edit"], "read")   # it puts a window on the screen; the person changes the file
 
     def test_new_read_and_its_file(self):
         r = self.flow()
@@ -1345,3 +1347,724 @@ class ReviewThreeTest(Sandbox):
         import diagrams_kinds as K
         self.assertIn("resIcon=mxgraph.aws4.s3;", K.stencil_style("storage", "aws"))
         self.assertIn("s3", K.VERIFIED["aws4"])
+
+
+class EditorTest(Sandbox):
+    """The editor's helper (diagrams_editor): its web server in this process, without an engine, and the application's
+    side of diagrams.edit. The save path is the application's own (save_by_hand)."""
+
+    def setUp(self):
+        super().setUp()
+        import diagrams_app as D
+        import diagrams_editor as E
+        self.D, self.E = D, E
+        self.root = self.path("drawio")
+        os.makedirs(os.path.join(self.root, "js"))
+        with open(os.path.join(self.root, "index.html"), "w") as fh:
+            fh.write("<!DOCTYPE html><title>draw.io</title>")
+        with open(os.path.join(self.root, "js", "app.min.js"), "w") as fh:
+            fh.write("var x = 1;")
+        with open(self.path("secret.txt"), "w") as fh:
+            fh.write("not for the page")
+        os.symlink(self.path("secret.txt"), os.path.join(self.root, "js", "out.js"))
+        self.flow()
+        self.file = self.path("Documents", "order-handling.drawio")
+        import threading
+        self.state = {}
+        self.work = E.Work(D, "order-handling", lambda **kw: self.state.update(kw), self.state, threading.Lock())
+        self.srv = E.Bridge("order-handling", "Order handling", self.root, self.work.read, self.work.save,
+                            self.work.recover)
+        import threading
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.cookie = self.open_session()
+
+    def open_session(self):
+        """What the engine does first: its one-time address, traded for the session cookie."""
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=10)
+        c.request("GET", self.srv.url()[len(self.srv.origin):])
+        r = c.getresponse()
+        r.read()
+        c.close()
+        if r.status != 303:
+            return None
+        return r.getheader("Set-Cookie")
+
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        super().tearDown()
+
+    def ask(self, method, path, body=None, headers=None, token=True):
+        import http.client
+        import json as js
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=10)
+        h = {"Origin": self.srv.origin}
+        h.update(headers or {})
+        if token:
+            h.setdefault("Cookie", self.cookie.split(";")[0])
+        c.request(method, "/" + path, body=body, headers=h)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        try:
+            data = js.loads(data)
+        except ValueError:
+            pass
+        return r.status, data, r
+
+    def versions(self):
+        d = self.path("Documents", ".versions", "order-handling.drawio")
+        return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
+    def edited(self):
+        """The diagram as draw.io would save it after the person moved a box: the file changed in place."""
+        f = drawio.File(slurp(self.file))
+        ids = drawio.find_cell(f, "Pack the parcel")
+        drawio.set_words(f, ids[0], "Pack it by hand")
+        return f.bytes()
+
+    def test_bridge_page_and_diagram(self):
+        st, body, r = self.ask("GET", "")
+        self.assertEqual(st, 200)
+        self.assertIn(b"Order handling", body)
+        self.assertIn(b"embed=1&amp;proto=json", body)
+        self.assertIn("default-src 'none'", r.getheader("Content-Security-Policy"))
+        self.assertIn("connect-src 'self'", r.getheader("Content-Security-Policy"))
+        st, body, _ = self.ask("GET", "diagram")
+        self.assertEqual(body, slurp(self.file))
+        st, body, _ = self.ask("GET", "drawio/index.html")
+        self.assertEqual(st, 200)
+
+    def test_a_title_is_escaped_in_the_page(self):
+        self.srv.title = '"><script>alert(1)</script>'
+        _, body, _ = self.ask("GET", "")
+        self.assertNotIn(b"<script>alert", body)
+
+    def test_save_writes_the_file_and_keeps_a_version(self):
+        before = slurp(self.file)
+        st, a, _ = self.ask("POST", "save", self.edited(), {"Content-Type": "application/xml"})
+        self.assertEqual(st, 200)
+        self.assertTrue(a["ok"], a)
+        self.assertIn("Pack it by hand", slurp(self.file).decode())
+        v = self.versions()
+        self.assertEqual(len(v), 1)
+        self.assertEqual(slurp(self.path("Documents", ".versions", "order-handling.drawio", v[0])), before)
+        self.assertEqual(self.srv.saves, 1)
+        # the assistant goes on from what the person left: changed in place, the hand-made words kept
+        r = self.good("diagrams.read", diagram="order")
+        self.assertTrue(r.data.get("changed_in_drawio"))
+        self.assertIn("Pack it by hand", r.data["description"])
+
+    def test_invalid_xml_is_refused(self):
+        before = slurp(self.file)
+        for bad in (b"not xml at all", b"<mxfile><diagram>", b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]>'
+                    b"<mxfile/>", b"<html><body>hi</body></html>", "<mxfile>\0</mxfile>".encode()):
+            st, a, _ = self.ask("POST", "save", bad)
+            self.assertFalse(a["ok"], bad)
+            self.assertEqual(a["code"], "CANNOT_READ", bad)
+        self.assertEqual(slurp(self.file), before)
+        self.assertEqual(self.versions(), [])
+
+    def test_wrong_token_host_or_origin_is_refused(self):
+        before = slurp(self.file)
+        import http.client
+        for path in ("/", "/diagram", "/drawio/index.html", "/open/wrong", "/open/" + self.srv.boot[:-1] + "x"):
+            c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=10)
+            c.request("GET", path)
+            self.assertEqual(c.getresponse().status, 403, path)
+            c.close()
+        st, _, _ = self.ask("GET", "diagram", headers={"Cookie": "falken_editor=" + self.srv.session[:-1] + "x"})
+        self.assertEqual(st, 403)
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=10)
+        c.request("POST", "/save", body=self.edited(), headers={"Origin": self.srv.origin})
+        self.assertEqual(c.getresponse().status, 403)
+        c.close()
+        st, _, _ = self.ask("POST", "save", self.edited(), {"Origin": "http://evil.example"})
+        self.assertEqual(st, 403)
+        st, _, _ = self.ask("GET", "diagram", headers={"Host": "evil.example"})
+        self.assertEqual(st, 403)
+        # a request the engine sends through its proxy (any other site) is refused
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=10)
+        c.request("GET", "http://example.com/diagram", headers={"Host": "example.com",
+                                                                "Cookie": self.cookie.split(";")[0]})
+        self.assertEqual(c.getresponse().status, 403)
+        c.close()
+        # another local port, through the proxy (cog's --ignore-host is this port only): refused too
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=10)
+        c.request("GET", "http://127.0.0.1:631/", headers={"Host": "127.0.0.1:631"})
+        self.assertEqual(c.getresponse().status, 403)
+        c.close()
+        self.assertEqual(slurp(self.file), before)
+        self.assertGreaterEqual(self.srv.refused, 7)
+
+    def test_paths_outside_drawio_are_refused(self):
+        for p in ("drawio/../secret.txt", "drawio/js/../../secret.txt", "drawio/%2e%2e/secret.txt",
+                  "drawio/js/%2e%2e%2f%2e%2e%2fsecret.txt", "drawio/.hidden", "drawio/js/out.js", "drawio/",
+                  "drawio/js", "../Documents/order-handling.drawio"):
+            st, body, _ = self.ask("GET", p)
+            self.assertIn(st, (403, 404), p)
+            self.assertNotIn(b"not for the page", body if isinstance(body, bytes) else b"", p)
+
+    def test_size_limit(self):
+        before = slurp(self.file)
+        big = b"<mxfile>" + b" " * (self.D.MAX_FILE + 10) + b"</mxfile>"
+        r = self.D.save_by_hand("order-handling", big)
+        self.assertEqual(r.code, "TOO_BIG")
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=10)
+        c.putrequest("POST", "/save")
+        c.putheader("Origin", self.srv.origin)
+        c.putheader("Cookie", self.cookie.split(";")[0])
+        c.putheader("Content-Length", str(self.E.MAX_BODY + 1))
+        c.endheaders()
+        r = c.getresponse()
+        self.assertEqual(r.status, 413)
+        c.close()
+        self.assertEqual(slurp(self.file), before)
+
+    def test_save_only_writes_its_own_file(self):
+        for pid in ("../escape", ".versions", "Downloads/x", "", "a\0b", "missing"):
+            r = self.D.save_by_hand(pid, self.edited())
+            self.assertFalse(r.ok, pid)
+        self.assertFalse(os.path.exists(self.path("escape.drawio")))
+
+    def test_events(self):
+        st, a, _ = self.ask("POST", "event", b'{"event": "ready"}')
+        self.assertTrue(a["ok"])
+        st, a, _ = self.ask("POST", "event", b"nope")
+        self.assertEqual(st, 400)
+        self.assertEqual(self.srv.events, ["ready"])
+
+    def test_the_address_in_the_engines_command_line_works_once(self):
+        """Another process may read the engine's command line (/proc/PID/cmdline): its address is dead once the
+        engine has used it, and nothing else of the editor answers without the session it was given."""
+        import http.client
+        self.assertTrue(self.cookie and "HttpOnly" in self.cookie and "SameSite=Strict" in self.cookie, self.cookie)
+        stolen = self.srv.url()
+        self.assertNotIn(self.srv.session, stolen)
+        self.assertIsNone(self.open_session())   # a second use of the address: refused
+        for method, path in (("GET", "/"), ("GET", "/diagram"), ("GET", "/bridge.js"), ("GET", "/drawio/index.html"),
+                             ("POST", "/save"), ("POST", "/event"), ("POST", "/recover")):
+            c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=10)
+            c.request(method, path, body=self.edited() if method == "POST" else None,
+                      headers={"Origin": self.srv.origin, "Host": f"127.0.0.1:{self.srv.port}"})
+            r = c.getresponse()
+            self.assertEqual(r.status, 403, path)
+            self.assertNotIn(b"mxfile", r.read())
+            c.close()
+        self.assertEqual(self.versions(), [])
+        st, body, _ = self.ask("GET", "diagram")   # the engine, with its cookie, goes on
+        self.assertEqual(st, 200)
+
+    def test_another_users_connection_is_closed_before_anything(self):
+        """Checked when the connection is accepted (verify_request): no slot, thread or byte read for it, so
+        another user cannot hold the slots by sending half a request."""
+        import socket as so
+        import time as tm
+        self.srv.owner = os.getuid() + 1
+        held = []
+        try:
+            for _ in range(self.E.MAX_CONNECTIONS + 5):
+                s = so.create_connection(("127.0.0.1", self.srv.port), timeout=5)
+                s.sendall(b"GET / HTTP/1.0\r\n")
+                held.append(s)
+            tm.sleep(0.3)
+            for s in held:
+                self.assertEqual(s.recv(100), b"")   # closed, nothing answered
+            self.srv.owner = os.getuid()
+            st, _, _ = self.ask("GET", "diagram")   # every slot free for the engine
+            self.assertEqual(st, 200)
+        finally:
+            for s in held:
+                s.close()
+        self.assertGreaterEqual(self.srv.refused, self.E.MAX_CONNECTIONS + 5)
+        self.assertEqual(self.E.peer_uid(("127.0.0.1", 1), self.srv.port), None)
+
+    def test_peer_uid_needs_one_established_match(self):
+        class Table:
+            def __init__(self, text):
+                self.t = text
+
+            def text(self):
+                return self.t
+        head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid\n"
+        line = "   0: 0100007F:1234 0100007F:{port:04X} {st} 00000000:00000000 00:00000000 00000000  {uid}\n"
+        mine = line.format(port=8080, st="01", uid=1000)
+        self.assertEqual(self.E.peer_uid(("127.0.0.1", 0x1234), 8080, Table(head + mine)), 1000)
+        self.assertIsNone(self.E.peer_uid(("127.0.0.1", 0x1234), 8080,
+                                          Table(head + line.format(port=8080, st="0A", uid=1000))))
+        self.assertIsNone(self.E.peer_uid(("127.0.0.1", 0x1234), 8080,
+                                          Table(head + mine + line.format(port=8080, st="01", uid=0))))
+
+    def test_broken_connections_log_one_line(self):
+        """A connection that goes away is one capped line in the log, never a traceback."""
+        import io
+        import socket as so
+        import struct
+        import time as tm
+        err = io.StringIO()
+        old = sys.stderr
+        sys.stderr = err
+        try:
+            for _ in range(15):
+                s = so.create_connection(("127.0.0.1", self.srv.port), timeout=5)
+                s.setsockopt(so.SOL_SOCKET, so.SO_LINGER, struct.pack("ii", 1, 0))   # reset, not closed
+                s.sendall(b"GET /drawio/index.html HTTP/1.0\r\nHost: 127.0.0.1:%d\r\nCookie: %s\r\n\r\n"
+                          % (self.srv.port, self.cookie.split(";")[0].encode()))
+                s.close()
+            tm.sleep(0.5)
+            self.assertNotIn("Traceback", err.getvalue())
+            err.seek(0)
+            err.truncate()
+            self.srv.errors = 0
+            for _ in range(30):   # what the server calls for a connection that broke in its handler
+                try:
+                    raise ConnectionResetError(104, "Connection reset by peer")
+                except OSError:
+                    self.srv.handle_error(None, ("127.0.0.1", 1))
+        finally:
+            sys.stderr = old
+        self.assertNotIn("Traceback", err.getvalue())
+        self.assertEqual(err.getvalue().count("a connection failed"), 10, err.getvalue())
+
+    def test_connect_and_other_methods_are_refused_and_logged(self):
+        import http.client
+        n = self.srv.refused
+        for m in ("CONNECT", "PUT", "DELETE", "OPTIONS", "TRACE"):
+            c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=10)
+            c.request(m, "example.com:443" if m == "CONNECT" else "/diagram",
+                      headers={"Cookie": self.cookie.split(";")[0]})
+            self.assertEqual(c.getresponse().status, 403, m)
+            c.close()
+        self.assertEqual(self.srv.refused, n + 5)
+
+    def test_connections_are_capped_and_time_out(self):
+        import socket as so
+        self.assertEqual(self.E.Handler.timeout, self.E.SOCKET_TIMEOUT)
+        held = []
+        try:
+            for _ in range(self.E.MAX_CONNECTIONS):
+                s = so.create_connection(("127.0.0.1", self.srv.port), timeout=5)
+                s.sendall(b"GET /diagram HTTP/1.0\r\n")   # (never finished: the handler waits)
+                held.append(s)
+            import time as tm
+            tm.sleep(0.5)
+            extra = so.create_connection(("127.0.0.1", self.srv.port), timeout=5)
+            self.assertEqual(extra.recv(100), b"")   # closed at once: no slot
+            extra.close()
+        finally:
+            for s in held:
+                s.close()
+        import time as tm
+        tm.sleep(0.5)
+        st, _, _ = self.ask("GET", "diagram")
+        self.assertEqual(st, 200)
+
+    def test_the_page_opens_no_link(self):
+        st, body, _ = self.ask("GET", "drawio/js/PostConfig.js")
+        self.assertEqual(st, 200)
+        for want in (b"window.open = function", b"openLink", b"preventDefault", b"ICONSEARCH_PATH = null"):
+            self.assertIn(want, body)
+        _, js, _ = self.ask("GET", "bridge.js")
+        self.assertIn(b"beforeunload", js)
+        self.assertIn(b"falken-link", js)
+
+    def test_unsaved_work_is_kept_apart_and_offered_again(self):
+        before = slurp(self.file)
+        st, a, _ = self.ask("POST", "recover", self.edited(), {"Content-Type": "application/xml", "X-Falken-Seq": "5"})
+        self.assertTrue(a["ok"], a)
+        self.assertEqual(slurp(self.file), before)   # never over the diagram
+        self.assertEqual(self.versions(), ["unsaved.json", "unsaved.recovery"])
+        st, a, _ = self.ask("POST", "recover", b"<html>not a diagram</html>", {"X-Falken-Seq": "6"})
+        self.assertFalse(a["ok"])
+        # the page loaded again: it is given the latest drawing kept, with a note
+        st, body, r = self.ask("GET", "diagram")
+        self.assertIn(b"Pack it by hand", body)
+        self.assertTrue(r.getheader("X-Falken-Recovered"))
+        data, meta = self.D.recovery_of("order-handling")
+        self.assertIn(b"Pack it by hand", data)
+        self.assertEqual(meta["base"], self.D.sha(before))
+        r = self.good("diagrams.read", diagram="order")
+        self.assertIn("Unsaved changes made by hand", r.data["by_hand"])
+        self.D.drop_recovery("order-handling")
+        self.assertIsNone(self.D.recovery_of("order-handling"))
+
+    def test_a_late_recovery_never_outlives_a_save_or_exit(self):
+        """Save, recover and exit one at a time: a recovery the page sent before the save (an older mark), arriving
+        after it, is not kept; after Exit none is kept."""
+        hdr = {"Content-Type": "application/xml"}
+        edited = self.edited()
+        self.edited = lambda: edited
+        self.ask("POST", "recover", self.edited(), dict(hdr, **{"X-Falken-Seq": "10"}))
+        st, a, _ = self.ask("POST", "save", self.edited(), dict(hdr, **{"X-Falken-Seq": "20"}))
+        self.assertTrue(a["ok"], a)
+        self.assertIsNone(self.D.recovery_of("order-handling"))
+        st, a, _ = self.ask("POST", "recover", self.edited(), dict(hdr, **{"X-Falken-Seq": "15"}))   # late
+        self.assertEqual(a["code"], "OLD")
+        self.assertIsNone(self.D.recovery_of("order-handling"))
+        newer = self.edited().replace(b"Pack it by hand", b"Pack it later")
+        self.ask("POST", "recover", newer, dict(hdr, **{"X-Falken-Seq": "25"}))   # a change after the save
+        self.assertIn(b"Pack it later", self.D.recovery_of("order-handling")[0])
+        st, a, _ = self.ask("POST", "recover", newer, hdr)   # (no mark: not kept)
+        self.assertEqual(a["code"], "OLD")
+        self.work.exit()
+        self.assertIsNone(self.D.recovery_of("order-handling"))
+        self.ask("POST", "recover", newer, dict(hdr, **{"X-Falken-Seq": "99"}))
+        self.assertIsNone(self.D.recovery_of("order-handling"))
+        # many at once, interleaved: never a recovery left after the last save
+        import threading
+        w = self.E.Work(self.D, "order-handling", lambda **kw: None, {}, threading.Lock())
+        ts = [threading.Thread(target=w.recover, args=(newer, k)) for k in range(100, 140)]
+        for t in ts:
+            t.start()
+        w.save(self.edited(), 1000)
+        for t in ts:
+            t.join()
+        self.assertIsNone(self.D.recovery_of("order-handling"))
+
+    def test_a_recovery_belongs_to_its_file(self):
+        """Deleting the diagram drops its recovery; one made for another state of the file (or another file of that
+        name), or with a meta that is not right, is never offered, and never makes the page fail."""
+        import json as js
+        self.assertTrue(self.D.keep_recovery("order-handling", self.edited()).ok)
+        self.good("diagrams.delete", self.call("diagrams.delete", diagram="order").confirm, diagram="order")
+        self.assertFalse(os.path.exists(self.path("Documents", ".versions", "order-handling.drawio",
+                                                  "unsaved.recovery")))
+        self.good("diagrams.restore", diagram="order-handling")
+        self.assertTrue(self.D.keep_recovery("order-handling", self.edited()).ok)
+        self.good("diagrams.change", diagram="order", item="send it", to="Ship it")   # the file changed since
+        self.assertIsNone(self.D.recovery_of("order-handling"))
+        st, body, r = self.ask("GET", "diagram")
+        self.assertEqual(st, 200)
+        self.assertIsNone(r.getheader("X-Falken-Recovered"))
+        meta = self.path("Documents", ".versions", "order-handling.drawio", "unsaved.json")
+        self.assertTrue(self.D.keep_recovery("order-handling", self.edited()).ok)
+        for bad in ('{"time": "x", "base": "0"}', '{"time": 1e300}', '[1]', 'not json', '{"time": true}',
+                    js.dumps({"time": 1, "base": "../../x"})):
+            with open(meta, "w") as fh:
+                fh.write(bad)
+            self.assertIsNone(self.D.recovery_of("order-handling"), bad)
+            st, _, _ = self.ask("GET", "diagram")
+            self.assertEqual(st, 200, bad)
+        # a link in place of the folder of versions: not followed
+        vd = self.path("Documents", ".versions", "order-handling.drawio")
+        shutil.rmtree(vd)
+        os.makedirs(self.path("elsewhere"))
+        os.symlink(self.path("elsewhere"), vd)
+        self.assertIsNone(self.D.recovery_of("order-handling"))
+        self.D.drop_recovery("order-handling")
+
+    def test_by_hand_follows_the_saved_mark(self):
+        """The state is written at every save with the file's mark: right even when the helper is killed, and it
+        stops saying 'as they left it' once the file changed again."""
+        import json as js
+        r = self.D.save_by_hand("order-handling", self.edited())
+        folder = self.E.folder()
+        with open(os.path.join(folder, "editor.json"), "w") as fh:   # (as a killed helper leaves it)
+            js.dump({"id": "order-handling", "phase": "open", "saves": 1, "rev": r.data["rev"], "started": 1}, fh)
+        hand = self.good("diagrams.read", diagram="order").data["by_hand"]
+        self.assertIn("as they left it", hand)
+        self.good("diagrams.change", diagram="order", item="send it", to="Ship it")
+        hand = self.good("diagrams.read", diagram="order").data["by_hand"]
+        self.assertIn("changed again since", hand)
+
+    def test_landlock_confines_the_helper(self):
+        """What confine() leaves the helper: its folders, nothing else of the home, no TCP connection."""
+        code = (
+            "import os, socket, sys; sys.path.insert(0, sys.argv[1]); import diagrams_editor as E\n"
+            "abi = E.confine(['/usr', os.path.dirname(os.__file__), sys.argv[1]], [sys.argv[2]])\n"
+            "if not abi: print('none'); sys.exit(0)\n"
+            "open(os.path.join(sys.argv[2], 'ok.txt'), 'w').write('x')\n"
+            "try: open(sys.argv[3]).read(); print('read outside')\n"
+            "except PermissionError: pass\n"
+            "s = socket.socket()\n"
+            "try: s.connect(('127.0.0.1', 9)); print('connected')\n"
+            "except PermissionError: pass\n"
+            "except OSError: print('connect not refused by Landlock' if abi >= 4 else '')\n"
+            "import signal\n"
+            "try: os.kill(os.getppid(), 0); print('signalled outside' if abi >= 6 else '')\n"
+            "except PermissionError: pass\n"
+            "u = socket.socket(socket.AF_UNIX)\n"
+            "try: u.connect('\\0' + sys.argv[4]); print('abstract' if abi >= 6 else '')\n"
+            "except PermissionError: pass\n"
+            "except OSError as e: print('abstract not refused by Landlock' if abi >= 6 else '')\n"
+            "print('confined', abi)\n")
+        import socket as so
+        name = "falken-test-" + os.urandom(6).hex()
+        listener = so.socket(so.AF_UNIX)
+        listener.bind("\0" + name)   # (an abstract socket outside the domain: a session bus, a compositor)
+        listener.listen(1)
+        try:
+            out = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "apps", "diagrams"),
+                                  self.path("Documents"), self.path("secret.txt"), name], capture_output=True,
+                                 text=True, timeout=30)
+        finally:
+            listener.close()
+        if out.stdout.strip() == "none":
+            self.skipTest("no Landlock in this kernel")
+        self.assertTrue(out.stdout.strip().startswith("confined"), (out.stdout, out.stderr))
+        self.assertTrue(os.path.exists(self.path("Documents", "ok.txt")))
+
+    def test_no_new_unix_socket_after_confinement(self):
+        """Landlock leaves connecting to a unix socket by its path (the session bus answered: a way out through
+        systemd's user manager); the seccomp filter refuses any new unix socket, and keeps the ones open."""
+        import socket as so
+        code = (
+            "import os, socket, sys; sys.path.insert(0, sys.argv[1]); import diagrams_editor as E\n"
+            "kept = socket.socket(socket.AF_UNIX); kept.connect(sys.argv[2])\n"
+            "E.confine(['/usr', os.path.dirname(os.__file__), sys.argv[1]], [])\n"
+            "if not E.no_new_unix_sockets(): print('none'); sys.exit(0)\n"
+            "for f in (lambda: socket.socket(socket.AF_UNIX).connect(sys.argv[2]), lambda: socket.socketpair()):\n"
+            "  try: f(); print('made a unix socket')\n"
+            "  except PermissionError: pass\n"
+            "kept.sendall(b'still here'); socket.socket().close()\n"
+            "print('blocked')\n")
+        srv = so.socket(so.AF_UNIX)
+        srv.bind(self.path("bus.sock"))
+        srv.listen(4)
+        try:
+            out = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "apps", "diagrams"),
+                                  self.path("bus.sock")], capture_output=True, text=True, timeout=30)
+            if out.stdout.strip() == "none":
+                self.skipTest("no seccomp filter here")
+            self.assertEqual(out.stdout.strip(), "blocked", (out.stdout, out.stderr))
+            c, _ = srv.accept()
+            self.assertEqual(c.recv(20), b"still here")
+            c.close()
+        finally:
+            srv.close()
+
+    def test_landlock_confines_the_engine_to_the_helpers_port(self):
+        """confine_engine (the engine's preexec): a TCP connection to the helper's port only, no bind; files left
+        alone (WebKit's bubblewrap needs them)."""
+        code = (
+            "import os, socket, sys; sys.path.insert(0, sys.argv[1]); import diagrams_editor as E\n"
+            "port = int(sys.argv[2])\n"
+            "if E.landlock_abi() < 4: print('none'); sys.exit(0)\n"
+            "assert E.confine_engine(port)\n"
+            "s = socket.create_connection(('127.0.0.1', port), timeout=5); s.close()\n"
+            "for p in (631, 9, port + 1):\n"
+            "  try: socket.create_connection(('127.0.0.1', p), timeout=2); print('reached', p)\n"
+            "  except PermissionError: pass\n"
+            "  except OSError: print('not refused by Landlock', p)\n"
+            "try: socket.socket().bind(('127.0.0.1', 0)); print('bound')\n"
+            "except PermissionError: pass\n"
+            "open(sys.argv[3]).read()\n"
+            "print('confined')\n")
+        out = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "apps", "diagrams"),
+                              str(self.srv.port), self.path("secret.txt")], capture_output=True, text=True, timeout=30)
+        if out.stdout.strip() == "none":
+            self.skipTest("no Landlock ABI 4 in this kernel")
+        self.assertEqual(out.stdout.strip(), "confined", (out.stdout, out.stderr))
+
+    def test_engine_gets_only_the_environment_it_needs(self):
+        old = {k: os.environ.get(k) for k in ("SWAYSOCK", "FALKEN_SECRET_TEST", "LANG", "DBUS_SESSION_BUS_ADDRESS",
+                                              "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "FALKEN_DIAGRAMS_ENGINE_ENV",
+                                              "FALKEN_DIAGRAMS_TEST")}
+        try:
+            os.environ.update(SWAYSOCK="/run/x.sock", FALKEN_SECRET_TEST="x", LANG="es_ES.UTF-8",
+                              DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/1/bus",
+                              WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS="1",
+                              FALKEN_DIAGRAMS_ENGINE_ENV="FALKEN_SECRET_TEST")
+            os.environ.pop("FALKEN_DIAGRAMS_TEST", None)
+            env = self.E.engine_env(self.path("profile"))
+            self.assertNotIn("SWAYSOCK", env)
+            self.assertNotIn("FALKEN_SECRET_TEST", env)   # (named, but not a test)
+            self.assertNotIn("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", env)
+            self.assertEqual(env["DBUS_SESSION_BUS_ADDRESS"], self.E.NO_BUS)   # (no bus, not even the default one)
+            os.environ["FALKEN_DIAGRAMS_TEST"] = "1"
+            env = self.E.engine_env(self.path("profile"))
+            self.assertEqual(env["FALKEN_SECRET_TEST"], "x")
+            self.assertEqual(env["WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"], "1")
+            os.environ.pop("FALKEN_DIAGRAMS_TEST")
+            self.assertEqual(env["LANG"], "es_ES.UTF-8")
+            self.assertEqual(env["XDG_CACHE_HOME"], self.path("profile", "cache"))
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_edit_without_a_screen_or_an_editor(self):
+        old = {k: os.environ.get(k) for k in ("WAYLAND_DISPLAY", "FALKEN_DRAWIO_DIR", "FALKEN_DIAGRAMS_ENGINE")}
+        try:
+            os.environ.pop("WAYLAND_DISPLAY", None)
+            r = self.call("diagrams.edit", diagram="order")
+            self.assertEqual(r.code, "NO_SCREEN")
+            os.environ["WAYLAND_DISPLAY"] = self.path("wl.sock")
+            import socket as so
+            s = so.socket(so.AF_UNIX)
+            s.bind(self.path("wl.sock"))
+            os.environ["FALKEN_DRAWIO_DIR"] = self.path("none")
+            r = self.call("diagrams.edit", diagram="order")
+            self.assertEqual(r.code, "EDITOR_NOT_INSTALLED")
+            os.environ["FALKEN_DRAWIO_DIR"] = self.root
+            os.environ["FALKEN_DIAGRAMS_ENGINE"] = self.path("no-such-engine")
+            r = self.call("diagrams.edit", diagram="order")
+            self.assertEqual(r.code, "EDITOR_NOT_INSTALLED")
+            s.close()
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_a_second_editor_answers_busy(self):
+        """Another editor holds the lock (its state not yet written): EDITOR_BUSY, not a helper's exit status."""
+        import fcntl
+        import socket as so
+        folder = self.E.folder()
+        fd = os.open(os.path.join(folder, "editor.lock"), os.O_RDWR | os.O_CREAT)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        s = so.socket(so.AF_UNIX)
+        s.bind(self.path("wl.sock"))
+        env = {"WAYLAND_DISPLAY": self.path("wl.sock"), "FALKEN_DRAWIO_DIR": self.root,
+               "FALKEN_DIAGRAMS_ENGINE": shutil.which("true")}
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        try:
+            r = self.call("diagrams.edit", diagram="order")
+            self.assertEqual(r.code, "EDITOR_BUSY", host.as_dict(r))
+        finally:
+            os.close(fd)
+            s.close()
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_start_reports_only_its_own_launch(self):
+        """A previous editor's state is never taken for this launch's."""
+        import json as js
+        with open(os.path.join(self.E.folder(), "editor.json"), "w") as fh:
+            js.dump({"id": "order-handling", "helper": 1, "phase": "open", "saves": 3}, fh)
+        old = self.E.READY_WAIT
+        self.E.READY_WAIT = 0.0
+        try:
+            import falken
+            st, why = self.E.start("order-handling", os.path.dirname(os.path.dirname(falken.__file__)))
+        finally:
+            self.E.READY_WAIT = old
+        self.assertIsNone(why)
+        self.assertTrue(st["slow"])
+        self.assertNotEqual(st.get("helper"), 1)
+        self.assertNotIn("saves", st)
+        try:   # (the helper fails on its own: no engine here)
+            os.waitpid(st["helper"], 0)
+        except ChildProcessError:
+            pass
+
+    def test_changes_wait_while_the_editor_is_open(self):
+        """While the person has it open, a change from the assistant is refused (their next save would undo it);
+        read says what happened by hand."""
+        import fcntl
+        import json as js
+        folder = self.E.folder()
+        with open(os.path.join(folder, "editor.json"), "w") as fh:
+            js.dump({"id": "order-handling", "phase": "open", "saves": 0, "started": 1}, fh)
+        fd = os.open(os.path.join(folder, "editor.lock"), os.O_RDWR | os.O_CREAT)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            # (the host's own process holds the lock here: the application runs apart and cannot take it)
+            r = self.call("diagrams.change", diagram="order", item="send it", to="Ship it")
+            self.assertEqual(r.code, "EDITOR_OPEN")
+            self.assertIn("open in the editor", self.good("diagrams.read", diagram="order").data["by_hand"])
+        finally:
+            os.close(fd)
+        with open(os.path.join(folder, "editor.json"), "w") as fh:
+            js.dump({"id": "order-handling", "phase": "closed", "saves": 2, "started": 1, "ended": 2}, fh)
+        self.assertIn("saved it (2 times", self.good("diagrams.read", diagram="order").data["by_hand"])
+        self.good("diagrams.change", diagram="order", item="send it", to="Ship it")
+
+
+@unittest.skipUnless(os.environ.get("FALKEN_DRAWIO_DIR"), "set FALKEN_DRAWIO_DIR to an installed draw.io (OSYR's "
+                     "package/drawio) for the live test of the editor")
+class EditorLiveTest(Sandbox):
+    """diagrams.edit end to end: the real helper (with its Landlock), the real draw.io, headless Chromium in place of
+    cog (tests/diagrams_engine_chrome.py) playing a person who duplicates everything, saves and exits."""
+
+    def logs(self, out):
+        """What the helper, the engine and the stand-in wrote: for a failure's message."""
+        said = {}
+        for name in ("diagrams-editor.err", "diagrams-engine.err"):
+            try:
+                said[name] = slurp(os.path.join(self.env["FALKEN_STATE"], name), "r")[-3000:]
+            except OSError:
+                pass
+        try:
+            said["engine"] = slurp(out, "r")[-3000:]
+        except OSError:
+            pass
+        return said
+
+    def D_recovery(self):
+        import diagrams_app as D
+        return D.recovery_of("order-handling")
+
+    def test_edit_save_exit(self):
+        import json as js
+        import socket as so
+        import time as tm
+        engine = os.path.join(ROOT, "tests", "diagrams_engine_chrome.py")
+        out = self.path("engine.json")
+        sock = so.socket(so.AF_UNIX)
+        sock.bind(self.path("wl.sock"))
+        env = {"WAYLAND_DISPLAY": self.path("wl.sock"), "FALKEN_DIAGRAMS_ENGINE": engine, "FAKE_OUT": out,
+               "FALKEN_DIAGRAMS_ENGINE_ENV": "FAKE_OUT FALKEN_RUNTIME OSYR_CHROME DOCUMENTS_DIR",
+               "FALKEN_DIAGRAMS_TEST": "1"}
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        try:
+            self.flow()
+            before = slurp(self.path("Documents", "order-handling.drawio"))
+            r = self.call("diagrams.edit", diagram="order")
+            self.assertTrue(r.ok, (host.as_dict(r), self.logs(out)))
+            self.assertEqual(r.data["editor"], "open", (host.as_dict(r), self.logs(out)))
+            self.assertGreaterEqual(r.data.get("confined", 0), 1, host.as_dict(r))   # (Landlock's ABI, shown)
+            r2 = self.call("diagrams.change", diagram="order", item="send it", to="Ship it")
+            self.assertEqual(r2.code, "EDITOR_OPEN")
+            state = os.path.join(self.env["FALKEN_RUNTIME"], "diagrams-editor", "editor.json")
+            deadline = tm.monotonic() + 60
+            while tm.monotonic() < deadline:
+                st = js.loads(slurp(state, "r"))
+                if st.get("phase") == "closed":
+                    break
+                tm.sleep(0.5)
+            self.assertTrue(os.path.exists(out), (st, self.logs(out)))
+            seen = js.loads(slurp(out, "r"))
+            self.assertEqual(st.get("phase"), "closed", (st, seen))
+            self.assertEqual(st.get("saves"), 1, (st, seen))
+            self.assertEqual(seen["outside"], [], seen)
+            self.assertTrue(str(seen.get("fetch_outside")).startswith("blocked"), seen)
+            self.assertEqual(seen.get("argv_again"), 403, seen)        # the address in its command line: dead
+            self.assertEqual(seen.get("after_link"), "same page", seen)  # a link opened nothing
+            self.assertTrue(seen.get("recovery_kept"), seen)            # autosave kept the drawing apart
+            self.assertIsNone(self.D_recovery())                        # and the save took it away
+            self.assertTrue(st.get("engine_net_confined"), st)
+            self.assertTrue(st.get("unix_blocked"), st)
+            after = slurp(self.path("Documents", "order-handling.drawio"))
+            self.assertNotEqual(after, before)
+            self.assertGreater(len(drawio.File(after).root), len(drawio.File(before).root))
+            self.assertEqual(len(os.listdir(self.path("Documents", ".versions", "order-handling.drawio"))), 1)
+            read = self.good("diagrams.read", diagram="order")
+            self.assertIn("saved it", read.data["by_hand"])
+            self.assertTrue(read.data.get("changed_in_drawio"))
+            # the assistant goes on from what the person left: everything is there twice now
+            self.assertEqual(self.call("diagrams.change", diagram="order", item="send it", to="Ship it").code,
+                             "AMBIGUOUS")
+            self.good("diagrams.add", diagram="order", lines="[Archive it]")
+            print("\nengine saw:", js.dumps({k: seen[k] for k in ("steps", "errors", "outside", "fetch_outside",
+                                                                 "cells_shown", "status")}),
+                  "console:", seen["console"][:15], "landlock:", st.get("landlock"), file=sys.stderr)
+        finally:
+            sock.close()
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
