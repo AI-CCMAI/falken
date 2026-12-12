@@ -323,6 +323,17 @@ class ReadTest(Sandbox):
         self.assertEqual(r.data["total"], 1)
         self.assertEqual(self.call("mail.find", folder="pizza").code, "BAD_ARGS")
 
+    def test_words_also_match_the_sender(self):
+        # pilot 5, 12 Dec 2026: words "bank" found nothing although the sender is the bank
+        self.inbox()
+        r = self.good("mail.find", words="bank")
+        self.assertEqual([m["subject"] for m in r.data["mails"]], ["Your statement"])
+        r = self.good("mail.find", words="bank statement")
+        self.assertEqual(r.data["total"], 1)
+        r = self.good("mail.find", words="zzzz")
+        self.assertEqual(r.data["total"], 0)
+        self.assertIn("sender=", r.hint)
+
     def test_offline_reading_from_the_copy(self):
         self.inbox()
         self.good("mail.recent")

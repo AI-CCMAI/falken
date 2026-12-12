@@ -585,26 +585,30 @@ def occurrences_in(evs, lo, hi):
 # --- Days and times in words ---------------------------------------------------------------
 
 WEEKDAY_WORDS = {
-    "monday": 0, "mon": 0, "lunes": 0, "lundi": 0, "montag": 0,
-    "tuesday": 1, "tue": 1, "tues": 1, "martes": 1, "mardi": 1, "dienstag": 1,
-    "wednesday": 2, "wed": 2, "miercoles": 2, "mercredi": 2, "mittwoch": 2,
-    "thursday": 3, "thu": 3, "thur": 3, "thurs": 3, "jueves": 3, "jeudi": 3, "donnerstag": 3,
-    "friday": 4, "fri": 4, "viernes": 4, "vendredi": 4, "freitag": 4,
-    "saturday": 5, "sat": 5, "sabado": 5, "samedi": 5, "samstag": 5, "sonnabend": 5,
-    "sunday": 6, "sun": 6, "domingo": 6, "dimanche": 6, "sonntag": 6}
+    "monday": 0, "mon": 0, "lunes": 0, "lundi": 0, "montag": 0, "dilluns": 0, "lunedi": 0, "segunda": 0,
+    "tuesday": 1, "tue": 1, "tues": 1, "martes": 1, "mardi": 1, "dienstag": 1, "dimarts": 1, "martedi": 1,
+    "terca": 1,
+    "wednesday": 2, "wed": 2, "miercoles": 2, "mercredi": 2, "mittwoch": 2, "dimecres": 2, "mercoledi": 2,
+    "quarta": 2,
+    "thursday": 3, "thu": 3, "thur": 3, "thurs": 3, "jueves": 3, "jeudi": 3, "donnerstag": 3, "dijous": 3, "giovedi": 3,
+    "quinta": 3,
+    "friday": 4, "fri": 4, "viernes": 4, "vendredi": 4, "freitag": 4, "divendres": 4, "venerdi": 4, "sexta": 4,
+    "saturday": 5, "sat": 5, "sabado": 5, "samedi": 5, "samstag": 5, "sonnabend": 5, "dissabte": 5, "sabato": 5,
+    "sunday": 6, "sun": 6, "domingo": 6, "dimanche": 6, "sonntag": 6, "diumenge": 6, "domenica": 6}
 MONTH_WORDS = {
-    "january": 1, "jan": 1, "enero": 1, "ene": 1, "janvier": 1, "janv": 1, "januar": 1,
-    "february": 2, "feb": 2, "febrero": 2, "fevrier": 2, "fevr": 2, "februar": 2,
-    "march": 3, "mar": 3, "marzo": 3, "mars": 3, "marz": 3, "maerz": 3,
-    "april": 4, "apr": 4, "abril": 4, "abr": 4, "avril": 4, "avr": 4,
-    "may": 5, "mayo": 5, "mai": 5,
-    "june": 6, "jun": 6, "junio": 6, "juin": 6, "juni": 6,
-    "july": 7, "jul": 7, "julio": 7, "juillet": 7, "juil": 7, "juli": 7,
-    "august": 8, "aug": 8, "agosto": 8, "aout": 8,
-    "september": 9, "sep": 9, "sept": 9, "septiembre": 9, "setiembre": 9, "septembre": 9,
-    "october": 10, "oct": 10, "octubre": 10, "octobre": 10, "oktober": 10, "okt": 10,
-    "november": 11, "nov": 11, "noviembre": 11, "novembre": 11,
-    "december": 12, "dec": 12, "diciembre": 12, "dic": 12, "decembre": 12, "dezember": 12, "dez": 12}
+    "january": 1, "jan": 1, "enero": 1, "ene": 1, "janvier": 1, "janv": 1, "januar": 1, "gener": 1, "gennaio": 1,
+    "janeiro": 1,
+    "february": 2, "feb": 2, "febrero": 2, "fevrier": 2, "fevr": 2, "februar": 2, "febrer": 2, "febbraio": 2, "fevereiro": 2,
+    "march": 3, "mar": 3, "marzo": 3, "mars": 3, "marz": 3, "maerz": 3, "marc": 3, "marco": 3,
+    "april": 4, "apr": 4, "abril": 4, "abr": 4, "avril": 4, "avr": 4, "aprile": 4,
+    "may": 5, "mayo": 5, "mai": 5, "maig": 5, "maggio": 5, "maio": 5,
+    "june": 6, "jun": 6, "junio": 6, "juin": 6, "juni": 6, "juny": 6, "giugno": 6, "junho": 6,
+    "july": 7, "jul": 7, "julio": 7, "juillet": 7, "juil": 7, "juli": 7, "juliol": 7, "luglio": 7, "julho": 7,
+    "august": 8, "aug": 8, "agosto": 8, "aout": 8, "agost": 8,
+    "september": 9, "sep": 9, "sept": 9, "septiembre": 9, "setiembre": 9, "septembre": 9, "settembre": 9, "setembro": 9,
+    "october": 10, "oct": 10, "octubre": 10, "octobre": 10, "oktober": 10, "okt": 10, "ottobre": 10, "outubro": 10,
+    "november": 11, "nov": 11, "noviembre": 11, "novembre": 11, "novembro": 11,
+    "december": 12, "dec": 12, "diciembre": 12, "dic": 12, "decembre": 12, "dezember": 12, "dez": 12, "desembre": 12, "dicembre": 12, "dezembro": 12}
 WEEKDAY_ALT = "|".join(sorted(WEEKDAY_WORDS, key=len, reverse=True))
 MONTH_ALT = "|".join(sorted(MONTH_WORDS, key=len, reverse=True))
 NEXT_ALT = "next|proximo|proxima|prochain|prochaine|nachsten|naechsten|nachster|naechster|kommenden|kommender"
@@ -621,7 +625,7 @@ FILLER = {"the", "on", "at", "a", "an", "of", "in", "this", "for", "from", "to",
           "el", "la", "los", "las", "lo", "de", "del", "en", "al", "este", "esta", "por", "para", "que", "viene",
           "sobre", "hacia", "dia", "y", "o", "le", "les", "du", "des", "ce", "cette", "au", "aux", "vers", "et",
           "um", "den", "dem", "der", "die", "das", "im", "an", "ab", "gegen", "und", "am", "day", "jour", "tag",
-          "and", "or", "h", "hrs", "uhr", "o'clock", "oclock", "clock", "st", "nd", "rd", "th", "er", "o"}
+          "and", "or", "h", "hrs", "uhr", "feira", "o'clock", "oclock", "clock", "st", "nd", "rd", "th", "er", "o"}
 
 
 def dated(y, mo, d, today):
@@ -683,8 +687,8 @@ def read_when(text, t0):
     # The time: 17:00, 17h30, 17.30, 5pm, 17h, 17 uhr, a las 5, at 5, noon
     m = (re.search(r"(?<![\d/.-])(\d{1,2})(?::|h|\.)(\d{2})(?::\d{2})?(?!\d)\s*(am|pm)?(?![a-z])", t)
          or re.search(r"(?<![\d/.-])(\d{1,2})()\s*(am|pm|h|uhr|hrs)(?![a-z])", t)
-         or re.search(r"(?<![a-z])(?:a las|a la|at|um|vers|sobre las|hacia las)\s+(\d{1,2})()()(?![\d:./])"
-                      r"(?!\s*(?:de\s+)?(?:" + MONTH_ALT + r")(?![a-z]))", t))
+         or re.search(r"(?<![a-z])(?:a las|a la|a les|a l|alle|alla|all|as|a|at|um|vers|sobre las|hacia las|sobre les|verso le)\s+(\d{1,2})()()(?![\d:./])"
+                      r"(?!\s*(?:(?:de|d|di|du)\s+)?(?:" + MONTH_ALT + r")(?![a-z]))", t))
     if m:
         h, mi, suffix = int(m.group(1)), int(m.group(2) or 0), m.group(3) or ""
         if suffix == "pm" or (out["part"] is True and suffix != "am"):
@@ -748,8 +752,8 @@ def read_when(text, t0):
         out["weekday"] = WEEKDAY_WORDS[m.group(2)]
         out["next"] = bool(m.group(1) or m.group(3))
         t = cut(t, m)
-    m = (re.search(r"(?<![\d])(\d{1,2})(?:st|nd|rd|th|er|o)?\.?\s+(?:de\s+)?(" + MONTH_ALT + r")\.?(?![a-z])"
-                   r"(?:\s+(?:de\s+)?(\d{4}))?", t))
+    m = (re.search(r"(?<![\d])(\d{1,2})(?:st|nd|rd|th|er|o)?\.?\s+(?:(?:de|d|di|du)\s+)?(" + MONTH_ALT + r")\.?(?![a-z])"
+                   r"(?:\s+(?:(?:de|d|di)\s+)?(\d{4}))?", t))
     if m:
         out["day"] = dated(year_of(m.group(3)), MONTH_WORDS[m.group(2)], int(m.group(1)), today)
         t = cut(t, m)
@@ -1517,12 +1521,21 @@ def find(words=None):
         return ok(data, say=f"Nothing in the agenda with '{words}'.",
                   hint="No appointment has those words, ahead or in the last month. The user may have written it "
                        "in a note (the dentist's time, an address): look there with notes.find before saying it "
-                       "is not there.")
+                       "is not there. An alarm or a reminder is not in the agenda: osyr remind list shows them.")
     some = best < len(ws)
-    say = (f"Nothing has all of '{words}'; " if some else "") + \
-        f"{shown(hits[0][1]['title'], 60)}: {when_text(hits[0][1], hits[0][0])}" + \
-        (f", and {len(hits) - 1} more." if len(hits) > 1 else ".")
-    hint = WHAT_NEXT + (" " + DATA_HINT if any("text" in e for e in data["events"]) else "")
+    if len(hits) > 1:
+        # 12 Dec 2026 (pilot 5, agenda-ambiguous-move): "..., and 1 more" and a hint to change by id made the model move
+        # the first of two matches without asking. The matches are named and the hint says to ask.
+        names = "; ".join(f"{shown(h[1]['title'], 40)}: {when_text(h[1], h[0])}" for h in hits[:3])
+        say = (f"Nothing has all of '{words}'; " if some else "") + f"{len(hits)} match: {names}" + \
+            (f"; and {len(hits) - 3} more." if len(hits) > 3 else ".")
+        hint = (f"{len(hits)} appointments match: ask the user which one BEFORE agenda.change or agenda.delete "
+                "(never take the first), then use its id.")
+    else:
+        say = (f"Nothing has all of '{words}'; " if some else "") + \
+            f"{shown(hits[0][1]['title'], 60)}: {when_text(hits[0][1], hits[0][0])}."
+        hint = WHAT_NEXT
+    hint += (" " + DATA_HINT if any("text" in e for e in data["events"]) else "")
     return ok(data, say=say, hint=hint)
 
 

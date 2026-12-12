@@ -334,6 +334,8 @@ def on_show(tab=None):
     tab = tab or current_tab()
     got = pages(tab)
     if not got:
+        if engine_gone(tab):
+            raise stopped_error()
         raise BrowserError("PAGE_NOT_READY", "The page is not ready yet: try browser.read again in a moment.")
     return got[0]
 
@@ -396,6 +398,29 @@ def start_time(pid):
             return int(fh.read().rsplit(")", 1)[1].split()[19])
     except (OSError, ValueError, IndexError):
         return None
+
+
+def engine_gone(tab):
+    """Whether this tab's engine process has ended (a crash: closing a tab takes it out of the list itself)."""
+    t = next((t for t in load_tabs()["tabs"] if isinstance(t, dict) and t.get("id") == tab), None)
+    if t is None:
+        return False
+    # (gone for good: no process, or a zombie. Not `alive()`: a process that has just been started still shows its
+    # parent's command line for a moment, and that is a page still coming, not an engine stopped)
+    try:
+        with open(f"/proc/{int(t.get('pid'))}/stat") as fh:
+            return fh.read().rsplit(")", 1)[1].split()[0] in ("Z", "X")
+    except (OSError, TypeError, ValueError, IndexError):
+        return True
+
+
+def stopped_error():
+    # 12 Dec 2026 (pilot 5): a dead engine was told as PAGE_NOT_READY ("try again in a moment"), which hid it. It is
+    # BROWSER_NOT_OPEN now, in words that do not say why: a window the user closed with its X and an engine that crashed
+    # look the same from here (cog is not our child: no exit status to read), so neither is claimed.
+    return BrowserError("BROWSER_NOT_OPEN", "The browser is not open (its window is gone: closed, or the engine "
+                                            "stopped): reading again does not help. browser.open with the address "
+                                            "opens the page again.")
 
 
 def live_tabs():
@@ -485,7 +510,9 @@ def settled(tab, before=None, wait=LOAD_WAIT):
     while time.monotonic() < deadline:
         try:
             last = on_show(tab)
-        except BrowserError:
+        except BrowserError as e:
+            if e.code == "BROWSER_NOT_OPEN":
+                raise
             last = None
         if last:
             h = last[1]

@@ -142,6 +142,19 @@ class WhenTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.day_time(text), want)
 
+    def test_days_and_months_in_catalan_italian_and_portuguese(self):
+        # (12 Dec 2026: 'divendres 10:00', 'venerdì 10:00' and 'sexta-feira 10:00' answered BAD_WHEN)
+        fri, mon = date(2026, 12, 11), date(2026, 12, 7)
+        cases = {
+            "divendres 10:00": (fri, (10, 0)), "dilluns 9:00": (mon, (9, 0)), "venerdì 10:00": (fri, (10, 0)),
+            "lunedì 9:00": (mon, (9, 0)), "sexta-feira 10:00": (fri, (10, 0)), "segunda-feira 9:00": (mon, (9, 0)),
+            "15 de maig": (date(2027, 5, 15), None), "3 giugno": (date(2027, 6, 3), None),
+            "12 de dezembro": (date(2026, 12, 12), None),
+        }
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.day_time(text), want)
+
     def test_a_weekday_today_is_today_until_its_time_has_passed(self):
         sunday = date(2026, 12, 6)
         self.assertEqual(self.day_time("sunday 18:00")[0], sunday)
@@ -156,6 +169,17 @@ class WhenTest(unittest.TestCase):
         self.assertEqual(agenda.span_of("this weekend", None, T0), (date(2026, 12, 5), 2))
         self.assertEqual(agenda.span_of("tuesday next week", None, T0), (date(2026, 12, 8), 1))
         self.assertEqual(agenda.span_of(None, 7, T0), (date(2026, 12, 6), 7))
+
+    def test_catalan_italian_portuguese_elisions_and_hour_words(self):
+        tue = date(2026, 12, 8)
+        cases = {"1 d'octubre": (date(2027, 10, 1), None), "20 d’abril 10:00": (date(2027, 4, 20), (10, 0)),
+                 "1 d'octubre a les 10": (date(2027, 10, 1), (10, 0)),
+                 "dimarts a les 10": (tue, (10, 0)), "martedì alle 10": (tue, (10, 0)),
+                 "terça às 10": (tue, (10, 0)), "mardi à 10": (tue, (10, 0)),
+                 "20 de abril a las 10": (date(2027, 4, 20), (10, 0)), "10 de outubro às 8": (date(2027, 10, 10), (8, 0))}
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.day_time(text), want)
 
     def test_what_cannot_be_read_says_how_to_give_it(self):
         for text in ("banana", "the day of the party", "five o'clock"):
@@ -238,6 +262,20 @@ class AgendaTest(Sandbox):
         r = self.good("agenda.find", words="fontanero")
         self.assertEqual(r.data["events"], [])
         self.assertIn("notes.find", r.hint)  # an empty find points to the notes (run ab1)
+        self.assertIn("osyr remind list", r.hint)  # alarms and reminders are not in the agenda (pilot 5, 12 Dec 2026)
+
+    def test_find_with_two_matches_names_both_and_says_to_ask(self):
+        self.good("agenda.add", title="Paediatrician - Hugo", when="tuesday 17:00")
+        self.good("agenda.add", title="Paediatrician - Lola", when="wednesday 10:00")
+        r = self.good("agenda.find", words="paediatrician")
+        self.assertEqual(len(r.data["events"]), 2)
+        self.assertIn("Hugo", r.say)
+        self.assertIn("Lola", r.say)
+        self.assertNotIn("1 more", r.say)
+        self.assertIn("ask the user which one", r.hint)
+        one = self.good("agenda.find", words="hugo")
+        self.assertNotIn("ask the user which", one.hint)
+        self.assertIn("agenda.change", one.hint)
 
     def test_move_keeps_what_was_not_said(self):
         self.good("agenda.add", title="Dentista", when="tuesday 17:00", end="18:30", notice="30m")
