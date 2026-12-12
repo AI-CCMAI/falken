@@ -585,26 +585,30 @@ def occurrences_in(evs, lo, hi):
 # --- Days and times in words ---------------------------------------------------------------
 
 WEEKDAY_WORDS = {
-    "monday": 0, "mon": 0, "lunes": 0, "lundi": 0, "montag": 0,
-    "tuesday": 1, "tue": 1, "tues": 1, "martes": 1, "mardi": 1, "dienstag": 1,
-    "wednesday": 2, "wed": 2, "miercoles": 2, "mercredi": 2, "mittwoch": 2,
-    "thursday": 3, "thu": 3, "thur": 3, "thurs": 3, "jueves": 3, "jeudi": 3, "donnerstag": 3,
-    "friday": 4, "fri": 4, "viernes": 4, "vendredi": 4, "freitag": 4,
-    "saturday": 5, "sat": 5, "sabado": 5, "samedi": 5, "samstag": 5, "sonnabend": 5,
-    "sunday": 6, "sun": 6, "domingo": 6, "dimanche": 6, "sonntag": 6}
+    "monday": 0, "mon": 0, "lunes": 0, "lundi": 0, "montag": 0, "dilluns": 0, "lunedi": 0, "segunda": 0,
+    "tuesday": 1, "tue": 1, "tues": 1, "martes": 1, "mardi": 1, "dienstag": 1, "dimarts": 1, "martedi": 1,
+    "terca": 1,
+    "wednesday": 2, "wed": 2, "miercoles": 2, "mercredi": 2, "mittwoch": 2, "dimecres": 2, "mercoledi": 2,
+    "quarta": 2,
+    "thursday": 3, "thu": 3, "thur": 3, "thurs": 3, "jueves": 3, "jeudi": 3, "donnerstag": 3, "dijous": 3, "giovedi": 3,
+    "quinta": 3,
+    "friday": 4, "fri": 4, "viernes": 4, "vendredi": 4, "freitag": 4, "divendres": 4, "venerdi": 4, "sexta": 4,
+    "saturday": 5, "sat": 5, "sabado": 5, "samedi": 5, "samstag": 5, "sonnabend": 5, "dissabte": 5, "sabato": 5,
+    "sunday": 6, "sun": 6, "domingo": 6, "dimanche": 6, "sonntag": 6, "diumenge": 6, "domenica": 6}
 MONTH_WORDS = {
-    "january": 1, "jan": 1, "enero": 1, "ene": 1, "janvier": 1, "janv": 1, "januar": 1,
-    "february": 2, "feb": 2, "febrero": 2, "fevrier": 2, "fevr": 2, "februar": 2,
-    "march": 3, "mar": 3, "marzo": 3, "mars": 3, "marz": 3, "maerz": 3,
-    "april": 4, "apr": 4, "abril": 4, "abr": 4, "avril": 4, "avr": 4,
-    "may": 5, "mayo": 5, "mai": 5,
-    "june": 6, "jun": 6, "junio": 6, "juin": 6, "juni": 6,
-    "july": 7, "jul": 7, "julio": 7, "juillet": 7, "juil": 7, "juli": 7,
-    "august": 8, "aug": 8, "agosto": 8, "aout": 8,
-    "september": 9, "sep": 9, "sept": 9, "septiembre": 9, "setiembre": 9, "septembre": 9,
-    "october": 10, "oct": 10, "octubre": 10, "octobre": 10, "oktober": 10, "okt": 10,
-    "november": 11, "nov": 11, "noviembre": 11, "novembre": 11,
-    "december": 12, "dec": 12, "diciembre": 12, "dic": 12, "decembre": 12, "dezember": 12, "dez": 12}
+    "january": 1, "jan": 1, "enero": 1, "ene": 1, "janvier": 1, "janv": 1, "januar": 1, "gener": 1, "gennaio": 1,
+    "janeiro": 1,
+    "february": 2, "feb": 2, "febrero": 2, "fevrier": 2, "fevr": 2, "februar": 2, "febrer": 2, "febbraio": 2, "fevereiro": 2,
+    "march": 3, "mar": 3, "marzo": 3, "mars": 3, "marz": 3, "maerz": 3, "marc": 3, "marco": 3,
+    "april": 4, "apr": 4, "abril": 4, "abr": 4, "avril": 4, "avr": 4, "aprile": 4,
+    "may": 5, "mayo": 5, "mai": 5, "maig": 5, "maggio": 5, "maio": 5,
+    "june": 6, "jun": 6, "junio": 6, "juin": 6, "juni": 6, "juny": 6, "giugno": 6, "junho": 6,
+    "july": 7, "jul": 7, "julio": 7, "juillet": 7, "juil": 7, "juli": 7, "juliol": 7, "luglio": 7, "julho": 7,
+    "august": 8, "aug": 8, "agosto": 8, "aout": 8, "agost": 8,
+    "september": 9, "sep": 9, "sept": 9, "septiembre": 9, "setiembre": 9, "septembre": 9, "settembre": 9, "setembro": 9,
+    "october": 10, "oct": 10, "octubre": 10, "octobre": 10, "oktober": 10, "okt": 10, "ottobre": 10, "outubro": 10,
+    "november": 11, "nov": 11, "noviembre": 11, "novembre": 11, "novembro": 11,
+    "december": 12, "dec": 12, "diciembre": 12, "dic": 12, "decembre": 12, "dezember": 12, "dez": 12, "desembre": 12, "dicembre": 12, "dezembro": 12}
 WEEKDAY_ALT = "|".join(sorted(WEEKDAY_WORDS, key=len, reverse=True))
 MONTH_ALT = "|".join(sorted(MONTH_WORDS, key=len, reverse=True))
 NEXT_ALT = "next|proximo|proxima|prochain|prochaine|nachsten|naechsten|nachster|naechster|kommenden|kommender"
@@ -621,7 +625,7 @@ FILLER = {"the", "on", "at", "a", "an", "of", "in", "this", "for", "from", "to",
           "el", "la", "los", "las", "lo", "de", "del", "en", "al", "este", "esta", "por", "para", "que", "viene",
           "sobre", "hacia", "dia", "y", "o", "le", "les", "du", "des", "ce", "cette", "au", "aux", "vers", "et",
           "um", "den", "dem", "der", "die", "das", "im", "an", "ab", "gegen", "und", "am", "day", "jour", "tag",
-          "and", "or", "h", "hrs", "uhr", "o'clock", "oclock", "clock", "st", "nd", "rd", "th", "er", "o"}
+          "and", "or", "h", "hrs", "uhr", "feira", "o'clock", "oclock", "clock", "st", "nd", "rd", "th", "er", "o"}
 
 
 def dated(y, mo, d, today):

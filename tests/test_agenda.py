@@ -142,6 +142,19 @@ class WhenTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.day_time(text), want)
 
+    def test_days_and_months_in_catalan_italian_and_portuguese(self):
+        # (12 Dec 2026: 'divendres 10:00', 'venerdì 10:00' and 'sexta-feira 10:00' answered BAD_WHEN)
+        fri, mon = date(2026, 12, 11), date(2026, 12, 7)
+        cases = {
+            "divendres 10:00": (fri, (10, 0)), "dilluns 9:00": (mon, (9, 0)), "venerdì 10:00": (fri, (10, 0)),
+            "lunedì 9:00": (mon, (9, 0)), "sexta-feira 10:00": (fri, (10, 0)), "segunda-feira 9:00": (mon, (9, 0)),
+            "15 de maig": (date(2027, 5, 15), None), "3 giugno": (date(2027, 6, 3), None),
+            "12 de dezembro": (date(2026, 12, 12), None),
+        }
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.day_time(text), want)
+
     def test_a_weekday_today_is_today_until_its_time_has_passed(self):
         sunday = date(2026, 12, 6)
         self.assertEqual(self.day_time("sunday 18:00")[0], sunday)
