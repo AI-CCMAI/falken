@@ -647,6 +647,25 @@ class BrowserTest(Sandbox):
         self.assertNotIn(".sock", " ".join(f for f in os.listdir(os.path.join(self.env["XDG_RUNTIME_DIR"], "falken",
                                                                                 "browser")) if f != "control.sock"))
 
+    def test_a_dead_engine_is_not_a_page_that_is_loading(self):
+        self.open_shop()
+        tabs = os.path.join(self.env["XDG_RUNTIME_DIR"], "falken", "browser", "tabs.json")
+        with open(tabs) as fh:
+            pid = json.load(fh)["tabs"][0]["pid"]
+        os.killpg(pid, signal.SIGKILL)
+        for _ in range(100):  # (until the process is gone for good)
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                break
+            time.sleep(0.05)
+        for _ in range(2):  # the first call finds the tab listed and dead, the next one no tab: the same answer
+            r = self.call("browser.read")
+            self.assertEqual(r.code, "BROWSER_STOPPED", host.as_dict(r))
+            self.assertIn("browser.open", r.hint)
+        self.assertEqual(self.good("browser.open", target="shop.example").data["title"], "Shop")
+        self.assertEqual(self.good("browser.read").data["title"], "Shop")
+
     def asked(self, cap, **args):
         """A capability the host asks about first: it is asked, then run with the person's yes."""
         r = self.call(cap, **args)

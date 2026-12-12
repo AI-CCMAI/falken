@@ -37,6 +37,7 @@ from falken.app import App  # noqa: E402
 from falken.result import fail, ok  # noqa: E402
 
 import diagrams_drawio as drawio  # noqa: E402
+import diagrams_kinds as K  # noqa: E402
 import diagrams_layout as lay  # noqa: E402
 import diagrams_render as render  # noqa: E402
 import diagrams_text as dtext  # noqa: E402
@@ -683,6 +684,8 @@ def _make(title, description, kind, direction, source):
                 dg.kind = k
             if dirn:
                 dg.direction = dirn
+            if dg.kind == "infrastructure":
+                name_types(dg)
             data, d = made(dg, title)
         except dtext.DescriptionError as e:
             return fail("BAD_DESCRIPTION", f"The description could not be read: {e}. " + DESCRIPTION["description"])
@@ -738,11 +741,30 @@ def upper_first(words):
     return words[:1].upper() + words[1:]   # ('UML class diagram', not 'Uml class diagram')
 
 
+def name_types(dg):
+    """A plain box whose whole name is a type word ('Firewall', 'Load balancer', 'Database') takes that type, and with
+    it its picture. 12 Dec 2026 (pilot 5, diagrams-webapp): the words were known but read only inside brackets
+    ('fw [firewall]'), so an infrastructure diagram of plain boxes came out with no icons and said it was made."""
+    for n in dg.nodes.values():
+        if n.shape in (None, "box", "round"):
+            t = K.type_of(n.label, "infrastructure")
+            if t and K.KIND_OF_TYPE.get(t) == "infrastructure":
+                n.shape = "@" + t
+
+
 def untyped_hint(dg, kind):
     """A C4 or class diagram asked for whose boxes came out with no type of that kind: how to write them."""
     if kind == "c4" and not any((n.type or "").startswith("c4.") for n in dg.nodes.values()):
         return ("None of its boxes is a C4 element. Write each as 'Name [person]: what it does', 'Name [system]: "
                 "...' or 'Name [external system]: ...' (diagrams.change can redo it).")
+    if kind == "infrastructure":
+        out = []
+        if not any(n.type for n in dg.nodes.values()):
+            out.append("No box has a type, so there are no icons: write each as 'fw [firewall]', 'web1 [server]', "
+                       "'db [database]' (diagrams.change can redo it).")
+        if not dg.groups:
+            out.append("No group was made: 'group DMZ: web1, web2' puts boxes in a zone.")
+        return " ".join(out) or None
     if kind == "class" and not any((n.type or "").startswith("uml.") for n in dg.nodes.values()):
         return "None of its boxes is a class. Write each as 'class Name { +attribute: type; +method() }'."
     return None

@@ -882,6 +882,23 @@ class AppTest(Sandbox):
         self.assertTrue(host.undo("diagrams", r.confirm).ok)
         self.assertFalse(os.path.exists(self.path("Documents", "order-handling-2.png")))
 
+    def test_infrastructure_boxes_named_by_a_type_word_get_the_type(self):
+        # pilot 5, 12 Dec 2026: plain boxes came out with no icons and "made" said nothing about it
+        r = self.good("diagrams.new", title="Shop net", kind="infrastructure",
+                      description="Internet -> Firewall -> Load balancer -> Web server -> Database\n"
+                                  "group DMZ: Web server")
+        self.assertIsNone(r.hint)
+        f = slurp(self.path("Documents", "shop-net.drawio")).decode()
+        self.assertIn("mxgraph.networks", f)
+        text = self.description("shop net")
+        self.assertIn("[firewall]", text.lower())
+        r = self.good("diagrams.new", title="Odd net", kind="infrastructure", description="Ana's gizmo -> Zed's gadget")
+        self.assertIn("No box has a type", r.hint)
+        self.assertIn("group DMZ:", r.hint)
+        r = self.good("diagrams.new", title="Typed net", kind="infrastructure", description="fw [firewall] -> web1 [server]")
+        self.assertNotIn("No box has a type", r.hint)
+        self.assertIn("No group was made", r.hint)
+
     def test_infrastructure_c4_and_uml_end_to_end(self):
         r = self.good("diagrams.new", title="Web shop", description=INFRA)
         self.assertEqual(r.data["kind"], "infrastructure")

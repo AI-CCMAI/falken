@@ -250,6 +250,21 @@ class EditTest(unittest.TestCase):
         self.assertFalse(tools["edited"]["_meta"]["falken/listed"])
         self.assertEqual(list(tools["edit"]["inputSchema"]["properties"])[0], "photo")
 
+    def test_show_a_number_after_an_edit_is_the_edited_copy(self):
+        # pilot 5, 12 Dec 2026: "photos.show 1" after the edit put the original on the screen
+        self.good("photos.find", words="lighthouse")
+        self.good("photos.edit", photo="1", look="black_and_white")
+        r = self.good("photos.show", numbers="1")
+        self.assertEqual(r.data["photos"][0]["photo"], "Lighthouse 2025/IMG_0501-edited.jpg", r.data)
+        self.assertIn("EDITED copy", r.hint)
+        self.assertIn("edited copy", r.say)
+    def test_show_a_number_of_another_photo_is_not_swapped(self):
+        self.good("photos.find", words="beach")
+        self.good("photos.edit", photo="lighthouse", look="black_and_white")
+        r = self.good("photos.show", numbers="1")
+        self.assertEqual(r.data["photos"][0]["photo"], "Beach 2025/IMG_0101.jpg", r.data)
+        self.assertNotIn("EDITED", r.hint)
+
     def test_crop_keeps_the_original_its_date_its_place_and_turns_it_upright(self):
         r = self.good("photos.edit", photo="lighthouse", crop="the left half")
         self.assertTrue(r.verified)

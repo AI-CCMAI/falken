@@ -181,6 +181,26 @@ class AddFindTest(Sandbox):
         self.assertEqual(self.call("contacts.show", contact="Ana").code, "NO_VIEW")
 
 
+class CallDataTest(Sandbox):
+    """What osyr call reads from a find: SIP addresses, and the fact (never the text) of a call card."""
+
+    CARD = "osyr-call-card:v1." + "A" * 40
+
+    def test_find_passes_sip_and_only_flags_the_call_card(self):
+        self.put("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:John Baker\r\nIMPP:sip:john@sip.example.org\r\n"
+                 "X-SIP:jb@sip.example.net\r\nIMPP:xmpp:john@chat.example.org\r\nX-OSYR-CALL:" + self.CARD + "\r\nEND:VCARD\r\n"
+                 "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Plain Person\r\nTEL:600 000 222\r\nEND:VCARD\r\n")
+        r = self.good("contacts.find", words="john")
+        john = r.data["people"][0]
+        self.assertEqual(john["sip"], ["sip:john@sip.example.org", "sip:jb@sip.example.net"])
+        self.assertIs(john["osyr_call"], True)
+        self.assertNotIn(self.CARD, json.dumps(host.as_dict(r)))
+        plain = self.good("contacts.find", words="plain").data["people"][0]
+        self.assertNotIn("sip", plain)
+        self.assertNotIn("osyr_call", plain)
+        self.assertIn("X-OSYR-CALL:" + self.CARD, self.vcf())
+
+
 class AmbiguousTest(Sandbox):
     def test_two_anas_are_never_guessed(self):
         self.ana()

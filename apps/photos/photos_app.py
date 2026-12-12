@@ -1120,6 +1120,7 @@ def find(words=None, when=None, folder=None):
             "numbers": {**NUMBERS, "description": "which ones: their numbers (3, 1-5) in the photos found or shown "
                                                   "last, or in the album; without it, all"}})
 def show(words=None, when=None, folder=None, album=None, numbers=None):
+    swapped = 0
     if album and str(album).strip():
         a, err = find_album(all_albums(), album)
         if err:
@@ -1154,7 +1155,10 @@ def show(words=None, when=None, folder=None, album=None, numbers=None):
             return fail("BAD_ARGS", str(e))
         if not album and not any(v and str(v).strip() for v in (words, when, folder)):
             keep_recall()
+            photos, swapped = edited_for_show(photos)
         what = f"{what}, number {numbers}" if what else f"number {numbers}"
+        if swapped:
+            what += " (the edited copy)"
     else:  # the whole set on show is what 'these' are now (one of them alone is not)
         remember(photos, what)
     if not photos:
@@ -1167,6 +1171,8 @@ def show(words=None, when=None, folder=None, album=None, numbers=None):
     data = {"looked_for": what, "photos": [entry(p, n) for n, p in enumerate(photos[:MAX_LIST], 1)],
             "total": len(photos)}
     hints = ["They are on the user's screen now, with these numbers: no need to read them out."]
+    if swapped:
+        hints.insert(0, "It is the EDITED copy, not the original: photos.compare puts the original beside it.")
     if missing:
         hints.append(f"{missing} photo(s) of the album are no longer where the album says (moved or deleted); "
                      "photos.album_remove can take them out.")
@@ -1575,6 +1581,28 @@ def last_time():
         return os.lstat(last_path()).st_mtime
     except OSError:
         return 0
+
+
+def edited_for_show(picked):
+    """(the photos to put on the screen, how many of them are an edited copy). 12 Dec 2026 (pilot 5): after
+    photos.edit, "photos.show 1" showed the original from the list found before the edit while the assistant said
+    it showed the edit. The photo edited last, picked from a list found before that edit, is shown as its edited
+    copy (when this application still owns it); a photo edited earlier is shown as it is."""
+    editing, at = editing_now()
+    if not editing or at < last_time():
+        return picked, 0
+    out, n = [], 0
+    for p in picked:
+        if p["path"] == editing:
+            h = load_history(edit_id(editing))
+            if h and h.get("output") and os.path.lexists(h["output"]) and ours(h):
+                copy = photos_at([h["output"]])
+                if copy:
+                    out.append(copy[0])
+                    n += 1
+                    continue
+        out.append(p)
+    return out, n
 
 
 def which_photo(photo):

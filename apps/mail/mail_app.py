@@ -1220,7 +1220,7 @@ def cap_unread(days=None, count=None):
     description="look for mails by who sent them, by words of their subject or text, and by when (last week, en "
                 "agosto, yesterday), in a folder or in all: they come back numbered",
     params={"sender": {"type": "string", "description": "who sent them: a name, an address or a company"},
-            "words": {"type": "string", "description": "words of the subject or the text"},
+            "words": {"type": "string", "description": "words of the subject, the text or the sender"},
             "when": {"type": "string", "description": "when, in words: today, last week, in August, 2025"},
             "folder": FOLDER})
 def cap_find(sender=None, words=None, when=None, folder=None):
@@ -1268,7 +1268,11 @@ def cap_find(sender=None, words=None, when=None, folder=None):
                 if not all(word_in(w, pw) for w in sw):
                     continue
             if ww:
-                hw = re.findall(r"[a-z0-9]+", tx.fold(h["subject"] + " " + body_text(h["msg"])[0][:20000]))
+                # 12 Dec 2026 (pilot 5, mail-find): words:"bank" found nothing when the sender was "Bank", as in
+                # any mail client the person knows; the sender's name and address count as words of the mail.
+                who_ = [h["from"]] + (h["to"] if r in ("Sent", "Drafts") else [])
+                hw = re.findall(r"[a-z0-9]+", tx.fold(h["subject"] + " " + " ".join(n + " " + a for n, a in who_) + " "
+                                                      + body_text(h["msg"])[0][:20000]))
                 if not all(word_in(w, hw) for w in ww):
                     continue
             found.append(h)
@@ -1288,7 +1292,8 @@ def cap_find(sender=None, words=None, when=None, folder=None):
         note = (note + " " + cut) if note else cut
     r = listing(found, what, note)
     if not found:
-        r.hint = (note + " " if note else "") + "Nothing found. Try fewer words, only the sender, or another date."
+        r.hint = (note + " " if note else "") + ("Nothing found. Try fewer words, the sender argument alone "
+                                                       "(sender=bank), or another date.")
     return r
 
 

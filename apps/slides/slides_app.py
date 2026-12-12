@@ -2248,8 +2248,13 @@ def export(presentation, format="pdf"):
         hint.append("Macros were left out.")
     draw.trace("ok", "export", engine="python" if made_by == "falken" else "libreoffice", format=format, app="slides",
                s=time.monotonic() - started, bytes=os.lstat(target).st_size)
+    # 12 Dec 2026 (pilot 5, slides-pdfview): no hint made the models try `shell xdg-open`, then evince and soffice
+    # (nothing of that is in the box). The Documents application puts a PDF on the screen.
+    hint.append(f"To put it on the user's screen: documents.show with {os.path.basename(target)} (not the shell)."
+                if format == "pdf" else
+                "To put the deck on the user's screen: slides.show (a shell cannot open it).")
     return ok({"id": deck["id"], "file": name, "path": target, "format": format, "made_by": made_by},
-              say=f"'{deck['name']}' saved as {format.upper()}: {name}.", hint=" ".join(hint) or None,
+              say=f"'{deck['name']}' saved as {format.upper()}: {name}.", hint=" ".join(hint),
               undo={"call": "discard", "args": {"file": target}})
 
 

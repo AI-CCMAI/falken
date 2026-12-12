@@ -581,6 +581,30 @@ def phones_of(card):
     return out
 
 
+SIP_RE = re.compile(r"(?:sips?:)[^\s<>,;\"'()\\]+@[^\s<>,;\"'()\\]+", re.I)
+
+
+def sips_of(card):
+    """Internet-call addresses (IMPP, or the older X-SIP) of a card, as sip:/sips: URIs. 12 Dec 2026: osyr call asks
+    this application for a person and found no SIP address, so calling a SIP contact failed."""
+    out = []
+    for key in ("IMPP", "X-SIP"):
+        for _, _, v in values(card, key):
+            v = unesc(v).strip()
+            if key == "X-SIP" and v and not v.lower().startswith(("sip:", "sips:")) and "@" in v:
+                v = "sip:" + v
+            m = SIP_RE.fullmatch(v)
+            if m and m.group(0) not in out:
+                out.append(m.group(0))
+    return out
+
+
+def has_call_card(card):
+    """Whether the card carries an OSYR call card (X-OSYR-CALL). Only the fact is passed on: the card itself is
+    read from the file by the calls side, so it never goes into a chat result or a log."""
+    return bool(first(card, "X-OSYR-CALL").strip())
+
+
 def digits(text):
     return re.sub(r"\D", "", text)
 
@@ -811,6 +835,11 @@ def entry(card, matched=None):
         e["emails"] = [shown(m, 100) for m in mails[:5]]
     if phones:
         e["phones"] = [shown(p, 40) for p in phones[:4]]
+    sips = sips_of(card)
+    if sips:
+        e["sip"] = [shown(x, 100) for x in sips[:3]]
+    if has_call_card(card):
+        e["osyr_call"] = True
     b = bday_of(card)
     if b:
         e["birthday"] = birthday_text(b)

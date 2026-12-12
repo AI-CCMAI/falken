@@ -456,6 +456,7 @@ class ViewAndExportTest(Sandbox):
         self.water()
         r = self.good("slides.export", presentation="water", format="pdf")
         self.assertTrue(r.verified)
+        self.assertIn("documents.show with the-water-cycle.pdf", r.hint)  # pilot 5: models tried the shell
         self.assertEqual((r.data["file"], r.data["made_by"]), ("Documents/the-water-cycle.pdf", "falken"))
         with open(self.path("Documents", "the-water-cycle.pdf"), "rb") as fh:
             data = fh.read()
@@ -464,7 +465,8 @@ class ViewAndExportTest(Sandbox):
         self.assertFalse(os.path.exists(self.env["FAKE_CONVERT_LOG"]))  # drawn here, not by LibreOffice
         r = self.good("slides.export", presentation="water", format="pdf")
         self.assertEqual(r.data["file"], "Documents/the-water-cycle-2.pdf")
-        self.good("slides.export", presentation="water", format="pptx")
+        r = self.good("slides.export", presentation="water", format="pptx")
+        self.assertIn("slides.show", r.hint)
         self.assertTrue(zipfile.is_zipfile(self.path("Documents", "the-water-cycle.pptx")))
         r = host.undo("slides")
         self.assertEqual(r.code, "CONFIRM_REQUIRED")

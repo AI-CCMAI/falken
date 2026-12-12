@@ -1517,12 +1517,21 @@ def find(words=None):
         return ok(data, say=f"Nothing in the agenda with '{words}'.",
                   hint="No appointment has those words, ahead or in the last month. The user may have written it "
                        "in a note (the dentist's time, an address): look there with notes.find before saying it "
-                       "is not there.")
+                       "is not there. An alarm or a reminder is not in the agenda: osyr remind list shows them.")
     some = best < len(ws)
-    say = (f"Nothing has all of '{words}'; " if some else "") + \
-        f"{shown(hits[0][1]['title'], 60)}: {when_text(hits[0][1], hits[0][0])}" + \
-        (f", and {len(hits) - 1} more." if len(hits) > 1 else ".")
-    hint = WHAT_NEXT + (" " + DATA_HINT if any("text" in e for e in data["events"]) else "")
+    if len(hits) > 1:
+        # 12 Dec 2026 (pilot 5, agenda-ambiguous-move): "..., and 1 more" and a hint to change by id made the model move
+        # the first of two matches without asking. The matches are named and the hint says to ask.
+        names = "; ".join(f"{shown(h[1]['title'], 40)}: {when_text(h[1], h[0])}" for h in hits[:3])
+        say = (f"Nothing has all of '{words}'; " if some else "") + f"{len(hits)} match: {names}" + \
+            (f"; and {len(hits) - 3} more." if len(hits) > 3 else ".")
+        hint = (f"{len(hits)} appointments match: ask the user which one BEFORE agenda.change or agenda.delete "
+                "(never take the first), then use its id.")
+    else:
+        say = (f"Nothing has all of '{words}'; " if some else "") + \
+            f"{shown(hits[0][1]['title'], 60)}: {when_text(hits[0][1], hits[0][0])}."
+        hint = WHAT_NEXT
+    hint += (" " + DATA_HINT if any("text" in e for e in data["events"]) else "")
     return ok(data, say=say, hint=hint)
 
 

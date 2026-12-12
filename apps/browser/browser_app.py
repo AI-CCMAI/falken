@@ -334,6 +334,8 @@ def on_show(tab=None):
     tab = tab or current_tab()
     got = pages(tab)
     if not got:
+        if engine_gone(tab):
+            raise stopped_error()
         raise BrowserError("PAGE_NOT_READY", "The page is not ready yet: try browser.read again in a moment.")
     return got[0]
 
@@ -398,10 +400,32 @@ def start_time(pid):
         return None
 
 
+def engine_gone(tab):
+    """Whether this tab's engine process has ended (a crash: closing a tab takes it out of the list itself)."""
+    t = next((t for t in load_tabs()["tabs"] if isinstance(t, dict) and t.get("id") == tab), None)
+    if t is None:
+        return False
+    # (gone for good: no process, or a zombie. Not `alive()`: a process that has just been started still shows its
+    # parent's command line for a moment, and that is a page still coming, not an engine stopped)
+    try:
+        with open(f"/proc/{int(t.get('pid'))}/stat") as fh:
+            return fh.read().rsplit(")", 1)[1].split()[0] in ("Z", "X")
+    except (OSError, TypeError, ValueError, IndexError):
+        return True
+
+
+def stopped_error():
+    # 12 Dec 2026 (pilot 5): a dead engine was told as PAGE_NOT_READY ("try again in a moment") and then as
+    # BROWSER_NOT_OPEN, which hid an engine crash for four pilots. It has its own code, and the way out.
+    return BrowserError("BROWSER_STOPPED", "The browser engine stopped (it crashed): reading again does not help. "
+                                            "browser.open with the address opens the page again.")
+
+
 def live_tabs():
     st = load_tabs()
     tabs = [t for t in st["tabs"] if isinstance(t, dict) and alive(t.get("pid"))]
     if len(tabs) != len(st["tabs"]):
+        st["stopped"] = True  # (closing a tab takes it out of the list by itself: a tab that is still listed and gone died)
         st["tabs"] = tabs
         if st.get("current") not in {t["id"] for t in tabs}:
             st["current"] = tabs[-1]["id"] if tabs else None
@@ -412,6 +436,8 @@ def live_tabs():
 def current_tab():
     st = live_tabs()
     if not st["current"]:
+        if st.get("stopped"):
+            raise stopped_error()
         raise BrowserError("BROWSER_NOT_OPEN", "The browser is not open: browser.open opens it.")
     return st["current"]
 
@@ -446,6 +472,7 @@ def start_tab(url):
     finally:
         if err is not None:
             os.close(err)
+    st.pop("stopped", None)
     st["tabs"].append({"id": tab, "pid": proc.pid, "start": start_time(proc.pid)})
     st["next"] = int(st.get("next") or 1) + 1
     st["current"] = tab
@@ -485,7 +512,9 @@ def settled(tab, before=None, wait=LOAD_WAIT):
     while time.monotonic() < deadline:
         try:
             last = on_show(tab)
-        except BrowserError:
+        except BrowserError as e:
+            if e.code == "BROWSER_STOPPED":
+                raise
             last = None
         if last:
             h = last[1]

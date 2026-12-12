@@ -238,6 +238,20 @@ class AgendaTest(Sandbox):
         r = self.good("agenda.find", words="fontanero")
         self.assertEqual(r.data["events"], [])
         self.assertIn("notes.find", r.hint)  # an empty find points to the notes (run ab1)
+        self.assertIn("osyr remind list", r.hint)  # alarms and reminders are not in the agenda (pilot 5, 12 Dec 2026)
+
+    def test_find_with_two_matches_names_both_and_says_to_ask(self):
+        self.good("agenda.add", title="Paediatrician - Hugo", when="tuesday 17:00")
+        self.good("agenda.add", title="Paediatrician - Lola", when="wednesday 10:00")
+        r = self.good("agenda.find", words="paediatrician")
+        self.assertEqual(len(r.data["events"]), 2)
+        self.assertIn("Hugo", r.say)
+        self.assertIn("Lola", r.say)
+        self.assertNotIn("1 more", r.say)
+        self.assertIn("ask the user which one", r.hint)
+        one = self.good("agenda.find", words="hugo")
+        self.assertNotIn("ask the user which", one.hint)
+        self.assertIn("agenda.change", one.hint)
 
     def test_move_keeps_what_was_not_said(self):
         self.good("agenda.add", title="Dentista", when="tuesday 17:00", end="18:30", notice="30m")
