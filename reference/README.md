@@ -539,35 +539,41 @@ standard library and Falken's own `draw`, `ttf` and `pdf`).
 - **Capabilities offered:** `find`, `read`, `show`, `new`, `add`, `change`, `remove`, `export` (png, svg, pdf),
   `delete`, `edit`. Every change keeps the file before it (`~/Documents/.versions/<id>.drawio/`) and undo puts it back;
   delete asks; an export is a new file and undo moves it to the trash.
-- **By hand, in draw.io** (12 Dec 2026, `diagrams_editor.py`; hardened the same day after an independent review).
+- **By hand, in draw.io** (12 Dec 2026, `diagrams_editor.py`; hardened the same day after two independent reviews).
   The owner drew a detailed architecture diagram and found that words do not reach that detail, so `edit` ("open it
   so I can edit it") opens a diagram of Documents in draw.io itself for the person to change with the mouse. Risk
   `read`: it puts a window on the screen and changes nothing; the person saves. A helper, started by `edit`, serves
   draw.io's files (`FALKEN_DRAWIO_DIR`, default `/usr/share/drawio`: OSYR's `package/drawio`, the release trimmed to
   what the embedded editor loads) and a bridge page on 127.0.0.1 only, on a random port. Who may talk to it: only
-  sockets of the same user (the kernel's TCP table names the other end's owner); the engine starts on a one-time
+  sockets of the same user (the kernel's TCP table names the other end's owner), checked when the connection is
+  accepted, before it takes a slot or a byte is read; the engine starts on a one-time
   address (`/open/<token>`, the one thing in its command line, which other users can read) that it trades on its
   first request for a session secret in an HttpOnly, SameSite=Strict cookie, and every later request needs that
   cookie; anything else (another Host, another Origin for a POST, a request through the proxy for any other address
   or local port, CONNECT or another method, a path outside draw.io's folder) is 403 and logged; at most 24
-  connections at once, 30 s each. The engine (`FALKEN_DIAGRAMS_ENGINE`, default cog) has the helper as its proxy
-  for every other address (`--ignore-host=127.0.0.1:<port>`), only the environment it needs, a profile of its own
-  (removed at the end, or by the next launch), and with Landlock ABI 4 a domain that lets it connect by TCP only to
-  the helper's port and bind nothing; its files are not confined (file rules stop WebKit's own bubblewrap sandbox).
+  connections at once, 30 s each; a broken connection is one capped log line. The engine (`FALKEN_DIAGRAMS_ENGINE`, default cog) has the helper as its proxy
+  for every other address (`--ignore-host=127.0.0.1:<port>`), only the environment it needs (no session bus: an
+  address that does not exist; the test switches `FALKEN_DIAGRAMS_ENGINE_ENV` and WebKit's sandbox-off variable
+  pass only with `FALKEN_DIAGRAMS_TEST=1`), a profile of its own (removed at the end, or by the next launch), and
+  with Landlock ABI 4 a domain that is TCP only: connect to the helper's port alone, bind nothing. Its main barrier
+  is WebKit's own bubblewrap sandbox; its files and unix sockets are not confined (file rules stop bubblewrap).
   Every answer carries a Content-Security-Policy that allows the page itself only (with `data:` and `blob:`); draw.io
   runs in embed mode with lockdown, stealth, no plugins, no service worker, no storage services, and the helper's own
   `js/PostConfig.js` opens no link (`window.open`, a link's click, draw.io's `openLink`: the person is told the
   address), so a link cannot replace the editor's page. After starting the engine the helper drops the compositor's
   and the bus's addresses (it keeps the one sway connection it needs) and confines itself with Landlock: it reads the
   system, draw.io and its code, writes only Documents and its runtime folder, binds or connects no TCP socket, and
-  with ABI 6 reaches no abstract unix socket and signals nothing outside; `edit` shows the ABI (`confined`, 0 when
+  with ABI 6 reaches no abstract unix socket and signals nothing outside; Landlock does not cover a unix socket's
+  path (the session bus, systemd's user manager), so a seccomp filter refuses it any new unix socket; `edit` shows the ABI (`confined`, 0 when
   the kernel has no Landlock, said in its hint). A save from draw.io goes through `save_by_hand`: only that file, at
   most 10 MB, read back as a file from elsewhere is (no DOCTYPE or entity, a drawing that can be read), the version
   before kept; the state (saves, the file's mark) is written at every save, so `read` is right even if the helper is
   killed, and says when the file changed again since. draw.io's autosave keeps the unsaved drawing in
-  `.versions/<id>.drawio/unsaved.recovery` (never over the diagram; a save or Exit drops it): if the window is closed
-  before saving, `read` says so and the next `edit` opens it with those changes, unsaved, for the person to save or
-  drop. A refusal is shown to the person in a draw.io dialog (their change stays in the editor) and logged in
+  `.versions/<id>.drawio/unsaved.recovery` (never over the diagram; a save, Exit or `delete` drops it; save,
+  recover and exit go one at a time and a recovery older than the last save is not kept): if the window is closed
+  (or the page loaded again) before saving, `read` says so and the next load brings the latest back, unsaved, for
+  the person to save or drop. It is offered only for the file as it was when kept (its mark, checked in a meta of
+  numbers and a mark only). A refusal is shown to the person in a draw.io dialog (their change stays in the editor) and logged in
   `diagrams-editor.err`. `edit` waits up to 20 s for draw.io to show the diagram. While it is open `add`, `change`,
   `remove`, `delete` and `revert` answer `EDITOR_OPEN`; afterwards `read` says whether the person saved (`by_hand`),
   and changes are made in place from what they left. One editor at a time (`EDITOR_BUSY`); `NO_SCREEN` with no

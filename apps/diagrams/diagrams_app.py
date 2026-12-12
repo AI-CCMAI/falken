@@ -403,18 +403,30 @@ def recovery_paths(pid):
 
 
 def recovery_of(pid):
-    """The drawing the person had not saved when the editor's window closed, kept apart: (bytes, meta) or None."""
-    if not valid_id(pid):
-        return None
-    data_p, meta_p = recovery_paths(pid)
-    if not regular(data_p):
-        return None
+    """The drawing the person had not saved when the editor's window closed, kept apart: (bytes, meta) or None.
+    Only one made for the file as it is now (its mark in the meta): one made for another file of that name, or
+    for the diagram before a later change, is not offered. Nothing in it can make this fail."""
     try:
-        data = read_bytes(data_p)
-        meta = json.loads(read_bytes(meta_p, 4096).decode("utf-8")) if regular(meta_p) else {}
-    except (OSError, ValueError, drawio.DrawioError):
+        if not valid_id(pid) or not regular(path_of(pid)):
+            return None
+        if not own_folder(versions_dir()) or not own_folder(versions_dir(pid)):
+            return None
+        data_p, meta_p = recovery_paths(pid)
+        if not regular(data_p) or not regular(meta_p):
+            return None
+        meta = json.loads(read_bytes(meta_p, 4096).decode("utf-8"))
+        if not isinstance(meta, dict):
+            return None
+        when, base = meta.get("time"), meta.get("base")
+        if isinstance(when, bool) or not isinstance(when, (int, float)) or not 0 <= when < 1e11:
+            return None
+        if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{16}", base):
+            return None
+        if base != sha(read_bytes(path_of(pid))):
+            return None
+        return read_bytes(data_p), {"time": float(when), "base": base}
+    except Exception:  # noqa: BLE001 (a recovery that cannot be read is no recovery)
         return None
-    return data, meta if isinstance(meta, dict) else {}
 
 
 def keep_recovery(pid, data):
@@ -432,13 +444,16 @@ def keep_recovery(pid, data):
     real_dir(versions_dir())
     real_dir(versions_dir(pid))
     data_p, meta_p = recovery_paths(pid)
+    for p in (data_p, meta_p):   # (written by replacing: a link there is replaced, never followed)
+        if os.path.lexists(p) and not regular(p):
+            return fail("CANNOT_WRITE", "The recovery copy's place is not a file; not kept.")
     write_file(data_p, data)
     write_file(meta_p, json.dumps({"time": time.time(), "base": sha(read_bytes(path_of(pid)))}).encode())
     return ok({"id": pid}, say="Kept.")
 
 
 def drop_recovery(pid):
-    if not valid_id(pid):
+    if not valid_id(pid) or not own_folder(versions_dir()) or not own_folder(versions_dir(pid)):
         return
     for p in recovery_paths(pid):
         try:
@@ -1406,6 +1421,7 @@ def delete(diagram):
         os.replace(path_of(c["id"], True), path_of(f"{c['id']}-{k}", True))
     name = shown(titled(c))
     os.replace(path_of(c["id"]), path_of(c["id"], True))
+    drop_recovery(c["id"])   # (unsaved work of the diagram deleted: never offered to another of that name)
     return ok({"id": c["id"], "title": name}, say=f"Diagram '{name}' moved to the trash.",
               undo={"call": "restore", "args": {"diagram": c["id"]}})
 

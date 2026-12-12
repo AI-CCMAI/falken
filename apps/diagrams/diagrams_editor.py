@@ -3,40 +3,49 @@
 diagrams.edit starts this helper (python3 -I -B diagrams_editor.py --diagram ID --lib FALKEN_LIB) and returns once
 the editor shows the diagram. What protects what:
 
-- Who may talk to it. It listens on 127.0.0.1 only, on a port the kernel picks. Every connection must come from a
-  socket of this user (the kernel's table of TCP sockets, /proc/net/tcp, says whose the other end is: another user
-  of the machine is refused before anything is read). The engine is given a one-time address (/open/<token>): its
-  first request trades it for a session secret in an HttpOnly, SameSite=Strict cookie, and the address is dead
+- Who may talk to it. It listens on 127.0.0.1 only, on a port the kernel picks. A connection is accepted only from
+  a socket of this user (the kernel's table of TCP sockets, /proc/net/tcp, says whose the other end is: exactly one
+  established socket), checked as it is accepted, before it takes one of the 24 slots, a thread or a byte read: so
+  another user can neither talk to it nor hold its slots. The engine is given a one-time address (/open/<token>):
+  its first request trades it for a session secret in an HttpOnly, SameSite=Strict cookie, and the address is dead
   after that one use, so the token another process may read in the engine's command line is worth nothing. Every
   other request needs the cookie; a Host that is not this address, a POST whose Origin is not this address, a
   request through the proxy for another address, CONNECT or any other method, a path outside draw.io's folder (no
-  '..', no hidden names, no link out of it, regular files only): 403, logged.
+  '..', no hidden names, no link out of it, regular files only): 403, logged (the first 20). A connection that
+  breaks is one line in the log (the first 10), never a traceback.
 - What the page may reach. Every answer carries a Content-Security-Policy that lets the page load and connect to
   nothing but this address (with data: and blob: for its own pictures); draw.io runs with lockdown, stealth, no
   plugins, no service worker and no storage services (embed=1&proto=json, and package/drawio's PreConfig.js); this
   helper serves its own js/PostConfig.js, which opens no link (window.open, a link's click, draw.io's openLink: the
   person is told the address instead), so a link in a diagram cannot replace the editor's page.
-- The engine (FALKEN_DIAGRAMS_ENGINE, default cog: OSYR's WPE WebKit) gets this helper as its proxy for every
-  address but this one (--ignore-host=127.0.0.1:<port>; a request for another local port goes to the proxy and gets
-  a 403), only the environment it needs (its display, its runtime folder, its session bus, the language, and a
-  profile of its own in the runtime folder, removed by the next launch), and, when the kernel has Landlock ABI 4 or
-  later, a domain of its own that lets it connect by TCP to this helper's port only and bind none. Its files are NOT
-  confined: Landlock's file rules stop WebKit's own bubblewrap sandbox (it may not write its user namespace's maps
-  or mount), which matters more; its web processes stay in WebKit's sandbox.
+- The engine (FALKEN_DIAGRAMS_ENGINE, default cog: OSYR's WPE WebKit). Its main barrier is WebKit's own sandbox:
+  its web processes run in bubblewrap. Around it: this helper as its proxy for every address but this one
+  (--ignore-host=127.0.0.1:<port>; a request for another local port goes to the proxy and gets a 403); only the
+  environment it needs (its display, its runtime folder, the language, a profile of its own in the runtime folder,
+  removed at the end or by the next launch) and no session bus (an address that does not exist); and, with Landlock
+  ABI 4, a domain of its own that is TCP only: it may connect by TCP to this helper's port alone and bind none.
+  Nothing else of it is confined: Landlock's file rules stop bubblewrap (it may not write its user namespace's maps),
+  and unix sockets (its display) are not limited.
 - The helper itself, once the engine has started, confines itself with Landlock (a kernel without it is logged and
   shown in edit's answer as confined: 0): it may read the system's files, draw.io's and its own code, write only in
   Documents and its runtime folder, make no TCP connection and bind no port (ABI 4), and with ABI 6 neither reach an
-  abstract unix socket nor signal a process outside its domain. It keeps no address of the compositor or the bus:
-  the one connection to sway it needs (the workspace it goes back to) is opened before and kept. A small process
-  started before the helper confines itself ends the engine when the helper ends, whatever way.
+  abstract unix socket nor signal a process outside its domain. Landlock does not cover connecting to a unix socket
+  by its path (the session bus, and through it systemd's user manager), so a seccomp filter then refuses it any new
+  unix socket (x86-64). The one connection to sway it needs (the workspace it goes back to) is opened before and
+  kept; the addresses of the compositor and the bus are dropped. A small process started before the helper confines
+  itself ends the engine when the helper ends, whatever way.
 - What may be written. A save goes only through diagrams_app.save_by_hand, the application's own path: only the
   file it was started for, at most 10 MB, read back first as any draw.io file from elsewhere is (no DOCTYPE or
   entity, a drawing that can be read), the version before kept in Documents/.versions. The state (saves, the mark
-  of the file saved) is written at every save, so it is right even if the helper is killed.
+  of the file saved) is written at every save, so it is right even if the helper is killed. Save, recover and exit
+  go one at a time, and the page marks every drawing it hands over: a recovery older than the last save, arriving
+  late, is not kept, and none after Exit.
 - What is never lost. draw.io's autosave events keep the unsaved drawing in a recovery file beside the kept
   versions (Documents/.versions/<id>.drawio/unsaved.recovery, never over the diagram); a save or a deliberate
-  discard takes it away. If the window is closed with unsaved changes, the next edit of that diagram brings them
-  back, unsaved, and says so; diagrams.read tells the agent they are there.
+  discard takes it away, and so does deleting the diagram. If the window is closed (or the page loaded again) with
+  unsaved changes, the next load brings the latest back, unsaved, and says so; diagrams.read tells the agent they are
+  there. A recovery is offered only for the file as it was when it was kept (its mark in unsaved.json, which is
+  checked: numbers and a mark only, the folders real ones).
 
 The bridge page holds draw.io in a frame and speaks its embed protocol: init -> load (the xml), autosave -> POST
 recover, save -> POST save -> status (saved) or dialog (refused: the person sees why; the change stays in the
@@ -87,11 +96,15 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "frame-ancestors 'self'")
 PARAMS = ("embed=1&proto=json&spin=1&saveAndExit=0&lockdown=1&stealth=1&pwa=0&plugins=0&gapi=0&od=0&db=0&gh=0&gl=0"
           "&tr=0&libraries=1")
-# What the engine is given of the environment (and its profile's folders); FALKEN_DIAGRAMS_ENGINE_ENV names more
-# (the tests' stand-in for cog)
+# What the engine is given of the environment (and its profile's folders). No session bus: its address is set to one
+# that does not exist (unset, GLib would find $XDG_RUNTIME_DIR/bus), and cog's GApplication then runs as a non-unique
+# application (GLib's gapplicationimpl-dbus.c: "If we can't connect to the session bus, proceed as a normal non-unique
+# application"); WebKit's accessibility bus goes with it. Only with FALKEN_DIAGRAMS_TEST=1 (the tests' stand-in for
+# cog) are the names in FALKEN_DIAGRAMS_ENGINE_ENV and WebKit's switch that turns its sandbox off passed on.
 ENGINE_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TZ", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
-              "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS", "FONTCONFIG_FILE", "FONTCONFIG_PATH",
-              "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS")
+              "XDG_SESSION_TYPE", "FONTCONFIG_FILE", "FONTCONFIG_PATH")
+TEST_ONLY_ENV = ("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS",)
+NO_BUS = "unix:path=/nonexistent/falken-no-bus"
 
 
 def log(*words):
@@ -412,6 +425,60 @@ def confine_engine(port):
         return False
 
 
+# --- seccomp: no new unix socket ----------------------------------------------------------------------
+
+_AUDIT_ARCH_X86_64 = 0xC000003E
+_NR_SOCKET, _NR_SOCKETPAIR, _NR_IO_URING_SETUP, _NR_SECCOMP = 41, 53, 425, 317
+_AF_UNIX = 1
+
+
+class _SockFilter(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_uint16), ("jt", ctypes.c_uint8), ("jf", ctypes.c_uint8), ("k", ctypes.c_uint32)]
+
+
+class _SockFprog(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_uint16), ("filter", ctypes.POINTER(_SockFilter))]
+
+
+def no_new_unix_sockets():
+    """A seccomp filter for every thread of this process: socket() and socketpair() of AF_UNIX, and io_uring (which
+    could make one), fail with EPERM. Landlock (ABI 8) does not cover connecting to a unix socket by its path: the
+    session bus, systemd's user manager. The connections the helper already has stay. True when applied (x86-64
+    only; elsewhere False, logged)."""
+    import platform
+    if platform.machine() != "x86_64":
+        log("no seccomp filter on this machine: the helper could still open a unix socket")
+        return False
+    LD, JEQ, JGE, RET = 0x20, 0x15, 0x35, 0x06
+    ERRNO, ALLOW = 0x00050000 | 1, 0x7FFF0000
+    prog = [
+        (LD, 0, 0, 4),                       # 0 arch
+        (JEQ, 1, 0, _AUDIT_ARCH_X86_64),     # 1 -> 3
+        (RET, 0, 0, ERRNO),                  # 2 another arch: refused
+        (LD, 0, 0, 0),                       # 3 nr
+        (JGE, 6, 0, 0x40000000),             # 4 x32: refused (-> 11)
+        (JEQ, 3, 0, _NR_SOCKET),             # 5 -> 9
+        (JEQ, 2, 0, _NR_SOCKETPAIR),         # 6 -> 9
+        (JEQ, 3, 0, _NR_IO_URING_SETUP),     # 7 -> 11
+        (RET, 0, 0, ALLOW),                  # 8
+        (LD, 0, 0, 16),                      # 9 args[0], low half
+        (JEQ, 0, 1, _AF_UNIX),               # 10 AF_UNIX -> 11, else -> 12
+        (RET, 0, 0, ERRNO),                  # 11
+        (RET, 0, 0, ALLOW),                  # 12
+    ]
+    arr = (_SockFilter * len(prog))(*[_SockFilter(*p) for p in prog])
+    fprog = _SockFprog(len(prog), arr)
+    libc = _libc()
+    if libc.prctl(38, 1, 0, 0, 0):   # PR_SET_NO_NEW_PRIVS
+        log("no seccomp filter (no_new_privs refused): the helper could still open a unix socket")
+        return False
+    # seccomp(SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, prog): every thread
+    if libc.syscall(_NR_SECCOMP, ctypes.c_uint(1), ctypes.c_uint(1), ctypes.byref(fprog)):
+        log(f"no seccomp filter ({os.strerror(ctypes.get_errno())}): the helper could still open a unix socket")
+        return False
+    return True
+
+
 # --- Who is at the other end ------------------------------------------------------------------------
 
 def _hex_addr(ip, port):
@@ -453,13 +520,11 @@ def peer_uid(client, server_port, table=None):
     client's socket is the one whose local address is the client's and whose remote is this server), or None."""
     want_local, want_remote = _hex_addr(client[0], client[1]), _hex_addr("127.0.0.1", server_port)
     try:
-        for line in (table or TcpTable()).text().splitlines()[1:]:
-            f = line.split()
-            if len(f) > 7 and f[1] == want_local and f[2] == want_remote:
-                return int(f[7])
+        found = [int(f[7]) for f in (line.split() for line in (table or TcpTable()).text().splitlines()[1:])
+                 if len(f) > 7 and f[1] == want_local and f[2] == want_remote and f[3] == "01"]   # ESTABLISHED
     except (OSError, ValueError):
         return None
-    return None
+    return found[0] if len(found) == 1 else None
 
 
 # --- The bridge ----------------------------------------------------------------------------------
@@ -491,13 +556,17 @@ window.ICON_SERVICE_PATH = null;
 BRIDGE_JS = r"""'use strict';
 // Falken Diagrams: the bridge between draw.io (embed=1, proto=json, in the frame) and the helper that serves it.
 (function () {
-  var frame = null, shown = false, dirty = false, pending = null, timer = null;
+  var frame = null, shown = false, dirty = false, pending = null, timer = null, seq = 0;
+  // (a mark for each drawing draw.io hands over, growing even across a reload of this page: the helper keeps no
+  // recovery older than what was saved)
+  function next() { seq = Math.max(Date.now(), seq + 1); return seq; }
   var root = document.documentElement;
   var title = root.getAttribute('data-title') || '';
   window.open = function () { return null; };
-  function post(path, body, type) {
-    return fetch(path, {method: 'POST', cache: 'no-store', credentials: 'same-origin',
-                        headers: {'Content-Type': type || 'application/json'}, body: body});
+  function post(path, body, type, mark) {
+    var h = {'Content-Type': type || 'application/json'};
+    if (mark) { h['X-Falken-Seq'] = String(mark); }
+    return fetch(path, {method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: h, body: body});
   }
   function tell(event, extra) {
     var o = extra || {}; o.event = event;
@@ -510,13 +579,13 @@ BRIDGE_JS = r"""'use strict';
   function keep() {   // the unsaved drawing, to the recovery file (never over the diagram)
     timer = null;
     if (pending === null) { return; }
-    var xml = pending; pending = null;
-    post('recover', xml, 'application/xml').catch(function () {});
+    var xml = pending[0], mark = pending[1]; pending = null;
+    post('recover', xml, 'application/xml', mark).catch(function () {});
   }
   function save(xml, exit) {
     if (typeof xml !== 'string') { return; }
     send({action: 'spinner', show: true, message: 'Saving'});
-    post('save', xml, 'application/xml').then(function (r) {
+    post('save', xml, 'application/xml', next()).then(function (r) {
       return r.json().catch(function () { return {ok: false, message: 'The helper answered ' + r.status + '.'}; });
     }).then(function (a) {
       send({action: 'spinner', show: false});
@@ -566,7 +635,7 @@ BRIDGE_JS = r"""'use strict';
       if (!shown) { shown = true; tell('ready'); }
     } else if (m.event === 'autosave') {
       if (typeof m.xml === 'string') {
-        dirty = true; pending = m.xml;
+        dirty = true; pending = [m.xml, next()];
         if (timer === null) { timer = setTimeout(keep, 1500); }
       }
     } else if (m.event === 'save') {
@@ -614,7 +683,8 @@ def person_lang():
 class Bridge(http.server.ThreadingHTTPServer):
     """The helper's web server: one diagram, one launch, 127.0.0.1 only, the sockets of one user only (owner: a
     uid, this user's by default). read() -> the diagram's bytes, or (bytes, message) to load a recovered drawing;
-    save(bytes) and recover(bytes) -> {"ok", "code", "message"}; events land in self.events and on_event."""
+    save(bytes, seq) and recover(bytes, seq) -> {"ok", "code", "message"} (seq: the page's mark of that drawing, from
+    X-Falken-Seq, or None); events land in self.events and on_event."""
     daemon_threads = True
 
     def __init__(self, pid, title, root, read, save, recover=None, lang="en", on_event=None, owner=None):
@@ -628,7 +698,7 @@ class Bridge(http.server.ThreadingHTTPServer):
         self.owner = os.getuid() if owner is None else owner
         self.port = self.server_address[1]
         self.origin = f"http://127.0.0.1:{self.port}"
-        self.saves, self.refused, self.events = 0, 0, []
+        self.saves, self.refused, self.errors, self.events = 0, 0, 0, []
         self.lock = threading.Lock()
         self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self.tcp = TcpTable()
@@ -636,6 +706,31 @@ class Bridge(http.server.ThreadingHTTPServer):
     def url(self):
         """The one-time address the engine is started with."""
         return f"{self.origin}/open/{self.boot}"
+
+    def note_refused(self, why):
+        with self.lock:
+            self.refused += 1
+            n = self.refused
+        if n <= 20:
+            log(f"refused ({why})")
+        elif n == 21:
+            log("refused: more refusals are not logged")
+
+    def verify_request(self, request, client_address):
+        """Before a slot, a thread or a byte read: a connection of another user is closed at once."""
+        if self.owner is not None and peer_uid(client_address, self.port, self.tcp) != self.owner:
+            self.note_refused("a connection of another user")
+            return False
+        return True
+
+    def handle_error(self, request, client_address):
+        """One line, not a traceback, for a connection that broke (the other end went away, a timeout)."""
+        e = sys.exc_info()[1]
+        with self.lock:
+            self.errors += 1
+            n = self.errors
+        if n <= 10:
+            log(f"a connection failed: {type(e).__name__}: {str(e)[:120]}")
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
@@ -675,25 +770,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", cache)
         for k, v in headers:
             self.send_header(k, v)
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
+        try:
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+        except OSError:   # (the other end went away: nothing to tell it)
+            self.close_connection = True
 
     def refuse(self, why):
-        s = self.server
-        with s.lock:
-            s.refused += 1
-            n = s.refused
-        if n <= 20:
-            log(f"refused {str(self.command)[:10]} ({why})")
+        self.server.note_refused(f"{str(self.command)[:10]}: {why}")
         self.send(403, b"refused")
 
     def route(self):
         """The path, once the request is known to be the engine's (else None: refused, or answered, here)."""
         s = self.server
-        if s.owner is not None and peer_uid(self.client_address, s.port, s.tcp) != s.owner:
-            self.refuse("a connection of another user")
-            return None
         path = self.path
         if "://" in path:   # through the proxy: only this address itself, as if asked directly
             if not path.startswith(s.origin + "/"):
@@ -807,7 +897,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if fn is None:
                 return self.send(404, b"not here")
             try:
-                a = fn(data)
+                seq = int(self.headers.get("X-Falken-Seq") or "")
+            except ValueError:
+                seq = None
+            try:
+                a = fn(data, seq)
             except Exception as e:  # noqa: BLE001
                 log(f"{path[1:]} failed: {type(e).__name__}: {e}")
                 traceback.print_exc(file=sys.stderr)
@@ -848,9 +942,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 def engine_env(profile):
     env = {k: v for k, v in os.environ.items() if k in ENGINE_ENV or k.startswith("LC_")}
-    for k in (os.environ.get("FALKEN_DIAGRAMS_ENGINE_ENV") or "").split():
-        if k in os.environ:
-            env[k] = os.environ[k]
+    if os.environ.get("FALKEN_DIAGRAMS_TEST") == "1":
+        for k in TEST_ONLY_ENV + tuple((os.environ.get("FALKEN_DIAGRAMS_ENGINE_ENV") or "").split()):
+            if k in os.environ:
+                env[k] = os.environ[k]
+    env["DBUS_SESSION_BUS_ADDRESS"] = NO_BUS
+    env.pop("DBUS_SYSTEM_BUS_ADDRESS", None)
     env.update(XDG_DATA_HOME=os.path.join(profile, "data"), XDG_CACHE_HOME=os.path.join(profile, "cache"),
                XDG_CONFIG_HOME=os.path.join(profile, "config"))
     return env
@@ -866,12 +963,11 @@ def reaper(engine_pid):
     if child == 0:
         try:
             os.close(w)
-            for fd in range(3, 1024):
-                if fd not in (r, pidfd):
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass
+            top = os.sysconf("SC_OPEN_MAX")
+            lo, hi = sorted((r, pidfd))
+            os.closerange(3, lo)
+            os.closerange(lo + 1, hi)
+            os.closerange(hi + 1, max(top, hi + 1))
             while os.read(r, 1):
                 pass
             try:
@@ -891,6 +987,58 @@ def reaper(engine_pid):
     os.close(r)
     os.close(pidfd)
     return w
+
+
+class Work:
+    """What the helper does for the page with the diagram pid: read, save, recover and exit, one at a time. "saved"
+    is the page's mark of the newest drawing saved (or closed for good): a recovery the page sent before it and that
+    arrives late is not kept. put(**state) records the state (st, under st_lock)."""
+
+    def __init__(self, D, pid, put, st, st_lock):
+        self.D, self.pid, self.put, self.st, self.st_lock = D, pid, put, st, st_lock
+        self.lock = threading.Lock()
+        self.saved = -1
+
+    @staticmethod
+    def answer(r):
+        return {"ok": r.ok, "code": r.code, "message": r.say if r.ok else r.hint}
+
+    def read(self):
+        """The diagram, or the latest unsaved drawing kept for it (also after the page is loaded again)."""
+        D = self.D
+        rec = D.recovery_of(self.pid)
+        if rec:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(rec[1]["time"]))
+            return rec[0], (f"These are the changes made by hand on {when} that were not saved (the window was "
+                            "closed or the page loaded again). Save keeps them; Exit and discard them drops them.")
+        return D.read_bytes(D.path_of(self.pid))
+
+    def save(self, data, seq=None):
+        with self.lock:
+            r = self.D.save_by_hand(self.pid, data)
+            if r.ok:
+                self.saved = max(self.saved, seq if isinstance(seq, int) else float("inf"))
+                self.D.drop_recovery(self.pid)
+                with self.st_lock:
+                    self.st["saves"] = int(self.st.get("saves") or 0) + 1
+                self.put(rev=r.data.get("rev"), saved_at=time.time(), recovery=False)
+            return self.answer(r)
+
+    def recover(self, data, seq=None):
+        with self.lock:
+            if not isinstance(seq, int) or seq <= self.saved:
+                return {"ok": True, "code": "OLD", "message": "Saved already; not kept."}
+            r = self.D.keep_recovery(self.pid, data)
+            if r.ok and not self.st.get("recovery"):
+                self.put(recovery=True)
+            return self.answer(r)
+
+    def exit(self):
+        """draw.io's Exit: saved, or the person chose to discard their changes: nothing is kept to recover."""
+        with self.lock:
+            self.saved = float("inf")
+            self.D.drop_recovery(self.pid)
+            self.put(recovery=False)
 
 
 def run(pid, lib):
@@ -932,35 +1080,8 @@ def run(pid, lib):
     if why:
         return fail(why)
 
-    recovered = D.recovery_of(pid)
-    offered = {"done": False}
-
-    def read():
-        if recovered and not offered["done"]:
-            data, meta = recovered
-            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(meta.get("time") or 0))
-            note = (f"These are the changes made by hand on {when} that were not saved (the window was closed). "
-                    "Save keeps them; Exit and discard them drops them.")
-            if meta.get("base") and meta.get("base") != D.sha(D.read_bytes(D.path_of(pid))):
-                note += " The diagram was changed since then: saving these replaces those changes (a version is kept)."
-            return data, note
-        return D.read_bytes(D.path_of(pid))
-
-    def save(data):
-        r = D.save_by_hand(pid, data)
-        if r.ok:
-            offered["done"] = True
-            D.drop_recovery(pid)
-            with st_lock:
-                st["saves"] = int(st.get("saves") or 0) + 1
-            put(rev=r.data.get("rev"), saved_at=time.time(), recovery=False)
-        return {"ok": r.ok, "code": r.code, "message": r.say if r.ok else r.hint}
-
-    def recover(data):
-        r = D.keep_recovery(pid, data)
-        if r.ok and not st.get("recovery"):
-            put(recovery=True)
-        return {"ok": r.ok, "code": r.code, "message": r.say if r.ok else r.hint}
+    work = Work(D, pid, put, st, st_lock)
+    read, save, recover = work.read, work.save, work.recover
 
     done = threading.Event()
 
@@ -968,10 +1089,7 @@ def run(pid, lib):
         if name == "ready" and st["phase"] == "starting":
             put(phase="open")
         elif name == "exit":
-            # (draw.io's Exit: saved, or the person chose to discard their changes: nothing is kept to recover)
-            offered["done"] = True
-            D.drop_recovery(pid)
-            put(recovery=False)
+            work.exit()
             done.set()
 
     srv = Bridge(pid, title, drawio_dir(), read, save, recover, lang=person_lang(), on_event=on_event)
@@ -1015,7 +1133,8 @@ def run(pid, lib):
     except OSError as e:
         log(f"Landlock refused ({e}): the helper is not confined (it still listens on 127.0.0.1 only)")
         abi = 0
-    put(landlock=abi)
+    unix = no_new_unix_sockets()   # (after the one sway connection it keeps)
+    put(landlock=abi, unix_blocked=unix)
     signal.signal(signal.SIGTERM, lambda *_: done.set())   # (ended from outside: closed as the window is)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     while proc.poll() is None and not done.is_set():
