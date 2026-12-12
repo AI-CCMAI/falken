@@ -170,6 +170,17 @@ class WhenTest(unittest.TestCase):
         self.assertEqual(agenda.span_of("tuesday next week", None, T0), (date(2026, 12, 8), 1))
         self.assertEqual(agenda.span_of(None, 7, T0), (date(2026, 12, 6), 7))
 
+    def test_catalan_italian_portuguese_elisions_and_hour_words(self):
+        tue = date(2026, 12, 8)
+        cases = {"1 d'octubre": (date(2027, 10, 1), None), "20 d’abril 10:00": (date(2027, 4, 20), (10, 0)),
+                 "1 d'octubre a les 10": (date(2027, 10, 1), (10, 0)),
+                 "dimarts a les 10": (tue, (10, 0)), "martedì alle 10": (tue, (10, 0)),
+                 "terça às 10": (tue, (10, 0)), "mardi à 10": (tue, (10, 0)),
+                 "20 de abril a las 10": (date(2027, 4, 20), (10, 0)), "10 de outubro às 8": (date(2027, 10, 10), (8, 0))}
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.day_time(text), want)
+
     def test_what_cannot_be_read_says_how_to_give_it(self):
         for text in ("banana", "the day of the party", "five o'clock"):
             with self.subTest(text=text), self.assertRaises(ValueError) as e:

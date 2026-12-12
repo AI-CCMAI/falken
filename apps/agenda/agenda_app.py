@@ -687,8 +687,8 @@ def read_when(text, t0):
     # The time: 17:00, 17h30, 17.30, 5pm, 17h, 17 uhr, a las 5, at 5, noon
     m = (re.search(r"(?<![\d/.-])(\d{1,2})(?::|h|\.)(\d{2})(?::\d{2})?(?!\d)\s*(am|pm)?(?![a-z])", t)
          or re.search(r"(?<![\d/.-])(\d{1,2})()\s*(am|pm|h|uhr|hrs)(?![a-z])", t)
-         or re.search(r"(?<![a-z])(?:a las|a la|at|um|vers|sobre las|hacia las)\s+(\d{1,2})()()(?![\d:./])"
-                      r"(?!\s*(?:de\s+)?(?:" + MONTH_ALT + r")(?![a-z]))", t))
+         or re.search(r"(?<![a-z])(?:a las|a la|a les|a l|alle|alla|all|as|a|at|um|vers|sobre las|hacia las|sobre les|verso le)\s+(\d{1,2})()()(?![\d:./])"
+                      r"(?!\s*(?:(?:de|d|di|du)\s+)?(?:" + MONTH_ALT + r")(?![a-z]))", t))
     if m:
         h, mi, suffix = int(m.group(1)), int(m.group(2) or 0), m.group(3) or ""
         if suffix == "pm" or (out["part"] is True and suffix != "am"):
@@ -752,8 +752,8 @@ def read_when(text, t0):
         out["weekday"] = WEEKDAY_WORDS[m.group(2)]
         out["next"] = bool(m.group(1) or m.group(3))
         t = cut(t, m)
-    m = (re.search(r"(?<![\d])(\d{1,2})(?:st|nd|rd|th|er|o)?\.?\s+(?:de\s+)?(" + MONTH_ALT + r")\.?(?![a-z])"
-                   r"(?:\s+(?:de\s+)?(\d{4}))?", t))
+    m = (re.search(r"(?<![\d])(\d{1,2})(?:st|nd|rd|th|er|o)?\.?\s+(?:(?:de|d|di|du)\s+)?(" + MONTH_ALT + r")\.?(?![a-z])"
+                   r"(?:\s+(?:(?:de|d|di)\s+)?(\d{4}))?", t))
     if m:
         out["day"] = dated(year_of(m.group(3)), MONTH_WORDS[m.group(2)], int(m.group(1)), today)
         t = cut(t, m)
