@@ -829,15 +829,6 @@ class AppTest(Sandbox):
         self.assertIn("other", r.hint)
         self.assertNotIn("Beta", self.description("other"))
 
-    def test_by_hand_hint_names_the_file(self):
-        r = self.flow()
-        self.assertEqual(r.data["file"], "Documents/order-handling.drawio")
-        r = self.good("diagrams.find")
-        self.assertIn("Documents/<id>.drawio", r.hint)
-        r = self.good("diagrams.show", diagram="order")
-        self.assertIn("Documents/order-handling.drawio", r.hint)
-        self.assertIn("osyr box search drawio", r.hint)
-
     def test_add_after_a_step_keeps_the_rest(self):
         self.flow()
         before = self.description("order")
