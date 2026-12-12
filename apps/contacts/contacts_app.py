@@ -581,7 +581,8 @@ def phones_of(card):
     return out
 
 
-SIP_RE = re.compile(r"(?:sips?:)[^\s<>,;\"'()\\]+@[^\s<>,;\"'()\\]+", re.I)
+# (URI parameters, ;transport=tls, stay as the card has them: the calls side reads them; a longer one is dropped, never cut)
+SIP_RE = re.compile(r"(?=.{1,512}\Z)(?:sips?:)[^\s<>,;\"'()\\]+@[^\s<>,\"'()\\]+", re.I)
 
 
 def sips_of(card):
@@ -837,7 +838,7 @@ def entry(card, matched=None):
         e["phones"] = [shown(p, 40) for p in phones[:4]]
     sips = sips_of(card)
     if sips:
-        e["sip"] = [shown(x, 100) for x in sips[:3]]
+        e["sip"] = [clean(x) for x in sips[:3]]  # (a SIP address is never cut)
     if has_call_card(card):
         e["osyr_call"] = True
     b = bday_of(card)

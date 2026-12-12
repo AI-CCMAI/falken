@@ -186,6 +186,13 @@ class CallDataTest(Sandbox):
 
     CARD = "osyr-call-card:v1." + "A" * 40
 
+    def test_sip_with_parameters_and_a_long_one_are_kept_whole(self):
+        long_uri = "sip:" + "a" * 90 + "@sip.example.org;transport=tls"
+        self.put("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice Params\r\nIMPP:sip:alice@example.com;transport=tls\r\n"
+                 "IMPP:" + long_uri + "\r\nEND:VCARD\r\n")
+        p = self.good("contacts.find", words="alice").data["people"][0]
+        self.assertEqual(p["sip"], ["sip:alice@example.com;transport=tls", long_uri])
+
     def test_find_passes_sip_and_only_flags_the_call_card(self):
         self.put("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:John Baker\r\nIMPP:sip:john@sip.example.org\r\n"
                  "X-SIP:jb@sip.example.net\r\nIMPP:xmpp:john@chat.example.org\r\nX-OSYR-CALL:" + self.CARD + "\r\nEND:VCARD\r\n"
