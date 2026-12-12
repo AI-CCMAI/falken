@@ -809,6 +809,26 @@ class AppTest(Sandbox):
         r = self.good("diagrams.new", title="Half", description="A -> B\n->\nsome -> ")
         self.assertIn("meant nothing", r.hint)
 
+    def test_change_with_no_diagram_takes_the_one_just_made_or_shown(self):
+        """12 Dec 2026 (laptop chat): diagrams_change with only a description got USAGE and was retried."""
+        r = self.call("diagrams.change", item="send it", to="Hand it over")
+        self.assertEqual(r.code, "USAGE")
+        self.flow()
+        r = self.good("diagrams.change", item="send it", to="Hand it over")
+        self.assertIn("Order handling", r.say)
+        self.assertIn("just made", r.say)
+        self.assertIn("Hand it over", self.description("order"))
+        self.good("diagrams.new", title="Other", description="A -> B")
+        r = self.good("diagrams.change", item="A", to="Alpha")
+        self.assertIn("'Other'", r.say)
+        # found two: nothing is guessed, the USAGE names them
+        self.good("diagrams.find")
+        r = self.call("diagrams.change", item="B", to="Beta")
+        self.assertEqual(r.code, "USAGE")
+        self.assertIn("order-handling", r.hint)
+        self.assertIn("other", r.hint)
+        self.assertNotIn("Beta", self.description("other"))
+
     def test_add_after_a_step_keeps_the_rest(self):
         self.flow()
         before = self.description("order")
