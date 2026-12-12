@@ -1160,6 +1160,12 @@ def show(words=None, when=None, folder=None, album=None, numbers=None):
         if swapped:
             what += " (the edited copy)"
     else:  # the whole set on show is what 'these' are now (one of them alone is not)
+        if not album and not any(v and str(v).strip() for v in (words, when, folder)):
+            # the photo edited last is shown as its edited copy here too, and the list remembered holds the copy:
+            # remember() makes the list newer than the edit, so a later "show 1" would no longer swap it
+            photos, swapped = edited_for_show(photos)
+            if swapped:
+                what = f"{what} (the edited copy)" if what else "the edited copy"
         remember(photos, what)
     if not photos:
         return ok({"looked_for": what, "photos": [], "total": 0}, say=f"No photos to show ({what}).",

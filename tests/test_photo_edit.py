@@ -258,6 +258,17 @@ class EditTest(unittest.TestCase):
         self.assertEqual(r.data["photos"][0]["photo"], "Lighthouse 2025/IMG_0501-edited.jpg", r.data)
         self.assertIn("EDITED copy", r.hint)
         self.assertIn("edited copy", r.say)
+    def test_show_without_numbers_after_an_edit_is_the_edited_copy_and_a_number_after_it_too(self):
+        self.good("photos.find", words="lighthouse")
+        self.good("photos.edit", photo="1", look="black_and_white")
+        r = self.good("photos.show")
+        self.assertEqual([p["photo"] for p in r.data["photos"]], ["Lighthouse 2025/IMG_0501-edited.jpg"], r.data)
+        self.assertIn("EDITED", r.hint)
+        self.assertIn("edited copy", r.data["looked_for"])
+        for _ in range(2):  # (and again: the list now holds the copy)
+            r = self.good("photos.show", numbers="1")
+            self.assertEqual(r.data["photos"][0]["photo"], "Lighthouse 2025/IMG_0501-edited.jpg", r.data)
+
     def test_show_a_number_of_another_photo_is_not_swapped(self):
         self.good("photos.find", words="beach")
         self.good("photos.edit", photo="lighthouse", look="black_and_white")
