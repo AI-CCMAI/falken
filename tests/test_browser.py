@@ -268,6 +268,9 @@ class DownloadTest(Sandbox):
             self.assertEqual(r.code, code, (args, host.as_dict(r)))
         self.assertEqual(os.listdir(self.downloads), [])   # (no part file left behind either)
         events = [(e["event"], e.get("code")) for e in self.log()]
+        # A refusal of the preview (which the host and the chat ask more than once for one call) is traced once
+        self.assertEqual(events.count(("refused", "BAD_ADDRESS")), 2)
+        self.assertEqual(events.count(("refused", "BAD_ARGS")), 1)
         self.assertIn(("refused", "TOO_BIG"), events)
         self.assertIn(("refused", "BAD_REDIRECT"), events)
         self.assertIn(("failed", "HTTP_ERROR"), events)
