@@ -842,6 +842,24 @@ class BrowserTest(Sandbox):
         self.open_shop()
         self.assertEqual(self.call("browser.press", n=1).code, "USE_FOLLOW")
 
+    def test_a_press_or_fill_runs_only_what_the_question_showed(self):
+        """`expect`: the words of the preview the user said yes to. The host's own preview before it runs must show
+        the same, or nothing is done (a page that swaps the button while the question is read)."""
+        self.open_shop()
+        shown = browser.preview_press(6).data["will"]
+        self.assertEqual(shown, "Press 'Show more' on shop.example.")
+        r = self.call("browser.press", n=6, expect="Press 'Delete my account' on shop.example.")
+        self.assertEqual(r.code, "PAGE_CHANGED", host.as_dict(r))
+        r = self.call("browser.press", n=7, expect=shown)   # (the question was about another button)
+        self.assertEqual(r.code, "PAGE_CHANGED", host.as_dict(r))
+        self.assertEqual(self.sent(), [])
+        r = self.good("browser.press", n=6, expect=shown)
+        self.assertEqual(r.data["pressed"], "Show more")
+        os.environ["FALKEN_TYPED"] = "find me books"
+        r = self.call("browser.fill", n=4, text="books", expect="Write in 'Other' on shop.example: \"books\"")
+        self.assertEqual(r.code, "PAGE_CHANGED", host.as_dict(r))
+        self.good("browser.fill", n=4, text="books", expect=browser.preview_fill(4, "books").data["will"])
+
     def test_press_needs_the_extension_s_ticket(self):
         self.open_shop()
         # Called with a ticket the model made up, the host still asks the page first and runs the page's ticket

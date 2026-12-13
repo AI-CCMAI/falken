@@ -360,7 +360,9 @@ of other tools; any other unknown argument is still an error.
   and the characters a shell reads, and hints quote paths for a shell. The preview's `args` are what runs: `follow`'s
   preview gives the link with its address and `follow` refuses (`PAGE_CHANGED`) when the link no longer has it, so a
   host that runs the previewed args (OSYR's chat does) cannot be sent elsewhere by a page that swaps a link while the
-  person reads the question. A host that asks per turn (F.5) does not ask about a download in a later turn that read
+  person reads the question. `press` and `fill` take `expect`, the words of the preview a question showed: their
+preview refuses (`PAGE_CHANGED`) when it would now show other words, and keeps `expect` in its args, so the host's
+own preview before it runs checks it too (a page that swaps the button while the question is read). A host that asks per turn (F.5) does not ask about a download in a later turn that read
   nothing new, though the page read earlier is still in the conversation. Not done: the browser's cookies are not
   used, so a file behind a sign-in may not come.
 

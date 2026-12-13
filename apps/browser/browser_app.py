@@ -1124,7 +1124,24 @@ def typed_by_the_person(text):
     return words_of(text) <= mine
 
 
-def preview_fill(n, text, page=None):
+EXPECT = {"type": "string", "title": "what was shown",
+          "description": "(given by the host: the preview's words the user said yes to; refused if they changed)"}
+
+
+def same_as_shown(data, expect, n):
+    """A preview given `expect` (the words of the preview a question showed) refuses when it would now show other
+    words: the page changed the button or the field while the person read the question, and the yes was not for
+    this. It keeps `expect` in its args, so the host's own check before it runs is the same."""
+    if expect is None:
+        return data
+    if " ".join(str(data.get("will") or "").split()) != " ".join(str(expect).split()):
+        raise BrowserError("PAGE_CHANGED", "The page changed what this does since the user was asked: nothing was "
+                                           "done. browser.read shows the page as it is now.", {"n": n})
+    data["args"]["expect"] = str(expect)
+    return data
+
+
+def preview_fill(n, text, page=None, expect=None):
     """What writing in this field does: the page's own script reads what is written at once (it may send it to its
     site before any button is pressed), so the risk is `send` to the page's site, asked with the site and the whole
     text; `modify` when the text is the person's own words, empty (undo), or the choice of one of the page's
@@ -1151,8 +1168,8 @@ def preview_fill(n, text, page=None):
                 f"\"{t}\"")
     else:
         will = f"Write in '{label}' on {where}: \"{shown(t, 200)}\""
-    return ok({"will": will, "risk": risk, "site": site(url), "field": label, "text": t,
-               "args": {"n": n, "text": t, "page": url}})
+    return ok(same_as_shown({"will": will, "risk": risk, "site": site(url), "field": label, "text": t,
+                             "args": {"n": n, "text": t, "page": url}}, expect, n))
 
 
 @app.capability(
@@ -1162,10 +1179,11 @@ def preview_fill(n, text, page=None):
                 "first, with the site; undo clears it",
     params={"n": N, "text": {"type": "string", "title": "text", "description": "what to write, or the option to "
                                                                                 "choose"},
-            "page": {"type": "string", "title": "page", "description": "the page's address it must be on (for undo)"}},
+            "page": {"type": "string", "title": "page", "description": "the page's address it must be on (for undo)"},
+            "expect": EXPECT},
     required=["n", "text"])
 @guarded
-def fill(n, text, page=None):
+def fill(n, text, page=None, expect=None):
     h = on_show()[1]
     url = str(h.get("url") or "")
     if page is not None and page != url:
@@ -1182,7 +1200,7 @@ def fill(n, text, page=None):
               hint="Nothing has been sent yet: pressing the form's button sends it (browser.press).")
 
 
-def preview_press(n, ticket=None):
+def preview_press(n, ticket=None, expect=None):
     here = on_show()[1].get("url") or ""
     v = call({"op": "press", "n": n})
     p = v.get("preview") if isinstance(v.get("preview"), dict) else {}
@@ -1199,17 +1217,18 @@ def preview_press(n, ticket=None):
     if p.get("kind") == "submit":
         data["sends_to"] = str(p.get("action") or here)
         data["fields"] = [field_text(f) for f in fields]
-    return ok(data)
+    return ok(same_as_shown(data, expect, n))
 
 
 @app.capability(
     risk="modify", name="press", risk_by_preview=True, preview=guarded(preview_press),
     description="press a numbered button of the page; a button that sends a form or pays is asked to the user first, "
                 "with what goes and where",
-    params={"n": N, "ticket": {"type": "string", "title": "ticket", "description": "(given by the preview)"}},
+    params={"n": N, "ticket": {"type": "string", "title": "ticket", "description": "(given by the preview)"},
+            "expect": EXPECT},
     required=["n"])
 @guarded
-def press(n, ticket=None):
+def press(n, ticket=None, expect=None):
     if not ticket:
         return fail("PREVIEW_FIRST", "Run browser.press again: it looks at the button first.", {"n": n})
     tab = current_tab()
