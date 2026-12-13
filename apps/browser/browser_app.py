@@ -735,17 +735,26 @@ def preview_follow(n, new_tab=False):
                                          f"browser.press {n} presses it.", {"n": n})
     href = web_only(str(it["href"]))
     here = on_show()[1].get("url") or ""
+    # (args: what runs once the chat has shown this address, so that a page that changes its link meanwhile cannot
+    # send the follow elsewhere: follow refuses when the link is no longer this address)
     return ok({"url": href, "search": False, "same_site": same_site(href, here), "site": site(href),
-               "from_site": site(here), "will": f"open {href}" + (" in a new tab" if new_tab else "")})
+               "from_site": site(here), "will": f"open {href}" + (" in a new tab" if new_tab else ""),
+               "args": {"n": n, "url": href, **({"new_tab": True} if new_tab else {})}})
 
 
 @app.capability(
     risk="read", name="follow", network=True, address=True, preview=guarded(preview_follow),
     description="follow a numbered link of the page (in this tab, or a new one); it answers with the new page",
-    params={"n": N, "new_tab": NEW_TAB}, required=["n"])
+    params={"n": N, "new_tab": NEW_TAB,
+            "url": {"type": "string", "title": "address", "description": "(given by the preview: the address the link "
+                                                                         "must still have)"}}, required=["n"])
 @guarded
-def follow(n, new_tab=False):
-    url = preview_follow(n).data["url"]
+def follow(n, new_tab=False, url=None):
+    href = preview_follow(n).data["url"]
+    if url is not None and href != url:
+        raise BrowserError("PAGE_CHANGED", f"Link [{n}] no longer goes where it did when it was looked at: nothing "
+                                           "was opened. browser.read shows the page as it is now.", {"n": n})
+    url = href
     if new_tab:
         tab = start_tab(url)
         settled(tab)
@@ -1358,7 +1367,7 @@ def download(target=None, n=None, name=None):
         if len(live) >= dl.RUNNING_MAX:
             raise BrowserError("BUSY", f"{len(live)} downloads are still going: browser.downloads says when they "
                                        "end. Try again then.")
-        dl.open_downloads()  # (refused here, before anything starts, when Downloads is not a folder of its own)
+        os.close(dl.open_downloads())  # (refused here, before anything starts, when Downloads is not a folder of its own)
         jid = f"{int(time.time())}-{secrets.token_hex(4)}"
         path = os.path.join(jobs_dir(), jid + ".json")
         dl.write_job(path, {"id": jid, "url": url, "name": name or "", "state": "starting", "started": time.time()})
@@ -1424,6 +1433,29 @@ def downloads():
     last_done = next((e for e in listed if e["state"] == "done"), None)
     return ok({"downloads": listed}, say=say,
               hint=dl.how_to_open(last_done["kind"], last_done["name"]) if last_done else None)
+
+
+@app.capability(
+    risk="modify", name="downloads_cancel",
+    description="stop a download that is still going (its number in browser.downloads); what it had fetched is "
+                "taken away",
+    params={"number": {"type": "integer", "title": "number", "description": "the download's number in "
+                                                                            "browser.downloads (1 is the newest)"}},
+    required=["number"])
+@guarded
+def downloads_cancel(number):
+    listed = jobs()[:DOWNLOADS_SHOWN]
+    if not isinstance(number, int) or not 1 <= number <= len(listed):
+        return fail("NO_SUCH_DOWNLOAD", f"There are {len(listed)} downloads: browser.downloads lists them.",
+                    {"number": number})
+    _, job = listed[number - 1]
+    if not job_running(job):
+        return fail("NOT_GOING", "That download is not going any more: nothing to stop.", {"number": number})
+    try:
+        os.kill(int(job["pid"]), signal.SIGTERM)
+    except (OSError, KeyError, TypeError, ValueError) as e:
+        return fail("NOT_GOING", "That download could not be stopped.", {"error": type(e).__name__})
+    return ok({"number": number, "cancelled": True}, say="The download is stopped; nothing of it is kept.")
 
 
 def vault_socket():

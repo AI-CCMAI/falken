@@ -351,8 +351,18 @@ of other tools; any other unknown argument is still an error.
   under a hidden temporary name and linked to its name only when whole, never over a file that is there (`name
   (2).ext`); at most 1 GiB, and always 512 MiB left free on the disk; mode 0644 whatever it is (a program or a
   script is named `program` and the answer says it is never run); at most 3 at once. Every download and every
-  refusal leaves a line in `browser-download.log` (fixed words and numbers: never an address or a name). Not done:
-  the browser's cookies are not used, so a file behind a sign-in may not come.
+  refusal leaves a line in `browser-download.log` (fixed words and numbers: never an address or a name). After the
+  review of 13 Dec 2026: a download that began on the public web never connects to this computer or a local network
+  (the peer's address of every connection, after DNS, is checked: loopback, private, link-local, ULA refused as
+  `LOCAL_ADDRESS`; through a proxy the proxy decides); a redirect from `https:` to `http:` is refused; the whole
+  download's hour is enforced by an alarm, so a site that sends one byte now and then cannot hold a slot;
+  `downloads_cancel` (`modify`) stops one; names lose every invisible, private-use, tag and blank-letter character
+  and the characters a shell reads, and hints quote paths for a shell. The preview's `args` are what runs: `follow`'s
+  preview gives the link with its address and `follow` refuses (`PAGE_CHANGED`) when the link no longer has it, so a
+  host that runs the previewed args (OSYR's chat does) cannot be sent elsewhere by a page that swaps a link while the
+  person reads the question. A host that asks per turn (F.5) does not ask about a download in a later turn that read
+  nothing new, though the page read earlier is still in the conversation. Not done: the browser's cookies are not
+  used, so a file behind a sign-in may not come.
 
 ## What Mail decided (7 Dec 2026)
 

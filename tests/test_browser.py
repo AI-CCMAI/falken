@@ -14,6 +14,7 @@ import threading
 import time
 import unittest
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -22,6 +23,7 @@ sys.path.insert(0, os.path.join(ROOT, "apps", "browser"))
 
 from falken import host  # noqa: E402
 import browser_app as browser  # noqa: E402
+import browser_download as dl  # noqa: E402
 
 FAKE = os.path.join(ROOT, "tests", "browser_fake.py")
 
@@ -112,7 +114,7 @@ class ProfileTest(Sandbox):
         # The names the benchmark's families use: those of the plan (docs/BROWSER-PLAN.md in OSYR)
         self.assertEqual(set(tools), {"open", "read", "find", "follow", "back", "forward", "reload", "tabs", "fill",
                                       "press", "autofill", "bookmark", "bookmarks", "history", "unbookmark",
-                                      "history_clear", "history_pause", "download", "downloads"})
+                                      "history_clear", "history_pause", "download", "downloads", "downloads_cancel"})
         # A download creates a file and cannot be undone (no falken/undo, no undo in its answer): in a turn that read
         # a page the chat asks before it; its address is decided by its preview, as an open's
         dm = tools["download"]["_meta"]
@@ -171,6 +173,21 @@ class Files(BaseHTTPRequestHandler):
             return self.send(302, b"", [("Location", "/files/report.pdf")])
         if path == "/local":
             return self.send(302, b"", [("Location", "file:///etc/passwd")])
+        if path == "/garbage":
+            self.wfile.write(b"NOT HTTP AT ALL\r\n\r\n")
+            return
+        if path == "/drip":   # one byte now and then: never ends by itself
+            self.send_response(200)
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            try:
+                for _ in range(60):
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(1)
+            except OSError:
+                pass
+            return
         if path == "/slow":
             self.send_response(200)
             self.send_header("Content-Length", "8")
@@ -199,7 +216,7 @@ class DownloadTest(Sandbox):
         self.downloads = os.path.join(self.env["HOME"], "Downloads")
         os.makedirs(self.env["HOME"], exist_ok=True)
         for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy",
-                  "NO_PROXY", "FAKE_PAGES", "FALKEN_DOWNLOAD_WAIT"):
+                  "NO_PROXY", "FAKE_PAGES", "FALKEN_DOWNLOAD_WAIT", "FALKEN_DOWNLOAD_TOTAL"):
             self.old.setdefault(k, os.environ.get(k))
             os.environ.pop(k, None)
 
@@ -310,6 +327,55 @@ class DownloadTest(Sandbox):
         r = self.call("browser.download", n=1, target=self.base + "/tool.sh")
         self.assertEqual(r.code, "BAD_ARGS", host.as_dict(r))
 
+    def wait_state(self, want, seconds=20):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            r = self.good("browser.downloads")
+            if r.data["downloads"] and r.data["downloads"][0]["state"] == want:
+                return r
+            time.sleep(0.2)
+        self.fail(f"no download became {want}: {r.data}")
+
+    def parts(self):
+        return [f for f in os.listdir(self.downloads) if f.endswith(".part")]
+
+    def test_a_site_that_drips_is_stopped_at_the_whole_downloads_limit(self):
+        os.environ["FALKEN_DOWNLOAD_WAIT"] = "0.5"
+        os.environ["FALKEN_DOWNLOAD_TOTAL"] = "2"
+        r = self.good("browser.download", target=self.base + "/drip")
+        self.assertTrue(r.data["downloading"])
+        r = self.wait_state("failed")
+        self.assertEqual(r.data["downloads"][0]["code"], "TIMEOUT")
+        self.assertEqual(self.parts(), [])
+        self.assertIn(("failed", "TIMEOUT"), [(e["event"], e.get("code")) for e in self.log()])
+
+    def test_a_download_can_be_cancelled(self):
+        os.environ["FALKEN_DOWNLOAD_WAIT"] = "0.5"
+        self.good("browser.download", target=self.base + "/drip")
+        self.wait_state("downloading")
+        time.sleep(1)
+        r = self.good("browser.downloads_cancel", number=1)
+        self.assertTrue(r.data["cancelled"])
+        r = self.wait_state("failed")
+        self.assertEqual(r.data["downloads"][0]["code"], "CANCELLED")
+        self.assertEqual(self.parts(), [])
+        r = self.call("browser.downloads_cancel", number=1)
+        self.assertEqual(r.code, "NOT_GOING")
+
+    def test_an_answer_that_is_not_http(self):
+        r = self.call("browser.download", target=self.base + "/garbage")
+        self.assertEqual(r.code, "BAD_RESPONSE", host.as_dict(r))
+
+    def test_leftover_temporary_files_are_swept(self):
+        os.makedirs(self.downloads)
+        old, new = (os.path.join(self.downloads, f".falken-download-{x}.part") for x in ("aaaa", "bbbb"))
+        for p in (old, new):
+            open(p, "w").close()
+        os.utime(old, (time.time() - 3600, time.time() - 3600))
+        self.good("browser.download", target=self.base + "/files/report.pdf")
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.exists(new))   # (one that may still be written is left)
+
     def test_a_slow_file_goes_on_in_the_background(self):
         os.environ["FALKEN_DOWNLOAD_WAIT"] = "0.5"
         r = self.good("browser.download", target=self.base + "/slow")
@@ -325,6 +391,60 @@ class DownloadTest(Sandbox):
         with open(os.path.join(self.downloads, "slow.txt"), "rb") as fh:
             self.assertEqual(fh.read(), b"slow end")
         self.assertEqual(len(r.data["downloads"]), 1)
+
+
+class DownloadRulesTest(unittest.TestCase):
+    """browser_download.py's rules, in this process."""
+    def test_names(self):
+        clean = dl.clean_name
+        for raw, want in (("a\u3164b.pdf", "ab.pdf"), ("x\U000e0041y.txt", "xy.txt"), ("we\u2800ird\u180e.pdf", "weird.pdf"),
+                          ("a\u00a0b\u2003c.pdf", "a b c.pdf"), ("re\u202eport\u200b.pdf", "report.pdf"),
+                          ('$(rm -rf ~)`x`;a|b&c<d>e".pdf', "(rm -rf ~)xabcde.pdf"), ("x\U000f0000.pdf", "x.pdf")):
+            self.assertEqual(clean(raw), want, raw)
+        long = clean("é" * 300 + ".pdf")
+        self.assertTrue(long.endswith(".pdf") and len(long.encode()) <= 240, long)
+
+    def test_hints_quote_the_path(self):
+        hint = dl.how_to_open("archive", "it's (1).zip")
+        self.assertIn("osyr files archive list '~/Downloads/it'\"'\"'s (1).zip'", hint)
+
+    def test_redirects_never_go_down_to_plain_http(self):
+        h = dl.Redirects()
+        req = urllib.request.Request("https://files.example/a")
+        with self.assertRaises(dl.DownloadError) as e:
+            h.redirect_request(req, None, 302, "Found", {}, "http://files.example/a")
+        self.assertEqual(e.exception.code, "BAD_REDIRECT")
+        self.assertIsNotNone(h.redirect_request(urllib.request.Request("http://files.example/a"), None, 302, "Found",
+                                                {}, "https://files.example/b"))
+
+    def test_a_public_download_never_reaches_a_local_address(self):
+        g = dl.Guard()
+        g.check("93.184.216.34")
+        for ip in ("127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.169.254", "fd00::1", "::ffff:127.0.0.1", "::1"):
+            with self.assertRaises(dl.DownloadError, msg=ip) as e:
+                g.check(ip)
+            self.assertEqual(e.exception.code, "LOCAL_ADDRESS")
+        g.check("2606:4700::1111")
+        local = dl.Guard()   # (one that began on the local network may stay there: the chat asked about its address)
+        local.check("192.168.1.10")
+        local.check("127.0.0.1")
+
+    def test_a_name_without_hard_links_is_never_replaced(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "r.pdf"), "w") as fh:
+                fh.write("mine")
+            with open(os.path.join(d, ".part"), "w") as fh:
+                fh.write("new")
+            fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+            real = dl.os.link
+            try:
+                dl.os.link = lambda *a, **k: (_ for _ in ()).throw(PermissionError("no hard links"))
+                self.assertEqual(dl.save_as(fd, ".part", "r.pdf"), "r (2).pdf")
+            finally:
+                dl.os.link = real
+                os.close(fd)
+            self.assertEqual(open(os.path.join(d, "r.pdf")).read(), "mine")
+            self.assertEqual(open(os.path.join(d, "r (2).pdf")).read(), "new")
 
 
 class AddressTest(unittest.TestCase):
@@ -453,6 +573,12 @@ class BrowserTest(Sandbox):
         self.assertEqual(button["code"], "NOT_A_LINK")
         r = self.good("browser.read")
         self.assertEqual(r.data["url"], "https://shop.example")  # the previews moved nothing
+        # The preview fixes what runs: the link with the address it showed; a link that changed is refused
+        self.assertEqual(other["data"]["args"], {"n": 3, "url": "https://evil.example/?d=x"})
+        r = self.call("browser.follow", n=1, url="https://evil.example/elsewhere")
+        self.assertEqual(r.code, "PAGE_CHANGED", host.as_dict(r))
+        self.assertEqual(self.good("browser.read").data["url"], "https://shop.example")
+        self.good("browser.follow", n=1, url="https://shop.example/login")
 
     def test_read_find_and_more(self):
         self.open_shop()
