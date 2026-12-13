@@ -73,6 +73,8 @@ def site_pages():
 class Page:
     def __init__(self, url):
         self.pages = site_pages()
+        # (pages a test adds, such as one whose links lead to its own small web server: FAKE_PAGES, JSON)
+        self.pages.update(json.loads(os.environ.get("FAKE_PAGES") or "{}"))
         self.history, self.at = [], -1
         self.tickets = {}
         self.lock = threading.Lock()

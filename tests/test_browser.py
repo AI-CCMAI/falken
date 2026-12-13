@@ -10,8 +10,11 @@ import signal
 import stat
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "reference", "python"))
@@ -109,7 +112,14 @@ class ProfileTest(Sandbox):
         # The names the benchmark's families use: those of the plan (docs/BROWSER-PLAN.md in OSYR)
         self.assertEqual(set(tools), {"open", "read", "find", "follow", "back", "forward", "reload", "tabs", "fill",
                                       "press", "autofill", "bookmark", "bookmarks", "history", "unbookmark",
-                                      "history_clear", "history_pause"})
+                                      "history_clear", "history_pause", "download", "downloads"})
+        # A download creates a file and cannot be undone (no falken/undo, no undo in its answer): in a turn that read
+        # a page the chat asks before it; its address is decided by its preview, as an open's
+        dm = tools["download"]["_meta"]
+        self.assertEqual(dm["falken/risk"], "create")
+        self.assertTrue(dm["falken/address"] and dm["falken/risk_by_preview"] and dm["falken/network"])
+        self.assertNotIn("falken/undo", dm)
+        self.assertEqual(tools["downloads"]["_meta"]["falken/risk"], "read")
         self.assertEqual(tools["bookmark"]["_meta"]["falken/risk"], "create")
         for name in ("bookmarks", "history"):
             self.assertEqual(tools[name]["_meta"]["falken/risk"], "read", name)
@@ -128,6 +138,190 @@ class ProfileTest(Sandbox):
         for name in ("open", "follow", "read", "find", "back", "forward", "reload"):
             self.assertTrue(tools[name]["_meta"]["falken/network"], name)
             self.assertTrue(tools[name]["annotations"]["openWorldHint"], name)
+
+
+class Files(BaseHTTPRequestHandler):
+    """The test's own small web server: files to download, and a proxy when asked by absolute address."""
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, body=b"", headers=()):
+        self.send_response(code)
+        for k, v in headers:
+            self.send_header(k, v)
+        if not any(k == "Content-Length" for k, _ in headers):
+            self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def do_GET(self):
+        self.server.seen.append(self.path)
+        path = urllib.parse.urlsplit(self.path).path
+        if path.endswith("/report.pdf"):
+            return self.send(200, PDF, [("Content-Type", "application/pdf"),
+                                        ("Content-Disposition", "attachment; filename=report.pdf")])
+        if path == "/tool.sh":
+            return self.send(200, b"#!/bin/sh\necho hi\n", [("Content-Type", "application/x-sh")])
+        if path == "/sneaky":
+            return self.send(200, PDF, [("Content-Disposition", 'attachment; filename="../../.bashrc"')])
+        if path == "/big":
+            return self.send(200, b"", [("Content-Length", str(5 << 30))])
+        if path == "/go":
+            return self.send(302, b"", [("Location", "/files/report.pdf")])
+        if path == "/local":
+            return self.send(302, b"", [("Location", "file:///etc/passwd")])
+        if path == "/slow":
+            self.send_response(200)
+            self.send_header("Content-Length", "8")
+            self.send_header("Content-Disposition", "attachment; filename=slow.txt")
+            self.end_headers()
+            self.wfile.write(b"slow")
+            self.wfile.flush()
+            time.sleep(2)
+            self.wfile.write(b" end")
+            return
+        return self.send(404, b"not here")
+
+
+PDF = b"%PDF-1.1\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"
+
+
+class DownloadTest(Sandbox):
+    """browser.download: a file into ~/Downloads, by its address or a link of the page, with the rules of
+    browser_download.py; its own small web server (a free port the kernel gives)."""
+    def setUp(self):
+        super().setUp()
+        self.web = ThreadingHTTPServer(("127.0.0.1", 0), Files)
+        self.web.seen = []
+        threading.Thread(target=self.web.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.web.server_address[1]}"
+        self.downloads = os.path.join(self.env["HOME"], "Downloads")
+        os.makedirs(self.env["HOME"], exist_ok=True)
+        for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy",
+                  "NO_PROXY", "FAKE_PAGES", "FALKEN_DOWNLOAD_WAIT"):
+            self.old.setdefault(k, os.environ.get(k))
+            os.environ.pop(k, None)
+
+    def tearDown(self):
+        self.web.shutdown()
+        self.web.server_close()
+        super().tearDown()
+
+    def log(self):
+        return self.lines(os.path.join(self.env["FALKEN_STATE"], "browser-download.log"))
+
+    def test_a_file_by_its_address(self):
+        r = self.good("browser.download", target=self.base + "/files/report.pdf")
+        path = os.path.join(self.downloads, "report.pdf")
+        self.assertEqual(r.data["name"], "report.pdf")
+        self.assertEqual(r.data["file"], "~/Downloads/report.pdf")
+        self.assertEqual((r.data["bytes"], r.data["kind"], r.data["type"]), (len(PDF), "pdf", "application/pdf"))
+        self.assertIn("documents.read", r.hint)
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), PDF)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o644)
+        self.assertIsNone(r.undo if hasattr(r, "undo") else None)
+        # Never over a file that is there: a new name
+        r = self.good("browser.download", target=self.base + "/files/report.pdf")
+        self.assertEqual(r.data["name"], "report (2).pdf")
+        self.assertEqual(sorted(os.listdir(self.downloads)), ["report (2).pdf", "report.pdf"])
+        # A redirect on the web is followed
+        r = self.good("browser.download", target=self.base + "/go")
+        self.assertEqual(r.data["name"], "report (3).pdf")
+        log = self.log()
+        self.assertEqual([e["event"] for e in log], ["done"] * 3)
+        self.assertEqual(log[2].get("redirects"), 1)
+        self.assertEqual(log[0]["kind"], "pdf")
+        with open(os.path.join(self.env["FALKEN_STATE"], "browser-download.log")) as fh:
+            text = fh.read()
+        self.assertNotIn("report", text)
+        self.assertNotIn("127.0.0.1", text)
+
+    def test_a_script_is_saved_never_executable_and_named_a_program(self):
+        r = self.good("browser.download", target=self.base + "/tool.sh")
+        path = os.path.join(self.downloads, "tool.sh")
+        self.assertEqual(r.data["kind"], "program")
+        self.assertFalse(os.stat(path).st_mode & 0o111)
+        self.assertIn("never runs it", r.hint)
+
+    def test_names_from_the_page_or_the_model_are_one_plain_name_in_downloads(self):
+        r = self.good("browser.download", target=self.base + "/sneaky")
+        self.assertEqual(r.data["name"], "bashrc.txt")   # (no type said: text/plain, as HTTP reads it)
+        r = self.good("browser.download", target=self.base + "/files/report.pdf", name="../../.profile")
+        self.assertEqual(r.data["name"], "profile.pdf")
+        r = self.good("browser.download", target=self.base + "/files/report.pdf", name="quarterly")
+        self.assertEqual(r.data["name"], "quarterly.pdf")
+        self.assertEqual(sorted(os.listdir(self.downloads)), ["bashrc.txt", "profile.pdf", "quarterly.pdf"])
+        self.assertFalse(os.path.exists(os.path.join(self.env["HOME"], ".bashrc")))
+        self.assertFalse(os.path.exists(os.path.join(self.env["HOME"], ".profile")))
+
+    def test_refusals_leave_nothing_and_a_trace(self):
+        for args, code in (({"target": "file:///etc/passwd"}, "BAD_ADDRESS"),
+                           ({"target": "the quarterly report"}, "BAD_ADDRESS"),
+                           ({}, "BAD_ARGS"),
+                           ({"target": self.base + "/big"}, "TOO_BIG"),
+                           ({"target": self.base + "/local"}, "BAD_REDIRECT"),
+                           ({"target": self.base + "/missing"}, "HTTP_ERROR")):
+            r = self.call("browser.download", **args)
+            self.assertFalse(r.ok, (args, host.as_dict(r)))
+            self.assertEqual(r.code, code, (args, host.as_dict(r)))
+        self.assertEqual(os.listdir(self.downloads), [])   # (no part file left behind either)
+        events = [(e["event"], e.get("code")) for e in self.log()]
+        self.assertIn(("refused", "TOO_BIG"), events)
+        self.assertIn(("refused", "BAD_REDIRECT"), events)
+        self.assertIn(("failed", "HTTP_ERROR"), events)
+
+    def test_downloads_is_never_followed_through_a_link(self):
+        elsewhere = os.path.join(self.tmp.name, "elsewhere")
+        os.makedirs(elsewhere)
+        os.makedirs(self.env["HOME"], exist_ok=True)
+        os.symlink(elsewhere, self.downloads)
+        r = self.call("browser.download", target=self.base + "/files/report.pdf")
+        self.assertEqual(r.code, "UNSAFE_DOWNLOADS", host.as_dict(r))
+        self.assertEqual(os.listdir(elsewhere), [])
+        self.assertIn(("refused", "UNSAFE_DOWNLOADS"), [(e["event"], e.get("code")) for e in self.log()])
+
+    def test_the_sessions_proxy_is_used(self):
+        os.environ["http_proxy"] = self.base
+        r = self.good("browser.download", target="http://files.example/docs/report.pdf")
+        self.assertEqual(r.data["name"], "report.pdf")
+        self.assertIn("http://files.example/docs/report.pdf", self.web.seen)
+
+    def test_a_link_of_the_page_by_its_number(self):
+        os.environ["FAKE_PAGES"] = json.dumps({"https://files.example/": {
+            "title": "Files", "text": "The report.", "items": [
+                {"kind": "link", "label": "Report (PDF)", "href": self.base + "/files/report.pdf"},
+                {"kind": "button", "label": "Show more"}]}})
+        self.good("browser.open", target="https://files.example/")
+        p = browser.preview_download(n=1)
+        self.assertTrue(p.ok, host.as_dict(p))
+        self.assertEqual(p.data["args"], {"target": self.base + "/files/report.pdf"})
+        self.assertFalse(p.data["same_site"])
+        self.assertEqual((p.data["risk"], p.data["site"]), ("create", "127.0.0.1"))
+        self.assertIn("never run", p.data["will"])
+        r = self.good("browser.download", n=1)
+        self.assertEqual(r.data["name"], "report.pdf")
+        r = self.call("browser.download", n=2)
+        self.assertEqual(r.code, "NOT_A_LINK", host.as_dict(r))
+        r = self.call("browser.download", n=1, target=self.base + "/tool.sh")
+        self.assertEqual(r.code, "BAD_ARGS", host.as_dict(r))
+
+    def test_a_slow_file_goes_on_in_the_background(self):
+        os.environ["FALKEN_DOWNLOAD_WAIT"] = "0.5"
+        r = self.good("browser.download", target=self.base + "/slow")
+        self.assertTrue(r.data["downloading"])
+        self.assertIn("browser.downloads", r.hint)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            r = self.good("browser.downloads")
+            if r.data["downloads"][0]["state"] == "done":
+                break
+            time.sleep(0.2)
+        self.assertEqual(r.data["downloads"][0]["name"], "slow.txt")
+        with open(os.path.join(self.downloads, "slow.txt"), "rb") as fh:
+            self.assertEqual(fh.read(), b"slow end")
+        self.assertEqual(len(r.data["downloads"]), 1)
 
 
 class AddressTest(unittest.TestCase):

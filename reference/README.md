@@ -31,7 +31,7 @@ capabilities that are offered to the agent; each application also has some that 
 | Agenda | appointments, reminders, birthdays | `~/Calendar/agenda.ics` | list, find, show, add, birthdays, change, delete |
 | Contacts | people: emails, phones, birthday, address, groups | `~/Contacts/contacts.vcf` | find, list, get, show, add, change, delete, merge, duplicates, import, export |
 | Mail | one IMAP/SMTP account | Maildir copy in `~/Mail` (read and flagged marks) | recent, find, open, draft, send, save, move, check; unread (not listed: the unread of the last days, flagged or known senders named first, for a morning brief) |
-| Browser | a plain web browser (cog) | profile in `~/.local/share/falken/browser` | open, follow, read, find, back, forward, reload, tabs, fill, press, autofill, bookmark, bookmarks, history |
+| Browser | a plain web browser (cog) | profile in `~/.local/share/falken/browser`; downloads in `~/Downloads` | open, follow, read, find, back, forward, reload, tabs, fill, press, autofill, bookmark, bookmarks, history, download, downloads |
 | News | a briefing from feeds the user chose | host's state folder | brief, sources, add, remove, section, open, daily, alert, alerts, unalert, check |
 | Weather | now and the forecast (Open-Meteo) | host's state folder | now, forecast, set_home, home, morning |
 | Maps | places and routes (OpenStreetMap) | host's state folder | lookup, open, route, set_home |
@@ -333,7 +333,26 @@ of other tools; any other unknown argument is still an error.
   asked to the person every time (`falken/confirm`). `history_clear` and `history_pause` are the person's own
   commands: unlisted, so an agent is not offered them, and asked even then. Pages the person opens by hand in the
   window are not in it yet.
-- **Later:** downloads (`~/Downloads`). Not built yet.
+- **Downloads** (13 Dec 2026): `download` saves a file the person asked for into `~/Downloads` (`$DOWNLOADS_DIR`),
+  by its address (`target`) or by the number of a link of the page (`n`), and answers with its name, size, type and
+  kind, and how to open it with the operating system's own commands (Documents for a PDF, Photos for a picture...).
+  Its address is decided by its preview as `open`'s is (`falken/address`, `risk_by_preview`: the preview fixes the
+  address that runs, so a page that changes after the question cannot change what is fetched). Its risk is `create`
+  **with no undo, on purpose**: a host that asks before a create it cannot take back in a turn that read outside
+  content (OSYR's F.5) asks before a download after a page was read, so a page's text cannot download anything by
+  itself; asked for directly, in a turn that read nothing, it runs. The fetch runs apart (`browser_download.py`,
+  stdlib only, started with `-I`), so a big file goes on after the 30 s an application has to answer: `download`
+  waits up to 20 s, then says it goes on, and `downloads` (`read`) lists this login session's downloads (jobs in
+  `$XDG_RUNTIME_DIR/falken/browser/downloads`) with how each ended. The rules: `http:` and `https:` only, also
+  after each of at most 5 redirects; the session's proxy settings (`http_proxy`, `https_proxy`, `no_proxy`, as the
+  engine reads them); written through a descriptor of `Downloads`, which must be a real folder of the user's (never a
+  link); the name is the server's (`Content-Disposition`), the address's last part or the one asked for, cleaned to
+  one plain name (no folder, no hidden name, no invisible or direction-changing character, no `-` in front); written
+  under a hidden temporary name and linked to its name only when whole, never over a file that is there (`name
+  (2).ext`); at most 1 GiB, and always 512 MiB left free on the disk; mode 0644 whatever it is (a program or a
+  script is named `program` and the answer says it is never run); at most 3 at once. Every download and every
+  refusal leaves a line in `browser-download.log` (fixed words and numbers: never an address or a name). Not done:
+  the browser's cookies are not used, so a file behind a sign-in may not come.
 
 ## What Mail decided (7 Dec 2026)
 
