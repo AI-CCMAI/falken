@@ -96,15 +96,17 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "frame-ancestors 'self'")
 PARAMS = ("embed=1&proto=json&spin=1&saveAndExit=0&lockdown=1&stealth=1&pwa=0&plugins=0&gapi=0&od=0&db=0&gh=0&gl=0"
           "&tr=0&libraries=1")
-# What the engine is given of the environment (and its profile's folders). No session bus: its address is set to one
-# that does not exist (unset, GLib would find $XDG_RUNTIME_DIR/bus), and cog's GApplication then runs as a non-unique
-# application (GLib's gapplicationimpl-dbus.c: "If we can't connect to the session bus, proceed as a normal non-unique
-# application"); WebKit's accessibility bus goes with it. Only with FALKEN_DIAGRAMS_TEST=1 (the tests' stand-in for
-# cog) are the names in FALKEN_DIAGRAMS_ENGINE_ENV and WebKit's switch that turns its sandbox off passed on.
+# What the engine is given of the environment (and its profile's folders). No session bus: the engine gets a runtime
+# folder of its own inside its profile (0700, empty: no bus socket for GLib to find there) and the compositor's socket
+# by its full path, and no DBUS_SESSION_BUS_ADDRESS; cog's GApplication then runs as a non-unique application
+# (GLib's gapplicationimpl-dbus.c: "If we can't connect to the session bus, proceed as a normal non-unique
+# application"); WebKit's accessibility bus goes with it. (An address that does not exist is not enough: WebKit's
+# bubblewrap then fails to start its D-Bus proxy and cog aborts; seen on the laptop, 13 Dec 2026.) Only with
+# FALKEN_DIAGRAMS_TEST=1 (the tests' stand-in for cog) are the names in FALKEN_DIAGRAMS_ENGINE_ENV and WebKit's
+# switch that turns its sandbox off passed on.
 ENGINE_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TZ", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
               "XDG_SESSION_TYPE", "FONTCONFIG_FILE", "FONTCONFIG_PATH")
 TEST_ONLY_ENV = ("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS",)
-NO_BUS = "unix:path=/nonexistent/falken-no-bus"
 
 
 def log(*words):
@@ -946,8 +948,15 @@ def engine_env(profile):
         for k in TEST_ONLY_ENV + tuple((os.environ.get("FALKEN_DIAGRAMS_ENGINE_ENV") or "").split()):
             if k in os.environ:
                 env[k] = os.environ[k]
-    env["DBUS_SESSION_BUS_ADDRESS"] = NO_BUS
+    env.pop("DBUS_SESSION_BUS_ADDRESS", None)
     env.pop("DBUS_SYSTEM_BUS_ADDRESS", None)
+    display = env.get("WAYLAND_DISPLAY")
+    if display and not os.path.isabs(display):
+        env["WAYLAND_DISPLAY"] = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "", display)
+    run = os.path.join(profile, "run")
+    os.makedirs(run, mode=0o700, exist_ok=True)
+    os.chmod(run, 0o700)
+    env["XDG_RUNTIME_DIR"] = run
     env.update(XDG_DATA_HOME=os.path.join(profile, "data"), XDG_CACHE_HOME=os.path.join(profile, "cache"),
                XDG_CONFIG_HOME=os.path.join(profile, "config"))
     return env

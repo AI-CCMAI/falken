@@ -1873,7 +1873,12 @@ class EditorTest(Sandbox):
             self.assertNotIn("SWAYSOCK", env)
             self.assertNotIn("FALKEN_SECRET_TEST", env)   # (named, but not a test)
             self.assertNotIn("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", env)
-            self.assertEqual(env["DBUS_SESSION_BUS_ADDRESS"], self.E.NO_BUS)   # (no bus, not even the default one)
+            self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", env)   # (no bus, not even the default one:)
+            run = self.path("profile", "run")
+            self.assertEqual(env["XDG_RUNTIME_DIR"], run)       # (a runtime folder of its own, with no bus socket)
+            self.assertEqual(os.listdir(run), [])
+            self.assertEqual(os.stat(run).st_mode & 0o777, 0o700)
+            self.assertTrue(os.path.isabs(env.get("WAYLAND_DISPLAY") or "/"))   # (the compositor by its full path)
             os.environ["FALKEN_DIAGRAMS_TEST"] = "1"
             env = self.E.engine_env(self.path("profile"))
             self.assertEqual(env["FALKEN_SECRET_TEST"], "x")
