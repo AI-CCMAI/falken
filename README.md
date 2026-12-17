@@ -16,7 +16,7 @@ Falken is not a new protocol. It is a profile on top of the [Model Context Proto
 
 ## Fewer layers
 
-Today's operating systems are layers upon layers, and every application brings its own interface toolkit, settings, help, updater and permission handling. When the agent is the one using the applications, much of that duplication can go: the operating system provides permissions, confirmation, auditing, voice and views once, for every application. That is what lets a complete system with a local AI agent run on an old 8 GB laptop.
+Today's operating systems are layers upon layers, and every application brings its own interface toolkit, settings, help, updater and permission handling. When the agent is the one using the applications, much of that duplication can go: the operating system provides permissions, confirmation, auditing, voice and views once, for every application. That is what lets a complete system with a local AI agent run on an ordinary 16 GB laptop (and, slower, on an old 8 GB one).
 
 ## The eleven principles
 
